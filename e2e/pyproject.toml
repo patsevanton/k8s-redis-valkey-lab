@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redis-valkey-lab-e2e"
+version = "0.1.0"
+description = "e2e-набор для стенда Redis/Valkey: инварианты, RTO/RPO, отчёт"
+requires-python = ">=3.11"
+dependencies = [
+  "PyYAML>=6.0",
+  "redis>=5.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "pytest-xdist>=3.5",
+  "yamllint>=1.35",
+]
+
+[tool.setuptools]
+packages = ["lab", "variants", "checks"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "scenarios"]
+# По умолчанию — только pr-режим: без кластера. Стенд запускается явно:
+#   pytest -m cluster
+addopts = "-m 'not cluster'"
+pythonpath = ["."]
+markers = [
+  "cluster: нужен живой стенд (kubeconfig и установленные варианты)",
+  "destructive: роняет узлы и зоны, только эфемерный стенд",
+  "dns_matrix: матрица CoreDNS/NodeLocal DNSCache, только эфемерный стенд",
+  "render: helm template и kubeconform, нужны helm и сеть",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

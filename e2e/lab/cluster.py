@@ -1,0 +1,248 @@
+"""Обёртка над kubectl и helm.
+
+Слой ничего не знает про варианты: он умеет запускать exec в поде, читать
+поды по селектору, удалять их и поднимать port-forward. Команды собираются
+отдельно от запуска, поэтому в pr-режиме их можно проверять без кластера.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import socket
+import subprocess
+import time
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+
+from .models import LabError, Pod
+
+Runner = Callable[[Sequence[str]], str]
+
+
+def run_command(args: Sequence[str], *, timeout: float = 60) -> str:
+    """Запустить команду и вернуть stdout; stderr попадает в текст ошибки."""
+
+    if shutil.which(args[0]) is None:
+        raise LabError(f"нет команды {args[0]!r} в PATH")
+    proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+    if proc.returncode != 0:
+        raise LabError(
+            f"команда {' '.join(args)} завершилась с {proc.returncode}: {proc.stderr.strip()}"
+        )
+    return proc.stdout
+
+
+def kubectl_base(namespace: str | None, context: str | None) -> list[str]:
+    args = ["kubectl"]
+    if context:
+        args += ["--context", context]
+    if namespace:
+        args += ["-n", namespace]
+    return args
+
+
+def exec_argv(
+    *,
+    namespace: str | None,
+    context: str | None,
+    pod: str,
+    command: Sequence[str],
+    container: str | None = None,
+) -> list[str]:
+    args = kubectl_base(namespace, context) + ["exec", pod]
+    if container:
+        args += ["-c", container]
+    args += ["--", *command]
+    return args
+
+
+def pod_json_to_pod(item: dict) -> Pod:
+    metadata = item.get("metadata", {})
+    status = item.get("status", {})
+    conditions = status.get("conditions") or []
+    ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions)
+    return Pod(
+        name=metadata.get("name", ""),
+        ip=status.get("podIP") or "",
+        node=item.get("spec", {}).get("nodeName", ""),
+        phase=status.get("phase", ""),
+        ready=ready,
+        labels=dict(metadata.get("labels") or {}),
+    )
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@dataclass
+class PortForward:
+    pod: str
+    local_port: int
+    remote_port: int
+    process: subprocess.Popen[str]
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+
+
+class Kube:
+    def __init__(
+        self,
+        namespace: str = "redis-valkey-lab",
+        *,
+        context: str | None = None,
+        kubectl: str = "kubectl",
+        helm: str = "helm",
+        runner: Runner | None = None,
+        timeout: float = 60,
+    ) -> None:
+        self.namespace = namespace
+        self.context = context
+        self.kubectl = kubectl
+        self.helm_bin = helm
+        self._runner = runner or (lambda args: run_command(args, timeout=timeout))
+
+    def _run(self, args: Sequence[str]) -> str:
+        return self._runner(args)
+
+    def base(self, namespace: str | None = None) -> list[str]:
+        namespace = self.namespace if namespace is None else namespace
+        return [self.kubectl] + (["--context", self.context] if self.context else []) + (
+            ["-n", namespace] if namespace else []
+        )
+
+    def exec(
+        self,
+        pod: str,
+        command: Sequence[str],
+        *,
+        container: str | None = None,
+        namespace: str | None = None,
+    ) -> str:
+        return self._run(
+            exec_argv(
+                namespace=self.namespace if namespace is None else namespace,
+                context=self.context,
+                pod=pod,
+                command=command,
+                container=container,
+            )
+        ).strip()
+
+    def get_pods(self, selector: str, *, namespace: str | None = None) -> list[Pod]:
+        args = self.base(namespace) + ["get", "pods", "-l", selector, "-o", "json"]
+        payload = json.loads(self._run(args) or '{"items": []}')
+        return [pod_json_to_pod(item) for item in payload.get("items", [])]
+
+    def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
+        args = self.base(namespace) + ["get", kind, name, "-o", "json"]
+        return json.loads(self._run(args))
+
+    def ready(self) -> bool:
+        """Отвечает ли API кластера: дешёвая проверка доступа до сценария."""
+
+        try:
+            self._run(self.base() + ["get", "--raw", "/readyz"])
+            return True
+        except LabError:
+            return False
+
+    def delete_pod(self, pod: str, *, wait: bool = False, grace: int | None = 0) -> None:
+        args = self.base() + ["delete", "pod", pod, f"--wait={'true' if wait else 'false'}"]
+        if grace is not None:
+            args.append(f"--grace-period={grace}")
+        self._run(args)
+
+    def apply(self, path: str) -> str:
+        return self._run(self.base() + ["apply", "-f", str(path)])
+
+    def delete_file(self, path: str) -> str:
+        return self._run(self.base() + ["delete", "-f", str(path), "--ignore-not-found"])
+
+    def helm(self, *args: str) -> str:
+        return self._run([self.helm_bin, *args])
+
+    def wait_pods_ready(self, selector: str, *, timeout_s: float = 300) -> list[Pod]:
+        deadline = time.monotonic() + timeout_s
+        while True:
+            pods = self.get_pods(selector)
+            if pods and all(p.ready for p in pods):
+                return pods
+            if time.monotonic() > deadline:
+                state = ", ".join(f"{p.name}={p.phase}/{p.ready}" for p in pods)
+                raise LabError(f"поды {selector!r} не стали Ready за {timeout_s:.0f} с: {state}")
+            time.sleep(2)
+
+    def port_forward_argv(
+        self, pod: str, local_port: int, remote_port: int, *, namespace: str | None = None
+    ) -> list[str]:
+        return self.base(namespace) + [
+            "port-forward",
+            f"pod/{pod}",
+            f"{local_port}:{remote_port}",
+        ]
+
+    @contextmanager
+    def port_forward(self, pod: str, remote_port: int, *, timeout_s: float = 30) -> Iterator[int]:
+        """Локальный порт к поду.
+
+        Живёт до выхода из контекста; при удалении пода туннель рвётся, и это
+        ожидаемо — сценарий поднимает новый к новому мастеру.
+        """
+
+        forward = self.open_port_forward(pod, remote_port, timeout_s=timeout_s)
+        try:
+            yield forward.local_port
+        finally:
+            forward.close()
+
+    def open_port_forward(
+        self, pod: str, remote_port: int, *, timeout_s: float = 30
+    ) -> PortForward:
+        """То же, но без контекста: владелец закрывает сам (`RedisFactory`)."""
+
+        local_port = free_port()
+        process = subprocess.Popen(
+            self.port_forward_argv(pod, local_port, remote_port),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        forward = PortForward(pod=pod, local_port=local_port, remote_port=remote_port, process=process)
+        try:
+            _wait_port(local_port, timeout_s)
+        except LabError:
+            forward.close()
+            raise
+        return forward
+
+    def wait_pod_ready(self, name: str, *, timeout_s: float = 300) -> Pod:
+        deadline = time.monotonic() + timeout_s
+        while True:
+            pod = pod_json_to_pod(self.get_object("pod", name))
+            if pod.ready:
+                return pod
+            if time.monotonic() > deadline:
+                raise LabError(f"под {name} не стал Ready за {timeout_s:.0f} с ({pod.phase})")
+            time.sleep(2)
+
+
+def _wait_port(port: int, timeout_s: float) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with socket.socket() as sock:
+            sock.settimeout(1)
+            if sock.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.2)
+    raise LabError(f"port-forward не поднялся на порту {port} за {timeout_s:.0f} с")

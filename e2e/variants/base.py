@@ -1,0 +1,524 @@
+"""Интерфейс Variant и всё, что общего у пяти вариантов.
+
+Адаптер знает только свою упаковку: чарт, имена контейнеров, селекторы.
+Sentinel, CLUSTER NODES и покрытие слотов разбираются здесь один раз, поэтому
+сценарии сравнивают поля `Node` и `Health`, а не строки CLI.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Literal, Self
+
+import yaml
+
+from lab.cluster import Kube
+from lab.models import Health, LabError, Node, Pod
+from lab.parsing import (
+    overlapping_slots,
+    parse_ckquorum,
+    parse_cluster_info,
+    parse_cluster_node_lines,
+    parse_info,
+    parse_sentinel_master,
+    parse_sentinel_replicas,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_NAMESPACE = "redis-valkey-lab"
+
+
+class VariantError(LabError):
+    """Вариант не в том состоянии, в котором его ждёт сценарий."""
+
+
+@dataclass(frozen=True)
+class Chart:
+    ref: str
+    version: str
+    repo: str | None = None
+
+    @property
+    def label(self) -> str:
+        return f"{self.ref}:{self.version}"
+
+
+@dataclass(frozen=True)
+class Spec:
+    name: str
+    kind: Literal["sentinel", "cluster"]
+    mode: str
+    release: str
+    namespace: str = DEFAULT_NAMESPACE
+    chart: Chart | None = None
+    values_file: Path | None = None
+    operator_chart: Chart | None = None
+    operator_namespace: str | None = None
+    cr_file: Path | None = None
+    pod_selector: str = ""
+    sentinel_selector: str | None = None
+    data_container: str | None = None
+    sentinel_container: str | None = None
+    data_port: int = 6379
+    sentinel_port: int = 26379
+    master_group: str | None = None
+    sentinel_user: str | None = None
+    sentinel_password_key: str | None = None
+    quorum: int = 2
+
+    def __post_init__(self) -> None:
+        if self.kind == "sentinel" and not self.master_group:
+            raise ValueError(f"{self.name}: для Sentinel нужен master_group")
+        if not self.pod_selector:
+            raise ValueError(f"{self.name}: нужен pod_selector")
+
+
+@dataclass(frozen=True)
+class SentinelTarget:
+    pod: str
+    container: str | None
+
+
+def helm_install_argv(
+    chart: Chart,
+    release: str,
+    namespace: str,
+    *,
+    values_file: Path | None = None,
+) -> list[str]:
+    """`helm upgrade --install` с явными версией, namespace и values."""
+
+    args = [
+        "upgrade",
+        "--install",
+        release,
+        chart.ref,
+        "--version",
+        chart.version,
+        "-n",
+        namespace,
+        "--create-namespace",
+    ]
+    if chart.repo:
+        args += ["--repo", chart.repo]
+    if values_file:
+        args += ["-f", str(values_file)]
+    return args
+
+
+class Variant:
+    """Общая часть адаптера: установка, поды, перезапуск, описание."""
+
+    spec: Spec
+
+    def __init__(self, kube: Kube) -> None:
+        self.kube = kube
+
+    @property
+    def name(self) -> str:
+        return self.spec.name
+
+    @property
+    def namespace(self) -> str:
+        return self.spec.namespace
+
+    def values(self) -> dict[str, Any]:
+        if not self.spec.values_file:
+            return {}
+        loaded = yaml.safe_load(self.spec.values_file.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else {}
+
+    def sentinel_password(self) -> str | None:
+        key = self.spec.sentinel_password_key
+        if not key:
+            return None
+        value: Any = self.values()
+        for part in key.split("."):
+            if not isinstance(value, dict):
+                return None
+            value = value.get(part)
+        return str(value) if value else None
+
+    def install(self) -> None:
+        spec = self.spec
+        if spec.operator_chart:
+            self.kube.helm(
+                *helm_install_argv(
+                    spec.operator_chart,
+                    spec.release,
+                    spec.operator_namespace or spec.namespace,
+                    spec.values_file,
+                )
+            )
+        if spec.chart:
+            self.kube.helm(
+                *helm_install_argv(spec.chart, spec.release, spec.namespace, spec.values_file)
+            )
+        if spec.cr_file:
+            self.kube.apply(str(spec.cr_file))
+
+    def uninstall(self) -> None:
+        spec = self.spec
+        if spec.cr_file:
+            self.kube.delete_file(str(spec.cr_file))
+        if spec.chart:
+            self.kube.helm("uninstall", spec.release, "-n", spec.namespace, "--ignore-not-found")
+        if spec.operator_chart:
+            self.kube.helm(
+                "uninstall",
+                spec.release,
+                "-n",
+                spec.operator_namespace or spec.namespace,
+                "--ignore-not-found",
+            )
+
+    def pods(self) -> list[Pod]:
+        return self.kube.get_pods(self.spec.pod_selector)
+
+    def data_pods(self) -> list[Pod]:
+        """Поды с данными: у Sentinel-вариантов это они же, у кластера — тоже."""
+
+        return self.pods()
+
+    def wait_ready(self, timeout_s: float = 300) -> None:
+        self.kube.wait_pods_ready(self.spec.pod_selector, timeout_s=timeout_s)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            health = self.health()
+            if health.ready:
+                return
+            if time.monotonic() > deadline:
+                raise VariantError(f"{self.name}: не здоров после установки: {health}")
+            time.sleep(2)
+
+    def restart_pod(self, pod: str, *, force: bool = False) -> None:
+        """Удалить под. `force` — без grace-периода и preStop-хуков."""
+
+        self.kube.delete_pod(pod, wait=False, grace=0 if force else None)
+
+    def nodes(self) -> list[Node]:
+        raise NotImplementedError
+
+    def master(self) -> Node:
+        raise NotImplementedError
+
+    def replicas(self) -> list[Node]:
+        raise NotImplementedError
+
+    def health(self) -> Health:
+        raise NotImplementedError
+
+    def read_nodes(self) -> list[Node]:
+        """Узлы, с которых читать данные: мастер или все мастера шардов."""
+
+        return [self.master()]
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "chart": self.spec.chart.label if self.spec.chart else None,
+            "image": self.image(),
+            "server_version": self.server_version(),
+            "mode": self.spec.mode,
+        }
+
+    def server_version(self) -> str | None:
+        """Версия сервера из `INFO server` через redis-cli или valkey-cli."""
+
+        try:
+            pod = self.master().pod
+        except LabError:
+            pods = self.data_pods()
+            pod = pods[0].name if pods else ""
+        if not pod:
+            return None
+        for cli in ("redis-cli", "valkey-cli"):
+            try:
+                info = self.kube.exec(
+                    pod,
+                    [cli, "--no-auth-warning", "-p", str(self.spec.data_port), "INFO", "server"],
+                    container=self.spec.data_container,
+                )
+            except LabError:
+                continue
+            section = parse_info(info).get("server", {})
+            version = section.get("redis_version") or section.get("valkey_version")
+            if version:
+                return version
+        return None
+
+    def image(self) -> str | None:
+        pods = self.data_pods()
+        if not pods:
+            return None
+        try:
+            pod = self.kube.get_object("pod", pods[0].name)
+        except LabError:
+            return None
+        containers = pod.get("spec", {}).get("containers", [])
+        for container in containers:
+            if self.spec.data_container in (None, container.get("name")):
+                return container.get("image")
+        return None
+
+    def _pods_by_address(self) -> tuple[dict[str, Pod], dict[str, Pod]]:
+        pods = self.data_pods()
+        return {p.ip: p for p in pods if p.ip}, {p.name: p for p in pods}
+
+    def resolve(self, address: str, port: int) -> Node:
+        """Адрес из Sentinel/CLUSTER NODES → под.
+
+        Sentinel у CloudPirates и официального Valkey анонсирует FQDN, у
+        groundhog2k — IP. Поэтому сначала ищем по IP, затем по первому
+        лейблу имени (это имя пода) и только потом сдаёмся.
+        """
+
+        by_ip, by_name = self._pods_by_address()
+        pod = by_ip.get(address) or by_name.get(address.split(".", 1)[0])
+        if not pod:
+            raise VariantError(f"{self.name}: адрес {address}:{port} не соответствует ни одному поду")
+        return Node(pod=pod.name, ip=pod.ip, port=port)
+
+
+class SentinelVariant(Variant):
+    def sentinel_targets(self) -> list[SentinelTarget]:
+        if self.spec.sentinel_selector:
+            return [
+                SentinelTarget(p.pod, self.spec.sentinel_container)
+                for p in self.kube.get_pods(self.spec.sentinel_selector)
+            ]
+        return [
+            SentinelTarget(p.name, self.spec.sentinel_container) for p in self.data_pods()
+        ]
+
+    def sentinel_command(self, *args: str) -> list[str]:
+        spec = self.spec
+        command = ["redis-cli", "-h", "127.0.0.1", "-p", str(spec.sentinel_port), "--no-auth-warning"]
+        auth = self.sentinel_password()
+        if spec.sentinel_user:
+            command += ["--user", spec.sentinel_user]
+        if auth:
+            command += ["-a", auth]
+        command += list(args)
+        return command
+
+    def ask_sentinel(self, target: SentinelTarget, *args: str) -> str:
+        return self.kube.exec(
+            target.pod, self.sentinel_command(*args), container=target.container
+        )
+
+    def _first_answer(self, *args: str) -> tuple[SentinelTarget, str]:
+        errors: list[str] = []
+        for target in self.sentinel_targets():
+            try:
+                return target, self.ask_sentinel(target, *args)
+            except LabError as exc:
+                errors.append(f"{target.pod}: {exc}")
+        raise VariantError(f"{self.name}: ни один Sentinel не ответил: {'; '.join(errors)}")
+
+    def master(self) -> Node:
+        _, answer = self._first_answer(
+            "SENTINEL", "get-master-addr-by-name", str(self.spec.master_group)
+        )
+        address, port = parse_sentinel_master(answer)
+        return replace(self.resolve(address, port), role="master")
+
+    def replicas(self) -> list[Node]:
+        _, answer = self._first_answer("SENTINEL", "replicas", str(self.spec.master_group))
+        replicas: list[Node] = []
+        for node in parse_sentinel_replicas(answer):
+            try:
+                replicas.append(replace(self.resolve(node.ip, node.port), role="replica"))
+            except VariantError:
+                continue
+        return replicas
+
+    def nodes(self) -> list[Node]:
+        master = self.master()
+        return [master, *self.replicas()]
+
+    def health(self) -> Health:
+        expected = self.spec.quorum
+        answered: list[tuple[str, int]] = []
+        ckquorum: bool | None = None
+        for target in self.sentinel_targets():
+            try:
+                address, port = parse_sentinel_master(
+                    self.ask_sentinel(
+                        target, "SENTINEL", "get-master-addr-by-name", str(self.spec.master_group)
+                    )
+                )
+            except (LabError, ValueError):
+                continue
+            answered.append((address, port))
+            if ckquorum is None:
+                try:
+                    ckquorum = parse_ckquorum(
+                        self.ask_sentinel(target, "SENTINEL", "ckquorum", str(self.spec.master_group))
+                    )
+                except LabError:
+                    ckquorum = False
+        agreement = len(set(answered)) == 1 if answered else False
+        return Health(
+            kind="sentinel",
+            ready=len(answered) >= expected and agreement and bool(ckquorum),
+            quorum=len(answered),
+            quorum_expected=expected,
+            master=answered[0] if answered else None,
+            master_agreement=agreement,
+            ckquorum_ok=ckquorum,
+        )
+
+
+@dataclass(frozen=True)
+class ClusterView:
+    nodes: list[tuple[Node, list[tuple[int, int]]]]
+
+    def primaries(self) -> list[tuple[Node, list[tuple[int, int]]]]:
+        return [(node, slots) for node, slots in self.nodes if node.role == "master"]
+
+    def master(self) -> Node:
+        """Мастер шарда, которому принадлежит слот 0."""
+
+        for node, slots in self.primaries():
+            if any(first <= 0 <= last for first, last in slots):
+                return node
+        primaries = self.primaries()
+        if not primaries:
+            raise VariantError("в CLUSTER NODES нет ни одного мастера")
+        return primaries[0][0]
+
+    def replicas_of(self, master: Node) -> list[Node]:
+        return [node for node, _ in self.nodes if node.role == "replica"]
+
+    def conflicts(self) -> set[int]:
+        return overlapping_slots((node.node_id, slots) for node, slots in self.nodes)
+
+
+class ClusterVariant(Variant):
+    def cluster_view(self) -> ClusterView:
+        pods = self.data_pods()
+        if not pods:
+            raise VariantError(f"{self.name}: нет подов с данными")
+        last_error: Exception | None = None
+        for pod in pods:
+            try:
+                output = self.kube.exec(
+                    pod.name,
+                    ["redis-cli", "--no-auth-warning", "-p", str(self.spec.data_port), "CLUSTER", "NODES"],
+                    container=self.spec.data_container,
+                )
+            except LabError as exc:
+                last_error = exc
+                continue
+            lines = parse_cluster_node_lines(output)
+            if not lines:
+                continue
+            resolved: list[tuple[Node, list[tuple[int, int]]]] = []
+            for node, slots in lines:
+                try:
+                    node = replace(self.resolve(node.ip, node.port), node_id=node.node_id, role=node.role)
+                except VariantError:
+                    continue
+                resolved.append((node, slots))
+            return ClusterView(resolved)
+        raise VariantError(f"{self.name}: CLUSTER NODES не получен: {last_error}")
+
+    def master(self) -> Node:
+        return self.cluster_view().master()
+
+    def masters(self) -> list[Node]:
+        return [node for node, _ in self.cluster_view().primaries()]
+
+    def replicas(self) -> list[Node]:
+        return [node for node, _ in self.cluster_view().nodes if node.role == "replica"]
+
+    def nodes(self) -> list[Node]:
+        return [node for node, _ in self.cluster_view().nodes]
+
+    def read_nodes(self) -> list[Node]:
+        return self.masters()
+
+    def health(self) -> Health:
+        pods = self.data_pods()
+        info: dict[str, str] = {}
+        for pod in pods:
+            try:
+                info = parse_cluster_info(
+                    self.kube.exec(
+                        pod.name,
+                        ["redis-cli", "--no-auth-warning", "-p", str(self.spec.data_port), "CLUSTER", "INFO"],
+                        container=self.spec.data_container,
+                    )
+                )
+                break
+            except LabError:
+                continue
+        if not info:
+            return Health(kind="cluster", ready=False)
+        view = self.cluster_view()
+        conflicts = view.conflicts()
+        assigned = _int(info.get("cluster_slots_assigned"))
+        failed = _int(info.get("cluster_slots_fail"))
+        state = info.get("cluster_state")
+        return Health(
+            kind="cluster",
+            ready=(
+                state == "ok"
+                and assigned == 16384
+                and failed == 0
+                and not conflicts
+            ),
+            cluster_state=state,
+            slots_assigned=assigned,
+            slots_fail=failed,
+            known_nodes=_int(info.get("cluster_known_nodes")),
+            master_agreement=not conflicts,
+        )
+
+
+def _int(value: str | None) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
+class RedisFactory:
+    """Фабрика клиентов для writer: каждый connect — новый port-forward к мастеру.
+
+    При удалении пода мастера туннель рвётся, writer получает ошибку и зовёт
+    фабрику снова; та заново спрашивает у Sentinel/кластера, кто теперь мастер.
+    """
+
+    def __init__(self, variant: Variant, *, socket_timeout: float = 5.0) -> None:
+        self.variant = variant
+        self.socket_timeout = socket_timeout
+        self._forwards: list[Any] = []
+
+    def __call__(self) -> Any:
+        import redis as redis_py
+
+        node = self.variant.master()
+        forward = self.variant.kube.open_port_forward(node.pod, node.port)
+        self._forwards.append(forward)
+        return redis_py.Redis(
+            host="127.0.0.1",
+            port=forward.local_port,
+            socket_timeout=self.socket_timeout,
+            decode_responses=True,
+        )
+
+    def close(self) -> None:
+        for forward in self._forwards:
+            forward.close()
+        self._forwards.clear()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
