@@ -28,7 +28,9 @@ haMode:
   parallelSyncs: 1
 
 storage:
-  requestedSize: 1Gi
+  # 5 ГиБ, как у остальных вариантов: запас под RDB-снимок на 400 МБ данных
+  # и одинаковые условия сравнения с официальным Valkey (там AOF).
+  requestedSize: 5Gi
   # Класс задаём явно: в кластере по умолчанию yc-network-hdd,
   # а для сравнения Redis и Valkey нужен SSD, как у загрузочных дисков узлов.
   className: yc-network-ssd
