@@ -94,7 +94,17 @@ spec:
         resources:
           requests:
             storage: 1Gi
-    # nodes.conf задан как /node-conf/nodes.conf, а не на PVC: при false это
-    # каталог внутри контейнера, он теряется при пересоздании пода, и узел
-    # возвращается одиночным мастером (issue #1978, разбор в README).
-    nodeConfVolume: false
+    # nodes.conf лежит в /node-conf/nodes.conf. При false это каталог внутри
+    # контейнера: после пересоздания пода он пустой, узел возвращается
+    # одиночным мастером и в кластер не входит (issue #1978). Отдельный PVC под
+    # /node-conf это лечит — проверено на стенде 2026-11-29, разбор в README.
+    # keepAfterDelete не включаем: том node-conf удаляется вместе с CR и не
+    # оставляет за собой диски.
+    nodeConfVolume: true
+    nodeConfVolumeClaimTemplate:
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: yc-network-ssd
+        resources:
+          requests:
+            storage: 1Gi

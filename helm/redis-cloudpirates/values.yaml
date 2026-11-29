@@ -1,4 +1,4 @@
-# Redis 8.10.3 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
+# Redis 8.12.0 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
 #
 # Установка (чарт распространяется только по OCI):
 #   helm install redis-cloudpirates \
@@ -6,8 +6,8 @@
 #     --version 0.42.0 -n redis-valkey-lab \
 #     -f helm/redis-cloudpirates/values.yaml
 #
-# Чарт 0.42.0 несёт appVersion 8.10.3 и тот же digest, что закреплён ниже.
-# Образ всё равно фиксируем тегом и digest: тег без digest может переехать.
+# Чарт 0.42.0 несёт appVersion 8.10.3, но образ задан явно: 8.12.0 с digest.
+# Тег без digest может переехать, поэтому фиксируем оба.
 
 architecture: replication
 replicaCount: 3
@@ -15,7 +15,7 @@ replicaCount: 3
 image:
   registry: docker.io
   repository: redis
-  tag: "8.10.3@sha256:1f88291b4c57bdf249f02eb085a8669889b2d2954e91d4de5118a5da6b78dd53"
+  tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
   pullPolicy: IfNotPresent
 
 auth:
@@ -26,7 +26,7 @@ sentinel:
   image:
     registry: docker.io
     repository: redis
-    tag: "8.10.3@sha256:1f88291b4c57bdf249f02eb085a8669889b2d2954e91d4de5118a5da6b78dd53"
+    tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
     pullPolicy: IfNotPresent
   resources:
     requests:

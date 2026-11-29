@@ -1,4 +1,4 @@
-# Redis 8.10.3 через community-чарт groundhog2k: репликация + Sentinel-сайдкар.
+# Redis 8.12.0 через community-чарт groundhog2k: репликация + Sentinel-сайдкар.
 #
 # Установка:
 #   helm repo add groundhog2k https://groundhog2k.github.io/helm-charts
@@ -7,14 +7,13 @@
 #     --version 2.5.1 -n redis-valkey-lab \
 #     -f helm/redis-groundhog2k/values.yaml
 #
-# appVersion чарта — 8.10.3; upstream на 2026-11-29 уже 8.12.0, но чарт
-# его ещё не подтянул. Образ
-# фиксируется тегом ниже, плавающих latest здесь нет.
+# appVersion чарта — 8.10.3; upstream 8.12.0 задаём тегом явно.
+# Плавающих latest здесь нет.
 
 image:
   registry: docker.io
   repository: redis
-  tag: "8.10.3"
+  tag: "8.12.0"
   pullPolicy: IfNotPresent
 
 # HA-режим: Sentinel запускается сайдкаром в каждом поде, masterGroupName

@@ -29,7 +29,7 @@ variable "zone" {
 # Порядок зон задаёт и CIDR подсетей (index + 1), поэтому ru-central1-d и
 # ru-central1-a оставлены на своих местах: иначе подсети пересоздадутся.
 variable "node_zones" {
-  description = "Зоны доступности для групп узлов. Три зоны дают по узлу в каждой и проверку отказа любой зоны."
+  description = "Зоны доступности для групп узлов. Три зоны дают по узлу в каждой и проверку отказа любой зоны. ru-central1-f открывается поэтапно: пока в каталоге нет квоты (см. README и issue #17), она не поднимется, поэтому по умолчанию стоит ru-central1-e."
   type        = list(string)
   default     = ["ru-central1-d", "ru-central1-a", "ru-central1-e"]
 
@@ -110,9 +110,9 @@ variable "node_cores" {
 }
 
 variable "node_memory" {
-  description = "Память узла в ГБ. На 4 ГБ пяти вариантам не хватает места для замены пода (Insufficient memory), поэтому по умолчанию 8 ГБ. Для standard-v3 при 2 vCPU это максимум (8 ГБ на ядро)."
+  description = "Память узла в ГБ. При жёстком spread по зонам каждый узел получает по одному поду каждого варианта, и на пяти вариантах с нагрузкой 8 ГБ мало: лимиты подов данных съедают весь узел. По умолчанию 16 ГБ — это максимум standard-v3 при 2 vCPU (8 ГБ на ядро)."
   type        = number
-  default     = 8
+  default     = 16
 }
 
 variable "node_disk_type" {
@@ -128,9 +128,9 @@ variable "node_disk_size" {
 }
 
 variable "node_preemptible" {
-  description = "Прерываемые узлы дешевле, но внеплановое выключение мешает замерам отказоустойчивости."
+  description = "Прерываемые узлы. Стенд использует их, чтобы снизить цену: внеплановое выключение узла Yandex Cloud компенсирует auto_repair, но замеры отказа зоны нужно делать с поправкой на это."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "master_public_ip" {
