@@ -18,7 +18,11 @@ image:
 
 persistence:
   enabled: true
-  size: 1Gi
+  # 5 ГиБ вместо 1 ГиБ: при включённом AOF перезапись держит на диске старый
+  # файл и новый, и набор 400 МБ упирался в 1 ГиБ (MISCONF ... unable to
+  # persist to disk). Тот же размер у остальных вариантов — сравнение на
+  # одинаковой конфигурации.
+  size: 5Gi
   storageClass: yc-network-ssd
 
 replica:

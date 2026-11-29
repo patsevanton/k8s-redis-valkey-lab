@@ -20,7 +20,9 @@ spec:
   image: docker.io/valkey/valkey:9.2.1
 
   persistence:
-    size: 1Gi
+    # 5 ГиБ, как у helm-вариантов: под 400 МБ данных с AOF и одинаковые
+    # условия сравнения.
+    size: 5Gi
     # Класс задаём явно: default StorageClass в кластере — yc-network-hdd.
     storageClassName: yc-network-ssd
     reclaimPolicy: Delete
