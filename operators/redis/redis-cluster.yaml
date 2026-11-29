@@ -15,6 +15,17 @@ metadata:
   labels:
     clusterId: redis-cluster
     app.kubernetes.io/part-of: redis-valkey-lab
+  annotations:
+    # Антиаффинность лидера и его реплики. Mutating webhook оператора
+    # (helm/redis-operator/values.yaml, redisOperator.webhook) добавляет поду
+    # requiredDuringScheduling-правило «follower-N не на узле с leader-N» по
+    # statefulset.kubernetes.io/pod-name. Аннотация ставится на CR, а не на
+    # под: оператор копирует аннотации CR в pod template
+    # (generateStatefulSetsAnots) — если включить
+    # kubernetesConfig.ignoreAnnotations, правило молча перестанет работать.
+    # Без неё два PDB (лидеры и реплики) разрешают drain, который уносит
+    # лидера и реплику одного шарда с одного узла.
+    redisclusters.redis.redis.opstreelabs.in/role-anti-affinity: "true"
 spec:
   clusterSize: 3
   clusterVersion: v8
