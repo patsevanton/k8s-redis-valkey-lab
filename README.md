@@ -333,7 +333,7 @@ kubectl exec -n redis-valkey-lab <под> -- env -u VALKEYCLI_AUTH -u PRIMARY_AU
 
 **Redis-operator (OT): issue не исправлена.** [OT-CONTAINER-KIT/redis-operator#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) на 2026-11-29 открыт, комментариев нет, релиз 0.27.0 — последний (2026-10-09). Сбой воспроизвёлся дважды: удаление мастера и отказ зоны переводят пересозданный под в одиночный мастер (`No cluster configuration found`), старые узлы видят его как `fail`, шард остаётся с `cluster_slots_fail`, а CR показывает 3/3/3. Лечение — `storage.nodeConfVolume: true` — в этом прогоне ещё не было проверено; проверено в следующем прогоне на 16 ГБ, см. «Прогон 2026-11-29: чистый стенд на 16 ГБ».
 
-**CloudPirates #1922 исправлена.** [CloudPirates-io/helm-charts#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) закрыт 2026-11-16; в 0.40.0 и 0.42.0 PDB рендерится только с `maxUnavailable: 1`, `minAvailable` в объект не попадает. Проверено `helm template` и живым объектом в кластере.
+**[CloudPirates #1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) исправлена.** Закрыт 2026-11-16; в 0.40.0 и 0.42.0 PDB рендерится только с `maxUnavailable: 1`, `minAvailable` в объект не попадает. Проверено `helm template` и живым объектом в кластере.
 
 **Квоты.** Перед прогоном в каталоге висели 34 диска `k8s-csi-*` от предыдущего стенда, и создание новых PVC упёрлось в лимит дисков (`ResourceExhausted: The limit on maximum number of disks has exceeded`). Диски пришлось удалить вручную, как и предупреждает раздел «Удаление»: `terraform destroy` их не видит. Это не дефект стенда, но при повторных прогонах в одном каталоге чистка обязательна.
 
@@ -372,7 +372,7 @@ kubectl delete pod -n kube-system "$(kubectl get pods -n kube-system -o wide \
 
 Под нагрузкой Sentinel-варианты переключаются медленнее, чем на пустом стенде (3,4–3,6 с против 2–2,7 с): сказывается синхронизация и загрузка диска. Кластерные операторы, наоборот, уложились в 2,8 с: реплика уже держала данные.
 
-**Issue #1978 у OT: лечение проверено.** CR пересоздан с `storage.nodeConfVolume: true` и отдельным PVC под `/node-conf` (1 ГиБ, `yc-network-ssd`). После `kubectl delete pod redis-cluster-leader-0` под вернулся репликой (`role:slave`, `master_link_status:up`), `nodes.conf` лежал на `/node-conf`, `cluster_state:ok`, CR показывал 3/3 лидеров и 3/3 реплик. До фикса тот же сценарий оставлял шард без реплики. Флаг теперь включён в `operators/redis/redis-cluster.yaml`; `keepAfterDelete` сознательно не включён, чтобы том не оставался после удаления CR.
+**[Issue #1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) у OT: лечение проверено.** CR пересоздан с `storage.nodeConfVolume: true` и отдельным PVC под `/node-conf` (1 ГиБ, `yc-network-ssd`). После `kubectl delete pod redis-cluster-leader-0` под вернулся репликой (`role:slave`, `master_link_status:up`), `nodes.conf` лежал на `/node-conf`, `cluster_state:ok`, CR показывал 3/3 лидеров и 3/3 реплик. До фикса тот же сценарий оставлял шард без реплики. Флаг теперь включён в `operators/redis/redis-cluster.yaml`; `keepAfterDelete` сознательно не включён, чтобы том не оставался после удаления CR.
 
 **Остаточная ошибка оператора OT.** Раз в цикл сверки оператор пишет `failed to repair stale replication links` с `failed to extract host from host and address string, unexpected number of elements: 1` — 40 повторов на 200 строк лога. Кластер при этом здоров и переживает отказ пода; ошибка косметическая, но шумит в логах и мешает заметить настоящие проблемы.
 
