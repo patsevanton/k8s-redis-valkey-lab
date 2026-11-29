@@ -439,30 +439,6 @@ kubectl delete pod -n kube-system "$(kubectl get pods -n kube-system -o wide \
 
 Из 32 вариантов отбора (20 чартов и 12 операторов) 29 тестируются сразу, 3 ждут исправления. В репозитории пока собраны пять вариантов: остальные добавляются по мере подготовки манифестов, по одному-два за прогон.
 
-## Структура репозитория
-
-```text
-.
-├── terraform/                 # VPC, подсети, NAT-шлюз, security groups, IAM, кластер, node group
-│   ├── versions.tf
-│   ├── providers.tf
-│   ├── variables.tf
-│   ├── network.tf
-│   ├── iam.tf
-│   ├── kubernetes.tf
-│   ├── outputs.tf
-│   └── terraform.tfvars.example
-├── helm/
-│   ├── redis-groundhog2k/     # values для Redis 8.12.0 + Sentinel-сайдкар
-│   ├── redis-cloudpirates/    # values для Redis 8.12.0 + Sentinel-сайдкар
-│   ├── valkey-official/       # values для официального чарта
-│   ├── redis-operator/        # values для OT-CONTAINER-KIT
-│   └── valkey-operator/       # values для valkey-io
-└── operators/
-    ├── redis/redis-cluster.yaml
-    └── valkey/valkey-cluster.yaml
-```
-
 ## Удаление
 
 ```bash
