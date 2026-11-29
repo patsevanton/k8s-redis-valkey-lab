@@ -34,29 +34,6 @@ locals {
   )
 }
 
-# NAT-шлюз для исходящего трафика узлов. Публичные IP узлам не нужны:
-# образы тянутся и метрики уходят через шлюз, а входящий доступ к узлам
-# не требуется. Мастеру публичный адрес оставляем — к нему идёт kubectl.
-resource "yandex_vpc_gateway" "egress" {
-  name      = "${var.cluster_name}-egress"
-  folder_id = local.folder_id
-  labels    = var.labels
-
-  shared_egress_gateway {}
-}
-
-resource "yandex_vpc_route_table" "egress" {
-  name       = "${var.cluster_name}-egress"
-  folder_id  = local.folder_id
-  network_id = yandex_vpc_network.this.id
-  labels     = var.labels
-
-  static_route {
-    destination_prefix = "0.0.0.0/0"
-    gateway_id         = yandex_vpc_gateway.egress.id
-  }
-}
-
 resource "yandex_vpc_subnet" "nodes" {
   for_each = local.node_subnets
 
@@ -65,8 +42,32 @@ resource "yandex_vpc_subnet" "nodes" {
   zone           = each.key
   network_id     = yandex_vpc_network.this.id
   v4_cidr_blocks = [each.value]
-  route_table_id = yandex_vpc_route_table.egress.id
+  route_table_id = yandex_vpc_route_table.nat.id
   labels         = var.labels
+}
+
+# NAT-шлюз для исходящего трафика узлов. Узлы не получают публичных IP:
+# образы с Docker Hub и ghcr.io тянутся через общий egress-шлюз Yandex Cloud,
+# а снаружи доступен только API мастера (master.public_ip = true).
+resource "yandex_vpc_gateway" "nat" {
+  name      = "${var.cluster_name}-nat-gw"
+  folder_id = local.folder_id
+  labels    = var.labels
+
+  shared_egress_gateway {}
+}
+
+# Весь исходящий трафик подсетей узлов уходит в NAT-шлюз.
+resource "yandex_vpc_route_table" "nat" {
+  name       = "${var.cluster_name}-nat-rt"
+  folder_id  = local.folder_id
+  network_id = yandex_vpc_network.this.id
+  labels     = var.labels
+
+  static_route {
+    destination_prefix = "0.0.0.0/0"
+    gateway_id         = yandex_vpc_gateway.nat.id
+  }
 }
 
 # Группа безопасности мастера: API доступен администратору и узлам.
