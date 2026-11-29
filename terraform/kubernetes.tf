@@ -83,8 +83,10 @@ resource "yandex_kubernetes_node_group" "workers" {
     }
 
     network_interface {
-      subnet_ids         = local.node_subnet_ids
-      nat                = true
+      subnet_ids = local.node_subnet_ids
+      # Публичного IP у узлов нет: исходящий трафик идёт через NAT-шлюз
+      # (yandex_vpc_gateway.egress) и таблицу маршрутов подсетей.
+      nat                = false
       security_group_ids = [yandex_vpc_security_group.nodes.id]
     }
 
