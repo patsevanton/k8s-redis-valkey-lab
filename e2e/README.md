@@ -1,0 +1,96 @@
+# e2e: как запускать
+
+Набор проверок для пяти вариантов из `e2e/DESIGN.md`. Делится на два режима:
+
+| Режим | Что делает | Нужен стенд |
+|---|---|---|
+| `pr` (по умолчанию) | `helm template` всех values, `kubeconform -strict`, CRD-схемы, `yamllint`, юнит-тесты парсеров, `rpo.py`, `report.py`, writer'а | нет |
+| `cluster` | установка вариантов, отказ мастера под нагрузкой, RPO | да |
+
+## pr-режим
+
+Нужны `helm` 3.8+, `kubeconform` 0.7+, `yamllint`, Python 3.11+ и сеть до
+репозиториев чартов и каталога CRD-схем `datreeio/CRDs-catalog`.
+
+```bash
+cd e2e
+python3 -m pip install -e ".[dev]"
+pytest
+```
+
+Тот же набор без pytest:
+
+```bash
+cd e2e
+python3 -m checks.render
+```
+
+Что проверяется:
+
+- пять чартов рендерятся с values из `helm/`, результат проходит
+  `kubeconform -strict` по схемам Kubernetes 1.35 (CRD пропускаются: схем для
+  них нет в `kubernetes-json-schema`, их наличие проверяется отдельно);
+- CR `operators/redis/redis-cluster.yaml` и
+  `operators/valkey/valkey-cluster.yaml` валидируются по CRD-схемам из
+  `CRDs-catalog`;
+- `yamllint` по `helm/` и `operators/`;
+- политика стенда: SSD-класс, PDB `maxUnavailable: 1`, жёсткое разложение по
+  зонам (`DoNotSchedule` / `Required`), закреплённые образы, `nodeConfVolume`
+  у OT;
+- парсеры `SENTINEL`, `CLUSTER NODES`, `CLUSTER INFO`, `INFO` и `ckquorum` на
+  образцах вывода;
+- `rpo.py`: потеря по непрерывному префиксу подтверждённых записей;
+- `report.py`: структура JSON и таблицы markdown;
+- writer: подтверждение только после `WAIT`, повтор того же `seq` после
+  ошибки, классификация `READONLY`/`MOVED`/`CLUSTERDOWN`/таймаутов;
+- адаптеры: адрес Sentinel превращается в под (IP и FQDN), расхождение
+  ответов Sentinel видно как split-brain, у кластера проверяется покрытие
+  слотов.
+
+Тесты с маркером `render` требуют сеть: чарты и CRD-схемы скачиваются при
+каждом прогоне.
+
+## cluster-режим
+
+Нужен kubeconfig на стенд из корневого `README.md` и установленные утилиты
+`kubectl`, `helm`, Python-пакет `redis` (он в зависимостях проекта).
+
+```bash
+cd e2e
+pytest -m cluster                       # все пять вариантов
+pytest -m cluster --variant redis-cloudpirates
+pytest -m cluster -n 5                  # сценарии локальны для варианта
+```
+
+Сценарии ставят вариант сами (`helm upgrade --install` или CR), затем пишут в
+`artifacts/<run-id>/report.json` и `report.md`. Каталог в `.gitignore`.
+
+Параметры окружения:
+
+| Переменная | По умолчанию | Что задаёт |
+|---|---|---|
+| `E2E_WRITER_THREADS` | `4` | потоков writer'а на вариант |
+| `E2E_PAYLOAD_BYTES` | `20000` | размер значения |
+| `E2E_STABILIZE_S` | `30` | сколько писать до отказа |
+| `E2E_RTO_TIMEOUT_S` | `180` | предел ожидания нового мастера и записи |
+| `E2E_RECOVERY_TIMEOUT_S` | `300` | предел восстановления здоровья варианта |
+| `E2E_RPO_WINDOW_S` | `1` | окно RPO; предел в записях = скорость × окно |
+
+Флаги pytest: `--variant NAME` (можно несколько), `--context`, `--namespace`,
+`--run-id`, `--artifacts-dir`.
+
+## Что уже есть и чего нет
+
+Реализовано: каркас `lab/`, пять адаптеров, `test_install`,
+`test_failover` + RPO, pr-режим.
+
+Пока нет (по вехам из `e2e/DESIGN.md`):
+
+- `test_drain`, `test_pod_return`;
+- `lab/stand.py` и `test_node_failure` / `test_zone_failure`;
+- `lab/dns.py` и `test_dns_matrix`;
+- ночной прогон и сравнение с прошлым запуском.
+
+Адаптеры операторов (`redis-operator`, `valkey-operator`) написаны по
+манифестам чартов и CR, но вживую ещё не проверялись: первый прогон на стенде
+подтвердит селекторы подов и имена контейнеров.

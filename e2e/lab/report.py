@@ -1,0 +1,253 @@
+"""Отчёт прогона: JSON для машин и markdown для статьи.
+
+Отчёт — единственный источник цифр для README: имена подов и секунды не
+переносятся руками. Поэтому структура фиксирована тестами.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+Status = Literal["pass", "fail", "invalid", "skipped", "error"]
+STATUSES: frozenset[str] = frozenset({"pass", "fail", "invalid", "skipped", "error"})
+
+
+@dataclass(frozen=True)
+class ScenarioResult:
+    """Результат одного сценария у одного варианта."""
+
+    status: Status
+    metrics: Mapping[str, float | int | str | bool | None] = field(default_factory=dict)
+    invariants: Mapping[str, bool] = field(default_factory=dict)
+    artifacts: Sequence[str] = ()
+    notes: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in STATUSES:
+            raise ValueError(f"неизвестный статус: {self.status!r}")
+
+
+class Report:
+    """Копилка результатов прогона с выгрузкой в JSON и markdown."""
+
+    def __init__(self, run: Mapping[str, Any] | None = None) -> None:
+        self._run: dict[str, Any] = dict(run or {})
+        self._variants: dict[str, dict[str, Any]] = {}
+        self._dns_cells: list[dict[str, Any]] = []
+
+    def set_run_field(self, key: str, value: Any) -> None:
+        self._run[key] = value
+
+    def add_variant(
+        self,
+        name: str,
+        *,
+        chart: str | None = None,
+        image: str | None = None,
+        server_version: str | None = None,
+        mode: str | None = None,
+    ) -> None:
+        self._variants.setdefault(name, {}).update(
+            {
+                "chart": chart,
+                "image": image,
+                "server_version": server_version,
+                "mode": mode,
+                "scenarios": {},
+            }
+        )
+
+    def record(self, variant: str, scenario: str, result: ScenarioResult) -> None:
+        entry = self._variants.setdefault(variant, {"scenarios": {}})
+        entry.setdefault("scenarios", {})[scenario] = {
+            "status": result.status,
+            "metrics": dict(result.metrics),
+            "invariants": dict(result.invariants),
+            "artifacts": list(result.artifacts),
+            **({"notes": result.notes} if result.notes else {}),
+        }
+
+    def add_dns_cell(
+        self,
+        *,
+        core_dns_replicas: int,
+        core_dns_zones: Sequence[str],
+        node_local_dns: bool,
+        killed_zone: str,
+        valid: bool = True,
+    ) -> int:
+        self._dns_cells.append(
+            {
+                "core_dns_replicas": core_dns_replicas,
+                "core_dns_zones": list(core_dns_zones),
+                "node_local_dns": node_local_dns,
+                "killed_zone": killed_zone,
+                "valid": valid,
+                "variants": {},
+            }
+        )
+        return len(self._dns_cells) - 1
+
+    def record_dns(
+        self,
+        cell: int,
+        variant: str,
+        *,
+        dns_window_s: float | None,
+        dns_quorum_min: int | None,
+        t_switch_s: float | None = None,
+        t_first_write_s: float | None = None,
+        t_endpoint_removed_s: float | None = None,
+    ) -> None:
+        self._dns_cells[cell]["variants"][variant] = {
+            "dns_window_s": dns_window_s,
+            "dns_quorum_min": dns_quorum_min,
+            "t_switch_s": t_switch_s,
+            "t_first_write_s": t_first_write_s,
+            "t_endpoint_removed_s": t_endpoint_removed_s,
+        }
+
+    def variants(self) -> dict[str, dict[str, Any]]:
+        return self._variants
+
+    def to_dict(self) -> dict[str, Any]:
+        result: dict[str, Any] = {"run": dict(self._run), "variants": dict(self._variants)}
+        if self._dns_cells:
+            result["dns_matrix"] = list(self._dns_cells)
+        return result
+
+    def write(self, outdir: str | Path) -> tuple[Path, Path]:
+        out = Path(outdir)
+        out.mkdir(parents=True, exist_ok=True)
+        json_path = out / "report.json"
+        md_path = out / "report.md"
+        json_path.write_text(
+            json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        md_path.write_text(self.to_markdown(), encoding="utf-8")
+        return json_path, md_path
+
+    def to_markdown(self) -> str:
+        lines: list[str] = ["# e2e: отчёт прогона", ""]
+        if self._run:
+            lines += ["## Стенд", "", "| Параметр | Значение |", "|---|---|"]
+            for key, value in self._run.items():
+                lines.append(f"| `{key}` | {_cell(value)} |")
+            lines.append("")
+
+        if self._variants:
+            lines += [
+                "## Варианты",
+                "",
+                "| Вариант | Чарт | Образ | Сервер | Режим |",
+                "|---|---|---|---|---|",
+            ]
+            for name, info in self._variants.items():
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        [
+                            f"`{name}`",
+                            _cell(info.get("chart")),
+                            _cell(info.get("image")),
+                            _cell(info.get("server_version")),
+                            _cell(info.get("mode")),
+                        ]
+                    )
+                    + " |"
+                )
+            lines.append("")
+
+        scenarios = sorted(
+            {
+                scenario
+                for info in self._variants.values()
+                for scenario in info.get("scenarios", {})
+            }
+        )
+        for scenario in scenarios:
+            lines += [f"## {scenario}", "", *self._scenario_table(scenario), ""]
+
+        if self._dns_cells:
+            lines += ["## DNS-матрица", "", *self._dns_tables(), ""]
+
+        return "\n".join(lines).rstrip() + "\n"
+
+    def _scenario_table(self, scenario: str) -> list[str]:
+        rows = [
+            (name, info["scenarios"][scenario])
+            for name, info in self._variants.items()
+            if scenario in info.get("scenarios", {})
+        ]
+        metric_keys = _ordered_keys(result.get("metrics", {}) for _, result in rows)
+        invariant_keys = _ordered_keys(result.get("invariants", {}) for _, result in rows)
+        header = ["Вариант", "Статус", *metric_keys, *invariant_keys]
+        lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+        for name, result in rows:
+            values = [f"`{name}`", str(result.get("status", ""))]
+            values += [_cell(result.get("metrics", {}).get(key)) for key in metric_keys]
+            values += [_bool(result.get("invariants", {}).get(key)) for key in invariant_keys]
+            lines.append("| " + " | ".join(values) + " |")
+        return lines
+
+    def _dns_tables(self) -> list[str]:
+        lines: list[str] = []
+        for cell in self._dns_cells:
+            state = "измерена" if cell.get("valid", True) else "недействительна"
+            lines += [
+                (
+                    f"### CoreDNS ×{cell['core_dns_replicas']}, "
+                    f"зоны {', '.join(cell['core_dns_zones'])}, "
+                    f"NodeLocal DNSCache: {'вкл' if cell['node_local_dns'] else 'выкл'} "
+                    f"({state})"
+                ),
+                "",
+                "| Вариант | DNS-окно, с | Кворум min | Переключение, с | Первая запись, с | Endpoint убран, с |",
+                "|---|---|---|---|---|---|",
+            ]
+            for name, data in cell["variants"].items():
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        [
+                            f"`{name}`",
+                            _cell(data.get("dns_window_s")),
+                            _cell(data.get("dns_quorum_min")),
+                            _cell(data.get("t_switch_s")),
+                            _cell(data.get("t_first_write_s")),
+                            _cell(data.get("t_endpoint_removed_s")),
+                        ]
+                    )
+                    + " |"
+                )
+            lines.append("")
+        return lines
+
+
+def _ordered_keys(mappings: Sequence[Mapping[str, Any]]) -> list[str]:
+    keys: dict[str, None] = {}
+    for mapping in mappings:
+        for key in mapping:
+            keys.setdefault(key, None)
+    return list(keys)
+
+
+def _cell(value: Any) -> str:
+    if value is None:
+        return "—"
+    if isinstance(value, bool):
+        return "да" if value else "нет"
+    if isinstance(value, float):
+        return f"{value:.1f}"
+    return str(value)
+
+
+def _bool(value: Any) -> str:
+    if value is None:
+        return "—"
+    return "да" if value else "нет"
