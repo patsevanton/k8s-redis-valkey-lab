@@ -18,7 +18,9 @@ SPEC = Spec(
     operator_chart=Chart(ref="valkey-operator", version="0.9.0", repo="https://valkey.io/valkey-helm"),
     operator_namespace="valkey-operator",
     cr_file=REPO_ROOT / "operators/valkey/valkey-cluster.yaml",
-    pod_selector="app.kubernetes.io/instance=valkey-cluster",
+    # Оператор ставит app.kubernetes.io/instance на каждый узел
+    # (valkey-cluster-0-0), а общий кластер метит valkey.io/cluster.
+    pod_selector="valkey.io/cluster=valkey-cluster",
 )
 
 

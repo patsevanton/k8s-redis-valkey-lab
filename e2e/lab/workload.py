@@ -15,6 +15,11 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+# Хеш-тег держит все ключи в одном слоте: у кластерных вариантов запись
+# иначе получает MOVED при каждом переходе через границу слота. Один слот —
+# это один шард, и сценарий отказа мастера проверяет ровно его.
+KEY_PREFIX = "{lab}:k:"
+
 
 class RedisLike(Protocol):
     def set(self, name: str, value: str) -> Any: ...
@@ -80,6 +85,9 @@ class WriterStats:
     errors: Counter[str] = field(default_factory=Counter)
     duration_s: float = 0.0
     last_confirm_at: float | None = None
+    # Сколько раз запись возобновлялась после ошибки соединения: сценарий
+    # считает от этого числа первую успешную запись после отказа мастера.
+    resumes: int = 0
     committed: Committed = field(default_factory=Committed)
 
     @property
@@ -121,7 +129,7 @@ class Writer:
         threads: int = 4,
         wait_replicas: int = 1,
         wait_timeout_ms: int = 1000,
-        key_prefix: str = "k:",
+        key_prefix: str = KEY_PREFIX,
     ) -> None:
         if threads < 1:
             raise ValueError("нужен хотя бы один поток")
@@ -144,11 +152,16 @@ class Writer:
     def _worker(self) -> None:
         client: RedisLike | None = None
         seq = self.next_seq()
+        # Ошибка была, а подтверждения после неё ещё не было. Взводим флаг на
+        # любой ошибке и снимаем на первой подтверждённой записи: это и есть
+        # возобновление записи после отказа, его ждёт сценарий.
+        saw_error = False
         while not self._stop.is_set():
             if client is None:
                 try:
                     client = self._connect()
                 except Exception as exc:  # noqa: BLE001 — на стенде причины разные
+                    saw_error = True
                     self._count_error(exc)
                     time.sleep(0.2)
                     continue
@@ -158,6 +171,7 @@ class Writer:
                     self.stats.sent += 1
                 confirmed = client.wait(self._wait_replicas, self._wait_timeout_ms)
             except Exception as exc:  # noqa: BLE001
+                saw_error = True
                 self._count_error(exc)
                 client = None
                 continue
@@ -166,6 +180,9 @@ class Writer:
                 with self._lock:
                     self.stats.confirmed = self.stats.committed.watermark
                     self.stats.last_confirm_at = time.time()
+                    if saw_error:
+                        self.stats.resumes += 1
+                        saw_error = False
                 seq = self.next_seq()
             else:
                 # Запись прошла, но реплика её не подтвердила: повторяем тот же
@@ -201,7 +218,7 @@ class Writer:
         self._stop.set()
 
 
-def collect_present(client: Any, *, prefix: str = "k:", batch: int = 1000) -> set[int]:
+def collect_present(client: Any, *, prefix: str = KEY_PREFIX, batch: int = 1000) -> set[int]:
     """Прочитать, какие seq реально лежат на узле (SCAN + MGET)."""
 
     present: set[int] = set()
@@ -216,7 +233,7 @@ def collect_present(client: Any, *, prefix: str = "k:", batch: int = 1000) -> se
     return present
 
 
-def read_present(kube: Any, nodes: Iterable[Any], *, prefix: str = "k:") -> set[int]:
+def read_present(kube: Any, nodes: Iterable[Any], *, prefix: str = KEY_PREFIX) -> set[int]:
     """Собрать seq со всех узлов данных: у кластера ключи разложены по шардам."""
 
     import redis as redis_py
