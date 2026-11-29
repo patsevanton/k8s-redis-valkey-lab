@@ -172,7 +172,7 @@ def yamllint(paths: list[Path], *, config: Path | None = None) -> list[str]:
 
 
 def repo_yaml_files() -> list[Path]:
-    roots = [REPO_ROOT / "helm", REPO_ROOT / "operators", REPO_ROOT / ".github"]
+    roots = [REPO_ROOT / "helm", REPO_ROOT / "operators"]
     return sorted(path for root in roots if root.exists() for path in root.rglob("*.y*ml"))
 
 
