@@ -30,7 +30,7 @@
 
 HAProxy в официальном чарте Valkey выключен: при включении он добавит отдельные поды, и «6 подов» перестанет быть верным. У Sentinel-вариантов PVC по 1 Gi получают только поды с данными, у кластерных операторов — все шесть подов. Класс хранения задан явно — `yc-network-ssd`: default StorageClass в кластере `yc-network-hdd`, и без явного класса диски всех вариантов оказались бы на HDD.
 
-Все образы закреплены тегом или digest — плавающих `latest` нет. Redis 8.10.3 и Valkey 9.1.3 — последние стабильные релизы upstream на дату замера. Расхождение по вине вендора одно: у оператора OT последний собранный образ `v8.10.1` — на два патча позже upstream; чарт CloudPirates в 0.40.0 уже несёт 8.10.3.
+Все образы закреплены тегом или digest — плавающих `latest` нет. В стенде Redis 8.10.3 и Valkey 9.1.3; upstream на 2026-11-29 уже выпустил Redis 8.12.0 и Valkey 9.2.1, но ни чарты, ни операторы их пока не подтянули — таблица версий в разделе «Актуальность версий». Расхождение по вине вендора одно: у оператора OT последний собранный образ `v8.10.1` — на два патча позже 8.10.3; чарт CloudPirates в 0.42.0 несёт 8.10.3.
 
 Bitnami-чарты в стенд сознательно не входят: их образы публикуются только как `latest`, без неизменяемых версий в основном репозитории.
 
@@ -82,7 +82,7 @@ kubectl create namespace redis-valkey-lab
 helm repo add groundhog2k https://groundhog2k.github.io/helm-charts
 helm repo update
 helm install redis-groundhog2k groundhog2k/redis \
-  --version 2.4.9 -n redis-valkey-lab \
+  --version 2.5.1 -n redis-valkey-lab \
   -f helm/redis-groundhog2k/values.yaml
 ```
 
@@ -91,7 +91,7 @@ helm install redis-groundhog2k groundhog2k/redis \
 ```bash
 helm install redis-cloudpirates \
   oci://registry-1.docker.io/cloudpirates/redis \
-  --version 0.40.0 -n redis-valkey-lab \
+  --version 0.42.0 -n redis-valkey-lab \
   -f helm/redis-cloudpirates/values.yaml
 ```
 
@@ -202,7 +202,7 @@ kubectl exec -n redis-valkey-lab \
 
 3. **Отказ узла.** Удалить один узел группы через `yc managed-kubernetes node-group delete-node` или остановить его в консоли, затем проверить, что поды вернулись, а кворум Sentinel (2 из 3) сохранился. При `node_count = 3` в каждой зоне по одному узлу, поэтому отказ узла совпадает с отказом зоны.
 
-4. **Отказ зоны.** Остановить узел одной из зон (например, `ru-central1-a`) и убедиться, что вариант пережил потерю зоны. Разложение по зонам задают `topologySpreadConstraints`: в values стоит `whenUnsatisfiable: DoNotSchedule` по `topology.kubernetes.io/zone` и по `kubernetes.io/hostname`, у `valkey-operator` — `scheduling.zone.spread.shard.mode: Required` и `node.spread.shard.mode: Required`. Жёсткое ограничение даёт раскладку 1/1/1: при трёх подах в трёх зонах мастер и реплики не могут оказаться в одной зоне, а под, которому не хватило места, остаётся `Pending`, а не садится рядом с парой. Замеры ниже сделаны ещё на мягком `ScheduleAnyway`, когда раскладку можно было нарушить при нехватке памяти: на замере с пятью вариантами одновременно поды разложились 7/8/9 по зонам, а у `redis-groundhog2k` и `redis-cloudpirates` вышло 2/1/0 — у первого пустой осталась `rc1d`, у второго `rc1a`. Кворум 2 из 3 в таком раскладе переживает потерю одной зоны, но не той, где стоят два пода из трёх. Кластерные варианты теряют шарды, чьи мастер и реплика оказались в одной зоне, а если в отказавшей зоне были два мастера из трёх, выборы не набирают кворум и весь кластер уходит в `cluster_state:fail`. После перевода values на `DoNotSchedule` отказ зоны не перемерялся.
+4. **Отказ зоны.** Остановить узел одной из зон (например, `ru-central1-a`) и убедиться, что вариант пережил потерю зоны. Разложение по зонам задают `topologySpreadConstraints`: в values стоит `whenUnsatisfiable: DoNotSchedule` по `topology.kubernetes.io/zone` и по `kubernetes.io/hostname`, у `valkey-operator` — `scheduling.zone.spread.shard.mode: Required` и `node.spread.shard.mode: Required`. У Helm-вариантов это даёт 1/1/1: под, которому не хватило места, остаётся `Pending`, а не садится рядом с парой. У `valkey-operator` `Required` разводит только мастер и реплику одного шарда, но не сами шарды, поэтому 1/1/1 он не гарантирует — подробности в разделе «Прогон 2026-11-29». Замеры 2026-11-15 сделаны ещё на мягком `ScheduleAnyway`: на пяти вариантах одновременно поды разложились 7/8/9 по зонам, а у `redis-groundhog2k` и `redis-cloudpirates` вышло 2/1/0. Кворум 2 из 3 в таком раскладе переживает потерю одной зоны, но не той, где стоят два пода из трёх. Кластерные варианты теряют шарды, чьи мастер и реплика оказались в одной зоне, а если в отказавшей зоне были два мастера из трёх, выборы не набирают кворум и весь кластер уходит в `cluster_state:fail`. Повторный отказ зоны на жёстких ограничениях — в разделе «Прогон 2026-11-29: исправления, новые версии и отказ зоны».
 
 5. **Плановое обслуживание.** `kubectl drain` узла: проверьте PDB, время переезда и потерю данных. Бюджет `maxUnavailable: 1` задан у всех пяти вариантов: в чартах groundhog2k и CloudPirates и в CR оператора OT мы включаем его в values (там по умолчанию его нет), официальный чарт Valkey тоже требует явного включения, а valkey-operator создаёт PDB сам в режиме `Cluster`.
 
@@ -212,15 +212,15 @@ kubectl exec -n redis-valkey-lab \
 
 | Вариант | Новый мастер | Запись | Механизм переключения |
 |---|---|---|---|
-| `redis-groundhog2k` | 8 c | — | нет preStop, срабатывает `down-after-milliseconds: 5000` и выборы Sentinel |
-| `redis-cloudpirates` | 3–4 c | — | preStop-хук `prestop.sh` инициирует failover до остановки контейнера |
-| `valkey-official` | 3 c | 5 c | preStop-хук `sentinel-prestop.sh` |
-| `redis-operator` (OT) | 5 c | 5 c | preStop `cluster failover` на реплику с максимальным offset |
-| `valkey-operator` | 7 c | 9 c | preStop нет; замер с `--force --grace-period=0` |
+| `redis-groundhog2k` | 8 с | — | нет preStop, срабатывает `down-after-milliseconds: 5000` и выборы Sentinel |
+| `redis-cloudpirates` | 3–4 с | — | preStop-хук `prestop.sh` инициирует failover до остановки контейнера |
+| `valkey-official` | 3 с | 5 с | preStop-хук `sentinel-prestop.sh` |
+| `redis-operator` (OT) | 5 с | 5 с | preStop `cluster failover` на реплику с максимальным offset |
+| `valkey-operator` | 7 с | 9 с | preStop нет; замер с `--force --grace-period=0` |
 
-Разница объясняется не скоростью Redis или Valkey, а упаковкой. Где есть preStop-хук, роль мастера передаётся до остановки контейнера: 3–5 c. У valkey-operator своего хука нет — лидерство передаёт сам сервер, поэтому время зависит от того, успевает ли он это сделать до остановки контейнера: в первом прогоне 7–9 c, во втором 2–4 c (разбор ниже). У groundhog2k 2.4.9 хуков нет вообще, и время равно детекции Sentinel `down-after-milliseconds: 5000` плюс выборы: 8 c; в 2.5.0 добавили `failoverOnShutdown` и preStop, но эта версия в замерах не участвовала. У CloudPirates хук висит на обоих контейнерах (`prestop.sh` и `prestop-sentinel.sh`).
+Разница объясняется не скоростью Redis или Valkey, а упаковкой. Где есть preStop-хук, роль мастера передаётся до остановки контейнера: 3–5 с. У valkey-operator своего хука нет — лидерство передаёт сам сервер, поэтому время зависит от того, успевает ли он это сделать до остановки контейнера: в первом прогоне 7–9 с, во втором 2–4 с (разбор ниже). У groundhog2k 2.4.9 хуков нет вообще, и время равно детекции Sentinel `down-after-milliseconds: 5000` плюс выборы: 8 с; в 2.5.1 добавили `failoverOnShutdown` и preStop, и переключение ускорилось до 5,3 с (замер 2026-11-29). У CloudPirates хук висит на обоих контейнерах (`prestop.sh` и `prestop-sentinel.sh`).
 
-Отдельный результат — **реанимация пода у оператора OT**. Переключение на реплику проходит за 5 c, но пересозданный под не возвращается в кластер. Причина в том, что оператор запускает сервер с `cluster-config-file /node-conf/nodes.conf`, а `storage.nodeConfVolume` в CR выключен: `/node-conf` — не том, а каталог в образе, поэтому после пересоздания пода он пустой. В логах видно `No cluster configuration found, I'm …` и `sed: /node-conf/nodes.conf: No such file or directory`: узел стартует одиночным мастером (`cluster_known_nodes:1`) с нулём или одним слотом из прежней карты. Остальные узлы видят старую запись этого пода как `fail`, а новый под в кластер не попадает, и оператор раз в минуту безуспешно пытается выполнить `redis-cli --cluster create`, логируя `Node ... is not empty` (подробности — в [OT-CONTAINER-KIT/redis-operator#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)). Итог: шард деградирует — живёт без реплики или теряет мастера — и сам не восстанавливается.
+Отдельный результат — **реанимация пода у оператора OT**. Переключение на реплику проходит за 5 с, но пересозданный под не возвращается в кластер. Причина в том, что оператор запускает сервер с `cluster-config-file /node-conf/nodes.conf`, а `storage.nodeConfVolume` в CR выключен: `/node-conf` — не том, а каталог в образе, поэтому после пересоздания пода он пустой. В логах видно `No cluster configuration found, I'm …` и `sed: /node-conf/nodes.conf: No such file or directory`: узел стартует одиночным мастером (`cluster_known_nodes:1`) с нулём или одним слотом из прежней карты. Остальные узлы видят старую запись этого пода как `fail`, а новый под в кластер не попадает, и оператор раз в минуту безуспешно пытается выполнить `redis-cli --cluster create`, логируя `Node ... is not empty` (подробности — в [OT-CONTAINER-KIT/redis-operator#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)). Итог: шард деградирует — живёт без реплики или теряет мастера — и сам не восстанавливается.
 
 Удаление PVC не помогает: `nodes.conf` лежит не на нём, а в локальном каталоге контейнера. Штатный путь — включить `storage.nodeConfVolume: true`, чтобы конфигурация кластера переживала пересоздание пода (объяснение флага — в [обсуждении #871](https://github.com/OT-CONTAINER-KIT/redis-operator/discussions/871)); в этом стенде флаг выключен, и такое лечение не проверялось.
 
@@ -232,17 +232,17 @@ kubectl exec -n redis-valkey-lab \
 
 | Вариант | Новый мастер | Запись | Механизм переключения |
 |---|---|---|---|
-| `redis-groundhog2k` | 8,4 c | 10,8 c | без preStop: `down-after-milliseconds: 5000` и выборы Sentinel |
-| `redis-cloudpirates` | 2,4 c | 3,7 c | preStop `prestop.sh` |
-| `valkey-official` | 2,4 c | 3,7 c | preStop `sentinel-prestop.sh` |
-| `redis-operator` (OT) | 2,3 c | 4,6 c | preStop `cluster failover` на реплику с максимальным offset |
-| `valkey-operator` | 1,9–4,0 c | 3,8 c | preStop нет, но сам Valkey передаёт роль лидера |
+| `redis-groundhog2k` | 8,4 с | 10,8 с | без preStop: `down-after-milliseconds: 5000` и выборы Sentinel |
+| `redis-cloudpirates` | 2,4 с | 3,7 с | preStop `prestop.sh` |
+| `valkey-official` | 2,4 с | 3,7 с | preStop `sentinel-prestop.sh` |
+| `redis-operator` (OT) | 2,3 с | 4,6 с | preStop `cluster failover` на реплику с максимальным offset |
+| `valkey-operator` | 1,9–4,0 с | 3,8 с | preStop нет, но сам Valkey передаёт роль лидера |
 
-У `valkey-operator` результат расходится с первым прогоном (7–9 c). В логах реплики видно `Forced failover primary request accepted` с адреса старого мастера, а `CONFIG GET shutdown-on-sigterm` возвращает `failover`: сервер инициирует передачу лидерства при завершении процесса, отдельный preStop для этого не нужен. Почему в первом прогоне переключение заняло 7–9 c, по сохранившимся логам установить нельзя — нужен повтор с той же версией оператора и той же последовательностью удаления.
+У `valkey-operator` результат расходится с первым прогоном (7–9 с). В логах реплики видно `Forced failover primary request accepted` с адреса старого мастера, а `CONFIG GET shutdown-on-sigterm` возвращает `failover`: сервер инициирует передачу лидерства при завершении процесса, отдельный preStop для этого не нужен. Почему в первом прогоне переключение заняло 7–9 с, по сохранившимся логам установить нельзя — нужен повтор с той же версией оператора и той же последовательностью удаления.
 
 ### Замер отказа зоны (2026-11-15)
 
-Узел `rc1e-redis-atid` остановлен через `yc compute instance stop`; через 24 c он стал `NotReady`. Узел вернулся сам через 7,5 минуты (auto_repair), и поды вернулись на него в течение полуминуты: к 15:46:03 на узле стояли 7 подов из 8. API и две другие зоны работали всё время.
+Узел `rc1e-redis-atid` остановлен через `yc compute instance stop`; через 24 с он стал `NotReady`. Узел вернулся сам через 7,5 минуты (auto_repair), и поды вернулись на него в течение полуминуты: к 15:46:03 на узле стояли 7 подов из 8. API и две другие зоны работали всё время.
 
 | Вариант | Поды по зонам | Мастер до отказа | Итог отказа `rc1e` |
 |---|---|---|---|
@@ -268,11 +268,11 @@ Failover мастера, время от `kubectl delete pod` до нового 
 
 | Вариант | Новый мастер | Первая запись |
 |---|---|---|
-| `redis-groundhog2k` | 6,7 c | 9,1 c |
-| `redis-cloudpirates` | 2,5 c | 4,4 c |
-| `valkey-official` | 2,8 c | 3,9 c |
-| `redis-operator` (OT) | 2,4 c | 3,6 c |
-| `valkey-operator` | 4,7 c | 6,8 c |
+| `redis-groundhog2k` | 6,7 с | 9,1 с |
+| `redis-cloudpirates` | 2,5 с | 4,4 с |
+| `valkey-official` | 2,8 с | 3,9 с |
+| `redis-operator` (OT) | 2,4 с | 3,6 с |
+| `valkey-operator` | 4,7 с | 6,8 с |
 
 Потерю записей мерили отдельно: под-клиент писал монотонный счётчик через Sentinel-дискавери, мастер удалялся с `--force --grace-period=0`, затем подтверждённые записи сверяли с тем, что осталось на новом мастере. Потерь нет: groundhog2k — 654 из 654, CloudPirates — 368 из 368, Valkey — 780 ключей на мастере при 779 подтверждённых (одна запись применилась, но подтверждение до клиента не дошло). При 30–50 записях в секунду окно асинхронной репликации оказалось меньше одной записи; под высокой нагрузкой потери надо мерить отдельно.
 
@@ -286,25 +286,90 @@ Failover мастера, время от `kubectl delete pod` до нового 
 | `redis-operator` (OT) | лидер и реплика шарда 1 | Шард 1 недоступен: `cluster_slots_fail: 5462`. После возврата узла лидер и реплика поднялись одиночными, кластер не собрался — та же проблема с `nodes.conf`. CR при этом показывал 3/3 лидеров и реплик. |
 | `valkey-operator` | реплика шарда 1 | Кластер продолжил обслуживать шард через primary, все слоты на месте. После возврата узла CR вернулся в `Ready`, реплика догнала primary. |
 
-Два вывода. Прогон шёл на мягком `ScheduleAnyway`, и он ничего не гарантировал: у groundhog2k два пода из трёх оказались в отказавшей зоне, и кворум 2 из 3 не спас. В values это уже исправлено — `DoNotSchedule` по зоне и хосту, у `valkey-operator` `mode: Required` — но повторного замера отказа зоны с жёсткими ограничениями не было. У `redis-operator` пересозданный под стартует одиночным мастером, а статус CR этого не отражает: оператор раз в минуту пишет `Node ... is not empty`, но продолжает показывать 3/3.
+Два вывода. Прогон шёл на мягком `ScheduleAnyway`, и он ничего не гарантировал: у groundhog2k два пода из трёх оказались в отказавшей зоне, и кворум 2 из 3 не спас. В values это исправлено — `DoNotSchedule` по зоне и хосту, у `valkey-operator` `mode: Required` — но первый вариант фикса держал не тот селектор и раскладывал 2/1/0 при полном наборе релизов; повторный замер на исправленном селекторе — в разделе «Прогон 2026-11-29». У `redis-operator` пересозданный под стартует одиночным мастером, а статус CR этого не отражает: оператор раз в минуту пишет `Node ... is not empty`, но продолжает показывать 3/3.
 
-### Актуальность версий
+### Прогон 2026-11-29: исправления, новые версии и отказ зоны
+
+Кластер пересоздан с нуля в каталоге `k8s-redis-valkey-lab` (`ru-central1-d` для мастера, узлы в `a`, `d`, `e`). Проверялись: чистая установка всех пяти вариантов, функциональность, failover мастера, отказ зоны `rc1e` и актуальность версий. Ниже — что получилось и что пришлось исправить.
+
+**Функциональные проверки.** `SET`/`GET`/`TTL`/`HSET`/`XADD` работают, реплики читают запись мастера, `MODULE LIST` отдаёт `vectorset` у Redis и `lua` у Valkey, `SENTINEL ckquorum` — 3 из 3 у всех Sentinel-вариантов, `redis-cli --cluster check` — 16384 слота у обоих операторов, `kubectl drain --dry-run=server` проходит по всем трём узлам. PDB у всех семи объектов (5 вариантов плюс отдельные PDB для Sentinel и узлов valkey-operator) с `maxUnavailable: 1`.
+
+У valkey-operator `valkey-cli --cluster check` падает с `AUTH failed: ERR AUTH <password> ... without any password configured`, потому что оператор кладёт в окружение `VALKEYCLI_AUTH`/`PRIMARY_AUTH` при открытом default user. Шум в обычных командах безобиден, а `--cluster check` на нём останавливается; помогает снять переменные:
+
+```bash
+kubectl exec -n redis-valkey-lab <под> -- env -u VALKEYCLI_AUTH -u PRIMARY_AUTH \
+  valkey-cli --cluster check 127.0.0.1:6379
+```
+
+**Failover мастера.** Время от `kubectl delete pod` до появления нового мастера и до первой успешной записи:
+
+| Вариант | Версия | Новый мастер | Первая запись |
+|---|---|---|---|
+| `redis-groundhog2k` | чарт 2.4.9 | 8,2 с | 9,2 с |
+| `redis-cloudpirates` | чарт 0.40.0 | 2,0 с | 2,6 с |
+| `valkey-official` | 1.0.0 / Valkey 9.1.3 | 5,8 с | 6,2 с |
+| `redis-operator` (OT) | 0.27.0 | 4,3 с | 5,3 с |
+| `valkey-operator` | 0.9.0 | 2,8 с | 3,8 с |
+| `redis-groundhog2k` | чарт 2.5.1 | 5,3 с | 6,3 с |
+
+У CloudPirates первый замер дал 8,9 с — столько же, сколько у варианта без preStop. Повтор на том же мастере дал 2,0 с, и в логах Sentinel видно `+new-epoch`/`+config-update-from` от пода, который удаляли: хук сработал. То есть 8,9 с — выброс, а не регрессия 0.40.0; причину по сохранившимся логам установить нельзя.
+
+Потерю записей проверили на CloudPirates: под-клиент писал монотонный счётчик через Sentinel-дискавери, мастер удалялся. На новом мастере оказалось 1080 ключей при 1010 подтверждённых в логе — то есть подтверждённые записи не потерялись, а часть записей успела примениться после последней прочитанной строки лога.
+
+`groundhog2k` 2.5.1 с `failoverOnShutdown` (preStop-хук) ускорил переключение с 8,2 до 5,3 с: это уже не detection по `down-after-milliseconds`, но и не 2 с, как у CloudPirates.
+
+**Отказ зоны `rc1e`.** Узел остановлен через `yc compute instance stop`, `NotReady` наступил быстрее 11 с, auto_repair вернул узел примерно за 3 минуты (точное время не замерялось: проверка шла с шагом 10 с и узел уже был `Ready`). Поды в отказавшей зоне остались `Pending` и вернулись после восстановления узла.
+
+| Вариант | Что было в `rc1e` | Итог |
+|---|---|---|
+| `redis-groundhog2k` | под 2 | Кворум 2 из 3, мастер не менялся, запись доступна |
+| `redis-cloudpirates` | под 2 | Под `Pending`, но кворум Sentinel на несколько минут упал до 1 из 3 (`NOQUORUM`), потом сам вернулся к 2 из 3 и 3 из 3 |
+| `valkey-official` | под данных 2 и Sentinel-1 | Кворум 2 из 3, мастер не менялся, оба пода `Pending` |
+| `redis-operator` (OT) | лидер и реплика шарда 2 | `cluster_slots_fail: 5461`; после возврата узла шард не собрался, CR продолжал показывать 3/3/3 |
+| `valkey-operator` | ничего | Не затронут: `cluster_slots_fail: 0`, CR `Ready` |
+
+Причина `NOQUORUM` у CloudPirates — не потеря кворума как таковая, а DNS. Sentinel в этом чарте анонсирует себя и мастер по FQDN headless-сервиса, а не по IP. Вместе с узлом `rc1e` пропал под CoreDNS, оставшийся под пересобирал ответы, и Sentinel на время потерял `redis-cloudpirates-1...svc.cluster.local`: в логах `Failed to resolve hostname` и `+tilt`. Через несколько минут имена снова разрешались, кворум восстановился. У groundhog2k и официального Valkey такой зависимости нет — они ходят по IP.
+
+**Найденная ошибка: общий label в topologySpreadConstraints.** В фиксе от 2026-11-21 селектор spread был `app.kubernetes.io/name: redis`, а этот label стоит у обоих Redis-чартов. Планировщик считает поды обоих релизов одним пулом, поэтому `DoNotSchedule` держал раскладку 1/1/1 для суммы, а не для каждого варианта: получилось `redis-groundhog2k` 2/1/0, `redis-cloudpirates` 0/1/2 — ровно тот отказ зоны, от которого защищались. Исправлено добавлением `app.kubernetes.io/instance` в `matchLabels`; после этого оба варианта разложились 1/1/1. Это же ограничение касается hostname-ограничения.
+
+**Ограничение valkey-operator, которое не закрывает `mode: Required`.** `scheduling.zone.spread.shard.mode: Required` разводит по зонам поды одного шарда (в селекторе `valkey.io/shard-index`), но не разводит между собой шарды. В замере все шесть подов оказались в двух зонах (`a` и `d`), в `e` не было ни одного, а два мастера из трёх — в `a`. При отказе `a` кластер потерял бы два мастера и не собрал кворум. Текст в README от 2026-11-15, где `Required` подан как защита от такого расклада, был неверен: защищает он только от совпадения мастера и реплики одного шарда в одной зоне.
+
+**Redis-operator (OT): issue не исправлена.** [OT-CONTAINER-KIT/redis-operator#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) на 2026-11-29 открыт, комментариев нет, релиз 0.27.0 — последний (2026-10-09). Сбой воспроизвёлся дважды: удаление мастера и отказ зоны переводят пересозданный под в одиночный мастер (`No cluster configuration found`), старые узлы видят его как `fail`, шард остаётся с `cluster_slots_fail`, а CR показывает 3/3/3. Лечение — `storage.nodeConfVolume: true` — по-прежнему не проверено.
+
+**CloudPirates #1922 исправлена.** [CloudPirates-io/helm-charts#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) закрыт 2026-11-16; в 0.40.0 и 0.42.0 PDB рендерится только с `maxUnavailable: 1`, `minAvailable` в объект не попадает. Проверено `helm template` и живым объектом в кластере.
+
+**Квоты.** Перед прогоном в каталоге висели 34 диска `k8s-csi-*` от предыдущего стенда, и создание новых PVC упёрлось в лимит дисков (`ResourceExhausted: The limit on maximum number of disks has exceeded`). Диски пришлось удалить вручную, как и предупреждает раздел «Удаление»: `terraform destroy` их не видит. Это не дефект стенда, но при повторных прогонах в одном каталоге чистка обязательна.
+
+**Зоны.** В этом прогоне `ru-central1-e` работала: узел поднялся и держал поды, ограничения из заметок о зонах на ноябрь 2026 к ней уже не относятся. `rc1b` по-прежнему не используется, `rc1c` в `DOWN`.
+
+**Перевод узлов на NAT-шлюз.** После прогона стенд переведён с `nat = true` на NAT-шлюз `yandex_vpc_gateway.nat` с таблицей маршрутов `yandex_vpc_route_table.nat` (подробности — в «Ограничениях стенда»). Yandex Cloud обновляет node group на месте, но фактически пересоздаёт узлы: у всех трёх `EXTERNAL-IP` стал `<none>`, публичный адрес остался только у мастера. Проверка egress: под `busybox` на узле без публичного адреса скачал образ из Docker Hub и получил ответ от `https://registry-1.docker.io/v2/` (`401 Unauthorized` без токена — это ожидаемо и означает, что запрос дошёл).
+
+**Грабли при пересоздании узла: устаревший адрес в `CiliumNode`.** Узел `rc1a` пересоздан под тем же именем с новым `InternalIP` (`10.10.2.29`), но Cilium на нём поднялся со старым адресом в объекте `CiliumNode` (`10.10.2.20`). Трафик до подов этого узла перестал ходить в обе стороны: `redis-cli -h <под> PING` из пода на `rc1d` уходил в таймаут, `cilium-dbg status` показывал `Cluster health: 1/4 reachable`. Лечится перезапуском агента на самом узле:
+
+```bash
+kubectl delete pod -n kube-system "$(kubectl get pods -n kube-system -o wide \
+  | awk '$7=="rc1a-redis-oquz" && $1 ~ /^cilium-/ {print $1}')"
+```
+
+После рестарта `CiliumNode` обновился, `redis-cli` из соседней зоны получил `PONG`. Пока `rc1a` был изолирован (около 25 минут, всё время обновления node group), последствия такие: у `redis-groundhog2k` каждый Sentinel объявил мастером свой под (split-brain, состояние лежит в `sentinel.conf` на PVC и само не сходится), у `redis-operator` кластер развалился на одиночные узлы — тот же дефект `nodes.conf`, что и в замере failover. `valkey-operator` после восстановления сети остался с `cluster_state:ok` и 16384 слотами, а у официального Valkey поды перезапустились и `SENTINEL ckquorum` снова 3 из 3. Стенд после этого не восстанавливался — он удаляется, а наблюдение важнее: при любом обновлении node group проверяйте, что адрес в `CiliumNode` совпадает с `InternalIP` узла.
+
+### Актуальность версий (2026-11-29)
 
 Фиксируйте в таблице: версию сервера из `INFO server`, версию чарта (`helm list`), дату релиза образа и дату последнего коммита оператора. Отдельно отметьте, как быстро вендор подтягивает CVE и новые мажорные версии.
 
-Проверка версий на 2026-11-21, после прогона:
-
 | Компонент | В стенде | Актуально | Что изменилось |
 |---|---|---|---|
-| Redis | 8.10.3 | 8.10.3 | — |
-| Valkey | 9.1.3 | 9.2.0 | релиз 2026-11-19; чарт и оператор ещё на 9.1.3 |
-| `groundhog2k/redis` | 2.4.9 | 2.5.0 | добавлен `failoverOnShutdown` с preStop-хуком (2026-11-20) |
-| CloudPirates `redis` | 0.40.0 | 0.40.0 | исправлен [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922): `maxUnavailable` приоритетнее `minAvailable` |
+| Redis | 8.10.3 | 8.12.0 | релиз 2026-11-22; апстрим обогнал все чарты и операторы стенда |
+| Valkey | 9.1.3 | 9.2.1 | релиз 2026-11-26; чарт и оператор ещё на 9.1.3 |
+| `groundhog2k/redis` | 2.5.1 | 2.5.1 | добавлен `failoverOnShutdown` с preStop-хуком, обновлён в стенде |
+| CloudPirates `redis` | 0.42.0 | 0.42.0 | тот же образ 8.10.3 с тем же digest, что и в 0.40.0 |
 | `valkey/valkey` | 1.0.0 | 1.0.0 | — |
-| `redis-operator` (OT) | 0.27.0 | 0.27.0 | — |
+| `redis-operator` (OT) | 0.27.0 | 0.27.0 | последний релиз 2026-10-09; образ оператора `quay.io/opstree/redis:v8.10.1` |
 | `valkey-operator` | 0.9.0 | 0.9.0 | — |
 
-Замеры выше сделаны на версиях, закреплённых в values на момент прогона: CloudPirates тогда был 0.39.0. После прогона стенд обновлён до 0.40.0 — образ тот же 8.10.3 с тем же digest, меняется только рендеринг PDB. Отдельный прогон на 0.40.0 не делался. Valkey 9.2.0 и `groundhog2k/redis` 2.5.0 в стенде не проверялись: обновление требует отдельного замера.
+Стенд обновлён до `groundhog2k/redis` 2.5.1 и CloudPirates 0.42.0, failover мастера на 2.5.1 замерен заново (5,3 с). У CloudPirates 0.42.0 образ тот же, что в 0.40.0, поэтому замер 2,0 с переносится без оговорок: менялся только рендеринг чарта. Redis 8.12.0 и Valkey 9.2.1 в стенде не проверялись — чарты и операторы их ещё не подтянули; апгрейд потребует отдельного прогона.
+
+Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.1 через четыре дня после 9.2.0, а официальный чарт и оператор остались на 9.1.3. CloudPirates и groundhog2k сидят на 8.10.3 при апстриме 8.12.0. Быстрее всех обновляется сам Redis — но в Kubernetes его некому раздавать: официального чарта нет.
 
 ## Ограничения стенда
 
@@ -316,7 +381,7 @@ Failover мастера, время от `kubectl delete pod` до нового 
 - **Valkey Operator молодой.** CRD `v1alpha1`, поддерживается только кластерный режим; standalone и Sentinel не заявлены. Для production оператор пока не рекомендован.
 - **Расхождение версий у вендоров.** Образ OT-оператора `quay.io/opstree/redis:v8.10.1` отстаёт от upstream 8.10.3 на два патча. Так выглядит реальная скорость обновления упаковки, и это тоже результат замера.
 - **Digest-фиксация только у CloudPirates.** groundhog2k и официальный чарт Valkey фиксируют версию тегом, CloudPirates — тегом и digest. Для воспроизводимых замеров сверяйте digest через `kubectl get pod -o jsonpath='{.spec.containers[*].image}'`.
-- **Публичный IP только у мастера.** Узлы создаются с `nat = false`: публичные IP им не нужны. Исходящий трафик узлов (образы с Docker Hub и ghcr.io, API Yandex Cloud) идёт через NAT-шлюз `yandex_vpc_gateway.nat`, к подсетям узлов привязана таблица маршрутов `yandex_vpc_route_table.nat`. Снаружи доступен только API мастера (`master.public_ip = true`), поэтому `kubectl` с ноутбука работает по внешнему endpoint.
+- **Публичный IP только у мастера.** Узлы создаются с `nat = false`: публичные IP им не нужны. Исходящий трафик узлов (образы с Docker Hub и ghcr.io, API Yandex Cloud) идёт через NAT-шлюз `yandex_vpc_gateway.nat`, к подсетям узлов привязана таблица маршрутов `yandex_vpc_route_table.nat`. Снаружи доступен только API мастера (`master.public_ip = true`), поэтому `kubectl` с ноутбука работает по внешнему endpoint. Egress проверен на живом стенде: под на узле без публичного IP скачал образ с Docker Hub. При обновлении node group узлы пересоздаются, и Cilium может остаться со старым адресом в `CiliumNode` — перезапустите агент на узле, это быстрее, чем пересоздавать стенд (разбор в разделе «Прогон 2026-11-29»).
 - **Нет коннекта на уровне TCP/IP — пересоздайте инфраструктуру.** Если после смены сетевой схемы (публичные IP, NAT-шлюз, таблица маршрутов) узлы или поды не соединяются по TCP/IP — не проходят `ping`, `tcping`/`nc` и `kubectl exec` даже до внутренних адресов, — не ищите точечную причину: выполните `terraform destroy` и `terraform apply` заново. Пересоздание сетевых интерфейсов применяет маршруты и NAT к новым ресурсам.
 - **Состояние Terraform локальное.** `terraform.tfstate` и `terraform.tfvars` не коммитятся. Для командной работы добавьте S3-backend.
 
@@ -377,7 +442,7 @@ cd terraform
 terraform destroy
 ```
 
-PVC, созданные из `volumeClaimTemplates`, переживают и удаление StatefulSet, и `helm uninstall`: при пустом `persistentVolumeClaimRetentionPolicy` Kubernetes оставляет их (по умолчанию `Retain`). Так ведут себя все три Helm-варианта: у CloudPirates 0.40.0 ключа `persistence.keepPvc` нет вообще, а `storage.keepPvc` у groundhog2k действует только в non-HA режиме. Поэтому после `helm uninstall` остаются PVC и диски CSI; удаляет их `kubectl delete namespace redis-valkey-lab` или явный `kubectl delete pvc -n redis-valkey-lab --all`. Проверьте `kubectl get pv` и `yc compute disk list` перед `terraform destroy`, иначе сеть и кластер не удалятся из-за оставшихся дисков.
+PVC, созданные из `volumeClaimTemplates`, переживают и удаление StatefulSet, и `helm uninstall`: при пустом `persistentVolumeClaimRetentionPolicy` Kubernetes оставляет их (по умолчанию `Retain`). Так ведут себя все три Helm-варианта: у CloudPirates 0.42.0 ключа `persistence.keepPvc` нет вообще, а `storage.keepPvc` у groundhog2k действует только в non-HA режиме. Поэтому после `helm uninstall` остаются PVC и диски CSI; удаляет их `kubectl delete namespace redis-valkey-lab` или явный `kubectl delete pvc -n redis-valkey-lab --all`. Проверьте `kubectl get pv` и `yc compute disk list` перед `terraform destroy`, иначе сеть и кластер не удалятся из-за оставшихся дисков.
 
 Yandex Cloud вместе с сетью создаёт неуправляемую группу безопасности по умолчанию (`default-sg-<network_id>`, флаг `default_for_network: true`) с открытым в обе стороны доступом. В state её нет, поэтому `terraform destroy` её не удалит, а сеть с висящей на ней группой не удалится. Перед `terraform destroy` удалите её вручную — в коде это отмечено TODO в `terraform/network.tf`:
 

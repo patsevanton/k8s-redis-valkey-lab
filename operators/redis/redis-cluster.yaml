@@ -5,7 +5,7 @@
 #
 # clusterSize: 3 — три мастера и три реплики (по одной на шард), всего 6 подов.
 # Образ quay.io/opstree/redis:v8.10.1 — последний собранный оператором;
-# upstream Redis на момент замера 8.10.3.
+# upstream Redis на 2026-11-29 уже 8.12.0.
 
 apiVersion: redis.redis.opstreelabs.in/v1beta2
 kind: RedisCluster

@@ -4,10 +4,11 @@
 #   helm repo add groundhog2k https://groundhog2k.github.io/helm-charts
 #   helm repo update
 #   helm install redis-groundhog2k groundhog2k/redis \
-#     --version 2.4.9 -n redis-valkey-lab \
+#     --version 2.5.1 -n redis-valkey-lab \
 #     -f helm/redis-groundhog2k/values.yaml
 #
-# appVersion чарта — 8.10.3, ровно последний стабильный Redis. Образ
+# appVersion чарта — 8.10.3; upstream на 2026-11-29 уже 8.12.0, но чарт
+# его ещё не подтянул. Образ
 # фиксируется тегом ниже, плавающих latest здесь нет.
 
 image:
@@ -57,6 +58,10 @@ sentinelResources:
 # одну зону, и кворум терялся (см. замер отказа зоны в README). Цена жёсткого
 # варианта — под, которому не хватило места в своей зоне, остаётся Pending,
 # а не переезжает в чужую.
+# В селекторе обязателен instance: `app.kubernetes.io/name: redis` стоит у обоих
+# Redis-чартов, и планировщик считает их поды общим пулом. С одним name
+# раскладка 1/1/1 держится для суммы двух релизов, а не для каждого: при
+# прогоне 2026-11-29 groundhog2k разложился 2/1/0, CloudPirates — 0/1/2.
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
@@ -64,12 +69,14 @@ topologySpreadConstraints:
     labelSelector:
       matchLabels:
         app.kubernetes.io/name: redis
+        app.kubernetes.io/instance: redis-groundhog2k
   - maxSkew: 1
     topologyKey: kubernetes.io/hostname
     whenUnsatisfiable: DoNotSchedule
     labelSelector:
       matchLabels:
         app.kubernetes.io/name: redis
+        app.kubernetes.io/instance: redis-groundhog2k
 
 # В чарте PDB выключен, пока не задан бюджет. Включаем для сопоставимого drain.
 podDisruptionBudget:

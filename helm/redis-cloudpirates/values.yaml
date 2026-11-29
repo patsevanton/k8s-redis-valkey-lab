@@ -3,10 +3,10 @@
 # Установка (чарт распространяется только по OCI):
 #   helm install redis-cloudpirates \
 #     oci://registry-1.docker.io/cloudpirates/redis \
-#     --version 0.40.0 -n redis-valkey-lab \
+#     --version 0.42.0 -n redis-valkey-lab \
 #     -f helm/redis-cloudpirates/values.yaml
 #
-# Чарт 0.40.0 несёт appVersion 8.10.3 и тот же digest, что закреплён ниже.
+# Чарт 0.42.0 несёт appVersion 8.10.3 и тот же digest, что закреплён ниже.
 # Образ всё равно фиксируем тегом и digest: тег без digest может переехать.
 
 architecture: replication
@@ -61,6 +61,10 @@ resources:
 # репликами гарантированно оказываются в разных зонах. ScheduleAnyway этого не
 # гарантировал: при нехватке памяти два пода могли сесть в одну зону.
 # Цена — под, которому не хватило места в своей зоне, остаётся Pending.
+# В селекторе обязателен instance: `app.kubernetes.io/name: redis` стоит у обоих
+# Redis-чартов, и планировщик считает их поды общим пулом. С одним name
+# раскладка 1/1/1 держится для суммы двух релизов, а не для каждого: при
+# прогоне 2026-11-29 CloudPirates разложился 0/1/2, groundhog2k — 2/1/0.
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
@@ -68,15 +72,17 @@ topologySpreadConstraints:
     labelSelector:
       matchLabels:
         app.kubernetes.io/name: redis
+        app.kubernetes.io/instance: redis-cloudpirates
   - maxSkew: 1
     topologyKey: kubernetes.io/hostname
     whenUnsatisfiable: DoNotSchedule
     labelSelector:
       matchLabels:
         app.kubernetes.io/name: redis
+        app.kubernetes.io/instance: redis-cloudpirates
 
 pdb:
   enabled: true
-  # В 0.40.0 maxUnavailable приоритетнее minAvailable: PDB рендерится только
+  # С 0.40.0 maxUnavailable приоритетнее minAvailable: PDB рендерится только
   # с maxUnavailable, обнулять minAvailable больше не нужно.
   maxUnavailable: 1
