@@ -5,13 +5,15 @@
 
 cluster_name       = "redis-valkey-lab"
 zone               = "ru-central1-d"
+# ru-central1-f открывается поэтапно: без квоты узел в ней не создастся
+# (README, «Ограничения стенда»), поэтому в примере ru-central1-e.
 node_zones         = ["ru-central1-d", "ru-central1-a", "ru-central1-e"]
 kubernetes_version = "1.35"
 node_count         = 3
+node_preemptible   = true
 
 # Ограничьте Kubernetes API своим адресом.
 # admin_cidrs = ["203.0.113.10/32"]
 
 # allow_ssh_from_admin = true
-# node_preemptible     = true
 # node_count           = 4
