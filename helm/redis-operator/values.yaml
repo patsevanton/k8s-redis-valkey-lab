@@ -15,11 +15,11 @@ redisOperator:
   # Пустое значение — оператор следит за всеми namespace.
   watchNamespace: ""
 
-  # Webhook нужен для антиаффинности leader/follower: он добавляет поду
-  # requiredDuringScheduling-правило «реплика N не на том же узле, что лидер N».
-  # Без него PDB на лидеры и реплики по отдельности разрешает drain узла,
-  # который уносит весь шард вместе с его репликой. Сертификат webhook при
-  # certmanager.enabled: false генерирует сам Helm, cert-manager не нужен.
+  # Webhook оператора включает мутацию подов по аннотации role-anti-affinity.
+  # В CR стенда эта аннотация не ставится: на трёх узлах её правило вместе со
+  # spread по зонам делает раскладку неразрешимой (разбор — в
+  # operators/redis/redis-cluster.yaml). Без аннотации webhook не меняет поды
+  # и оставлен включённым как штатная настройка чарта.
   webhook: true
 
   metrics:

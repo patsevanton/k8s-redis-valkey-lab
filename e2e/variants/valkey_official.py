@@ -25,6 +25,7 @@ SPEC = Spec(
     sentinel_user="sentinel",
     sentinel_password_key="sentinel.password",
     quorum=2,
+    write_wait_replicas=2,
 )
 
 

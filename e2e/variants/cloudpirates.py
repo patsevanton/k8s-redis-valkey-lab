@@ -16,6 +16,7 @@ SPEC = Spec(
     sentinel_container="sentinel",
     master_group="mymaster",
     quorum=2,
+    write_wait_replicas=2,
 )
 
 

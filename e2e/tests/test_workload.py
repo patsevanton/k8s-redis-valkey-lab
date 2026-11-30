@@ -7,6 +7,7 @@ import threading
 import pytest
 
 from lab.workload import (
+    KEY_PREFIX,
     Committed,
     Writer,
     build_value,
@@ -100,6 +101,7 @@ def test_writer_reconnects_after_error() -> None:
     stats = writer.run(0.2)
     assert connects > 1
     assert stats.confirmed > 0
+    assert stats.resumes >= 1
 
 
 @pytest.mark.parametrize(
@@ -120,5 +122,14 @@ def test_classify_error(message: str, expected: str) -> None:
 def test_collect_present_reads_only_confirmed_range() -> None:
     client = FakeClient()
     for seq in (1, 2, 4):
-        client.set(f"k:{seq}", build_value(seq, 40))
+        client.set(f"{KEY_PREFIX}{seq}", build_value(seq, 40))
     assert collect_present(client) == {1, 2, 4}
+
+
+def test_key_prefix_keeps_every_key_in_one_slot() -> None:
+    """Без общего хеш-тега кластер отвечает MOVED на каждый второй ключ."""
+
+    from redis.crc import key_slot
+
+    slots = {key_slot(f"{KEY_PREFIX}{seq}".encode()) for seq in range(1, 101)}
+    assert len(slots) == 1, slots

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Literal, Self
 
 import yaml
+from redis.crc import key_slot
 
 from lab.cluster import Kube
 from lab.models import Health, LabError, Node, Pod
@@ -25,6 +26,7 @@ from lab.parsing import (
     parse_sentinel_master,
     parse_sentinel_replicas,
 )
+from lab.workload import KEY_PREFIX
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_NAMESPACE = "redis-valkey-lab"
@@ -67,6 +69,11 @@ class Spec:
     sentinel_user: str | None = None
     sentinel_password_key: str | None = None
     quorum: int = 2
+    # Сколько реплик должно подтвердить запись (WAIT N), чтобы writer счёл её
+    # подтверждённой. У Sentinel-вариантов реплик две: WAIT 1 подтверждает
+    # запись только на одной из них, и если Sentinel поднимет вторую, хвост
+    # теряется. RPO меряет потерю подтверждённых, поэтому подтверждаем на всех.
+    write_wait_replicas: int = 1
 
     def __post_init__(self) -> None:
         if self.kind == "sentinel" and not self.master_group:
@@ -149,12 +156,14 @@ class Variant:
                     spec.operator_chart,
                     spec.release,
                     spec.operator_namespace or spec.namespace,
-                    spec.values_file,
+                    values_file=spec.values_file,
                 )
             )
         if spec.chart:
             self.kube.helm(
-                *helm_install_argv(spec.chart, spec.release, spec.namespace, spec.values_file)
+                *helm_install_argv(
+                    spec.chart, spec.release, spec.namespace, values_file=spec.values_file
+                )
             )
         if spec.cr_file:
             self.kube.apply(str(spec.cr_file))
@@ -207,6 +216,19 @@ class Variant:
     def replicas(self) -> list[Node]:
         raise NotImplementedError
 
+    def wait_replicas(self) -> int:
+        return self.spec.write_wait_replicas
+
+    def write_node(self) -> Node:
+        """Узел, в который пишет сценарий: у Sentinel это мастер.
+
+        У кластера мастеров несколько, и ключи writer'а живут в одном слоте
+        (хеш-тег KEY_PREFIX), поэтому писать надо в шард, которому этот слот
+        принадлежит, иначе каждый SET получает MOVED.
+        """
+
+        return self.master()
+
     def health(self) -> Health:
         raise NotImplementedError
 
@@ -243,7 +265,9 @@ class Variant:
             except LabError:
                 continue
             section = parse_info(info).get("server", {})
-            version = section.get("redis_version") or section.get("valkey_version")
+            # Valkey 9 держит в INFO совместимый redis_version (7.2.4) и
+            # настоящую версию в valkey_version; берём вторую.
+            version = section.get("valkey_version") or section.get("redis_version")
             if version:
                 return version
         return None
@@ -285,7 +309,7 @@ class SentinelVariant(Variant):
     def sentinel_targets(self) -> list[SentinelTarget]:
         if self.spec.sentinel_selector:
             return [
-                SentinelTarget(p.pod, self.spec.sentinel_container)
+                SentinelTarget(p.name, self.spec.sentinel_container)
                 for p in self.kube.get_pods(self.spec.sentinel_selector)
             ]
         return [
@@ -378,16 +402,21 @@ class ClusterView:
     def primaries(self) -> list[tuple[Node, list[tuple[int, int]]]]:
         return [(node, slots) for node, slots in self.nodes if node.role == "master"]
 
-    def master(self) -> Node:
-        """Мастер шарда, которому принадлежит слот 0."""
+    def master_for_slot(self, slot: int) -> Node:
+        """Мастер шарда, которому принадлежит слот."""
 
         for node, slots in self.primaries():
-            if any(first <= 0 <= last for first, last in slots):
+            if any(first <= slot <= last for first, last in slots):
                 return node
         primaries = self.primaries()
         if not primaries:
             raise VariantError("в CLUSTER NODES нет ни одного мастера")
         return primaries[0][0]
+
+    def master(self) -> Node:
+        """Мастер шарда, которому принадлежит слот 0."""
+
+        return self.master_for_slot(0)
 
     def replicas_of(self, master: Node) -> list[Node]:
         return [node for node, _ in self.nodes if node.role == "replica"]
@@ -427,6 +456,9 @@ class ClusterVariant(Variant):
 
     def master(self) -> Node:
         return self.cluster_view().master()
+
+    def write_node(self) -> Node:
+        return self.cluster_view().master_for_slot(key_slot(KEY_PREFIX.encode()))
 
     def masters(self) -> list[Node]:
         return [node for node, _ in self.cluster_view().primaries()]
@@ -502,7 +534,7 @@ class RedisFactory:
     def __call__(self) -> Any:
         import redis as redis_py
 
-        node = self.variant.master()
+        node = self.variant.write_node()
         forward = self.variant.kube.open_port_forward(node.pod, node.port)
         self._forwards.append(forward)
         return redis_py.Redis(

@@ -36,7 +36,7 @@ RPO_WINDOW_S = env_float("E2E_RPO_WINDOW_S", 1.0)
 
 def _master_pod(variant: Variant) -> str:
     try:
-        return variant.master().pod
+        return variant.write_node().pod
     except Exception:  # noqa: BLE001 — во время переключения мастера может не быть
         return ""
 
@@ -47,20 +47,27 @@ def test_failover_and_data_loss(
     artifacts_dir: Path,
 ) -> None:
     variant = installed
-    master_before = variant.master()
+    # Для кластера — мастер шарда, в котором живут ключи writer'а (хеш-тег
+    # KEY_PREFIX), а не всегда шард со слотом 0.
+    master_before = variant.write_node()
     factory = RedisFactory(variant)
-    writer = Writer(factory, threads=WRITER_THREADS, payload_bytes=PAYLOAD_BYTES)
+    writer = Writer(
+        factory,
+        threads=WRITER_THREADS,
+        payload_bytes=PAYLOAD_BYTES,
+        wait_replicas=variant.wait_replicas(),
+    )
     worker = threading.Thread(target=lambda: writer.run(3600), name="writer", daemon=True)
     worker.start()
 
     metrics: dict[str, Any] = {}
     notes: list[str] = []
-    started = time.time()
+    resumes_before = 0
     try:
         wait_for(lambda: writer.stats.sent > 0, timeout_s=120, message="writer не начал писать")
         time.sleep(STABILIZE_S)
 
-        started = time.time()
+        resumes_before = writer.stats.resumes
         variant.restart_pod(master_before.pod)
         metrics["t_master_changed_s"] = round(
             wait_for(
@@ -72,7 +79,7 @@ def test_failover_and_data_loss(
         )
         metrics["t_first_write_s"] = round(
             wait_for(
-                lambda: (writer.stats.last_confirm_at or 0) > started,
+                lambda: writer.stats.resumes > resumes_before,
                 timeout_s=RTO_TIMEOUT_S,
                 message="запись не возобновилась",
             ),
@@ -100,12 +107,14 @@ def test_failover_and_data_loss(
 
     invariants: dict[str, bool] = {
         "master_changed": master_after not in {"", master_before.pod},
-        "write_resumed": (stats.last_confirm_at or 0) > started,
+        "write_resumed": stats.resumes > resumes_before,
         "health_ok": health.ready,
         "no_split_brain": health.master_agreement is not False,
     }
     if health.kind == "sentinel":
-        invariants["quorum_restored"] = health.quorum == health.quorum_expected
+        # quorum_expected — минимум для кворума (2 из 3), а не потолок:
+        # после восстановления отвечают все три Sentinel.
+        invariants["quorum_restored"] = health.quorum >= health.quorum_expected
     else:
         invariants["slots_ok"] = health.slots_assigned == 16384 and health.slots_fail == 0
 

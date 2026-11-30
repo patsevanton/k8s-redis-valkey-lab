@@ -89,10 +89,22 @@ def test_redis_operator_cr_keeps_node_conf_volume() -> None:
     assert storage["volumeClaimTemplate"]["spec"]["resources"]["requests"]["storage"] == "5Gi"
 
 
-def test_redis_operator_cr_keeps_anti_affinity_and_pdb() -> None:
+def test_redis_operator_cr_does_not_use_role_anti_affinity() -> None:
+    """Требовательная антиаффинность лидера и реплики ломает раскладку.
+
+    На трёх узлах лидеры занимают по узлу в каждой зоне. Если follower-N
+    запрещено ставить на узел leader-N, follower-2 остаётся Pending: две зоны
+    уже заняты репликами, а третья — его же лидером. Под не стартует, и
+    установка варианта не проходит.
+    """
+
     cr = _load(SPECS["redis-operator"].cr_file)
-    annotations = cr["metadata"]["annotations"]
-    assert annotations["redisclusters.redis.redis.opstreelabs.in/role-anti-affinity"] == "true"
+    annotations = cr["metadata"].get("annotations") or {}
+    assert "redisclusters.redis.redis.opstreelabs.in/role-anti-affinity" not in annotations
+
+
+def test_redis_operator_cr_keeps_spread_and_pdb() -> None:
+    cr = _load(SPECS["redis-operator"].cr_file)
     for role in ("redisLeader", "redisFollower"):
         section = cr["spec"][role]
         assert section["pdb"] == {"enabled": True, "maxUnavailable": 1}
@@ -114,3 +126,35 @@ def test_values_files_live_under_helm() -> None:
     for name in [*HELM_VARIANTS, *OPERATOR_VARIANTS]:
         path = SPECS[name].values_file
         assert path is not None and path.is_relative_to(REPO_ROOT / "helm")
+
+
+class _HelmRecorder:
+    """Заглушка Kube: запоминает argv, который адаптер отдал в helm."""
+
+    def __init__(self) -> None:
+        self.helm_calls: list[tuple[str, ...]] = []
+
+    def helm(self, *argv: str) -> None:
+        self.helm_calls.append(argv)
+
+    def apply(self, _path: str) -> None:
+        pass
+
+    def delete_file(self, _path: str) -> None:
+        pass
+
+
+@pytest.mark.parametrize("name", list(SPECS))
+def test_install_passes_values_file_to_helm(name: str) -> None:
+    """values из helm/ должны попадать в helm install, а не теряться по пути."""
+
+    from variants import VARIANT_CLASSES
+
+    kube = _HelmRecorder()
+    VARIANT_CLASSES[name](kube).install()
+
+    assert kube.helm_calls, f"{name}: helm install не вызван"
+    for argv in kube.helm_calls:
+        assert argv[:4] == ("upgrade", "--install", SPECS[name].release, argv[3])
+        assert "-f" in argv, f"{name}: в helm install нет -f"
+        assert argv[argv.index("-f") + 1].endswith("values.yaml"), f"{name}: {argv}"
