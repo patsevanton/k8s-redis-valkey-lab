@@ -20,6 +20,7 @@ SPEC = Spec(
     sentinel_container="redis-sentinel",
     master_group="redisha",
     quorum=2,
+    write_wait_replicas=2,
 )
 
 
