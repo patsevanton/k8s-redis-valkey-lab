@@ -28,7 +28,8 @@ redisOperator:
 replicas: 1
 
 # Ресурсы контроллера. Чарт читает только корневой resources;
-# вложенный redisOperator.resources он игнорирует и берёт дефолт 500m/500Mi.
+# вложенный redisOperator.resources он игнорирует и берёт значения
+# по умолчанию 500m/500Mi.
 resources:
   requests:
     cpu: 50m

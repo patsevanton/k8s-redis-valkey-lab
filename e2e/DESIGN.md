@@ -22,7 +22,7 @@
 
 | Режим | Где | Что прогоняется | Когда |
 |---|---|---|---|
-| `pr` | без кластера | `helm template` всех values, `kubeconform`, `yamllint`, проверка CR по CRD | каждый pull request |
+| `pr` | без кластера | `helm template` всех пяти чартов, `kubeconform`, `yamllint`, проверка CR по CRD | каждый pull request |
 | `manual` | существующий стенд | сценарии, не ломающие соседние варианты | при отладке |
 | `nightly` | эфемерный стенд | полный набор, включая отказ узла и зоны | по расписанию |
 
@@ -174,10 +174,10 @@ class Variant(Protocol):
 ### 5.7 DNS-матрица: окно Sentinel при отказе зоны (`test_dns_matrix`)
 
 Отдельный сценарий, потому что он измеряет не вариант, а стенд: сколько
-длится DNS-слепое окно у Sentinel-вариантов при разном числе реплик CoreDNS и
-с NodeLocal DNSCache или без него. Измеряются три варианта: `redis-cloudpirates`
-и `valkey-official` (оба анонсируют себя по FQDN), `redis-groundhog2k` —
-контроль, у него анонс по IP и окна быть не должно.
+длится окно, когда DNS не отвечает, у Sentinel-вариантов при разном числе
+реплик CoreDNS и с NodeLocal DNSCache или без него. Измеряются три варианта:
+`redis-cloudpirates` и `valkey-official` (оба анонсируют себя по FQDN),
+`redis-groundhog2k` — контроль, у него анонс по IP и окна быть не должно.
 
 Ячейки матрицы:
 
@@ -350,7 +350,8 @@ nightly. Секреты: сервисный аккаунт YC в CI-переме
 
 `pr`:
 
-- `helm template` для всех пяти values, `kubeconform -strict`, `yamllint`,
+- `helm template` для всех пяти чартов с их values-файлами,
+  `kubeconform -strict`, `yamllint`,
   `kubeconform` по CR через CRD-схемы;
 - `pytest -m "not cluster"` — юнит-тесты `rpo.py`, `report.py`, парсеров
   `CLUSTER NODES` и `SENTINEL`.
