@@ -47,7 +47,7 @@ def test_failover_and_data_loss(
     artifacts_dir: Path,
 ) -> None:
     variant = installed
-    # Для кластера — мастер шарда, в котором живут ключи writer'а (хеш-тег
+    # Для кластера — мастер шарда, в котором живут ключи writer-клиента (хеш-тег
     # KEY_PREFIX), а не всегда шард со слотом 0.
     master_before = variant.write_node()
     factory = RedisFactory(variant)

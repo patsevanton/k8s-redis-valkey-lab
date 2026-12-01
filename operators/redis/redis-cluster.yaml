@@ -98,11 +98,11 @@ spec:
     volumeClaimTemplate:
       spec:
         accessModes: ["ReadWriteOnce"]
-        # Класс задаём явно: default StorageClass в кластере — yc-network-hdd.
+        # Класс задаём явно: StorageClass по умолчанию в кластере — yc-network-hdd.
         storageClassName: yc-network-ssd
         resources:
           requests:
-            # 5 ГиБ, как у helm-вариантов: под 400 МБ данных и одинаковые
+            # 5 ГиБ, как у Helm-вариантов: под 400 МБ данных и одинаковые
             # условия сравнения.
             storage: 5Gi
     # nodes.conf лежит в /node-conf/nodes.conf. При false это каталог внутри
