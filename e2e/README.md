@@ -64,8 +64,8 @@ pytest -m cluster --variant redis-cloudpirates
 pytest -m cluster -n 5                  # сценарии локальны для варианта
 ```
 
-Сценарии ставят вариант сами (`helm upgrade --install` или CR), затем пишут в
-`artifacts/<run-id>/report.json` и `report.md`. Каталог в `.gitignore`.
+Сценарии ставят вариант сами (`helm upgrade --install` или CR оператора), затем
+пишут в `artifacts/<run-id>/report.json` и `report.md`. Каталог в `.gitignore`.
 
 Параметры окружения:
 
