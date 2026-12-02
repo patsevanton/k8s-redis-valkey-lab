@@ -17,7 +17,7 @@ from variants import SPECS
 from variants.base import REPO_ROOT
 
 HELM_VARIANTS = ("redis-cloudpirates", "redis-groundhog2k", "valkey-official")
-OPERATOR_VARIANTS = ("redis-operator", "valkey-operator")
+OPERATOR_VARIANTS = ("valkey-operator",)
 
 
 def _load(path: Path) -> Any:
@@ -79,38 +79,6 @@ def test_valkey_official_sentinel_has_password() -> None:
     _, values = _values("valkey-official")
     assert values["sentinel"]["password"]
     assert values["sentinel"]["podDisruptionBudget"]["maxUnavailable"] == 1
-
-
-def test_redis_operator_cr_keeps_node_conf_volume() -> None:
-    cr = _load(SPECS["redis-operator"].cr_file)
-    storage = cr["spec"]["storage"]
-    assert storage["nodeConfVolume"] is True
-    assert storage["nodeConfVolumeClaimTemplate"]["spec"]["storageClassName"] == "yc-network-ssd"
-    assert storage["volumeClaimTemplate"]["spec"]["resources"]["requests"]["storage"] == "5Gi"
-
-
-def test_redis_operator_cr_does_not_use_role_anti_affinity() -> None:
-    """Требовательная антиаффинность лидера и реплики ломает раскладку.
-
-    На трёх узлах лидеры занимают по узлу в каждой зоне. Если follower-N
-    запрещено ставить на узел leader-N, follower-2 остаётся Pending: две зоны
-    уже заняты репликами, а третья — его же лидером. Под не стартует, и
-    установка варианта не проходит.
-    """
-
-    cr = _load(SPECS["redis-operator"].cr_file)
-    annotations = cr["metadata"].get("annotations") or {}
-    assert "redisclusters.redis.redis.opstreelabs.in/role-anti-affinity" not in annotations
-
-
-def test_redis_operator_cr_keeps_spread_and_pdb() -> None:
-    cr = _load(SPECS["redis-operator"].cr_file)
-    for role in ("redisLeader", "redisFollower"):
-        section = cr["spec"][role]
-        assert section["pdb"] == {"enabled": True, "maxUnavailable": 1}
-        assert {item["whenUnsatisfiable"] for item in section["topologySpreadConstraints"]} == {
-            "DoNotSchedule"
-        }
 
 
 def test_valkey_operator_cr_keeps_required_shard_spread() -> None:

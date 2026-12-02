@@ -103,12 +103,11 @@ port
     return adapter
 
 
-def test_registry_has_all_five_variants() -> None:
+def test_registry_has_all_four_variants() -> None:
     assert set(SPECS) == {
         "redis-cloudpirates",
         "redis-groundhog2k",
         "valkey-official",
-        "redis-operator",
         "valkey-operator",
     }
     assert set(SENTINEL_VARIANTS) == {
@@ -116,7 +115,7 @@ def test_registry_has_all_five_variants() -> None:
         "redis-groundhog2k",
         "valkey-official",
     }
-    assert set(CLUSTER_VARIANTS) == {"redis-operator", "valkey-operator"}
+    assert set(CLUSTER_VARIANTS) == {"valkey-operator"}
 
 
 def test_specs_reference_existing_files_and_pinned_versions() -> None:
@@ -259,17 +258,20 @@ def _cluster_variant(info: str = CLUSTER_INFO_OK, nodes: str = CLUSTER_NODES):
         "redis-cli --no-auth-warning -p 6379 CLUSTER NODES": nodes,
         "redis-cli --no-auth-warning -p 6379 CLUSTER INFO": info,
     }
-    pods = [Pod(f"redis-cluster-leader-{i}", f"10.112.0.2{i}", "node-a", "Running", True) for i in range(3)]
-    pods += [
-        Pod(f"redis-cluster-follower-{i}", f"10.112.0.2{i + 3}", "node-b", "Running", True)
+    pods = [
+        Pod(f"valkey-cluster-{i}-0", f"10.112.0.2{i}", "node-a", "Running", True)
         for i in range(3)
     ]
-    return create("redis-operator", FakeKube(pods, responses))
+    pods += [
+        Pod(f"valkey-cluster-{i}-1", f"10.112.0.2{i + 3}", "node-b", "Running", True)
+        for i in range(3)
+    ]
+    return create("valkey-operator", FakeKube(pods, responses))
 
 
 def test_cluster_master_is_shard_with_slot_zero() -> None:
     master = _cluster_variant().master()
-    assert (master.pod, master.ip) == ("redis-cluster-leader-0", "10.112.0.20")
+    assert (master.pod, master.ip) == ("valkey-cluster-0-0", "10.112.0.20")
     assert master.role == "master"
 
 
@@ -297,9 +299,9 @@ def test_cluster_overlapping_slots_detected() -> None:
 
 def test_cluster_replicas() -> None:
     assert [node.pod for node in _cluster_variant().replicas()] == [
-        "redis-cluster-follower-0",
-        "redis-cluster-follower-1",
-        "redis-cluster-follower-2",
+        "valkey-cluster-0-1",
+        "valkey-cluster-1-1",
+        "valkey-cluster-2-1",
     ]
 
 
