@@ -1,4 +1,4 @@
-"""Реестр вариантов: единственное место, где перечислены все пять.
+"""Реестр вариантов: единственное место, где перечислены все четыре.
 
 `SPECS` читают pr-проверки (им нужны чарт, версия и values), `create()`
 используют сценарии. Добавление варианта — новый модуль и строка здесь.
@@ -11,7 +11,6 @@ from lab.cluster import Kube
 from .base import ClusterVariant, SentinelVariant, Spec, Variant
 from .cloudpirates import CloudPirates
 from .groundhog2k import Groundhog2k
-from .redis_operator import RedisOperator
 from .valkey_official import ValkeyOfficial
 from .valkey_operator import ValkeyOperator
 
@@ -21,7 +20,6 @@ VARIANT_CLASSES: dict[str, type[Variant]] = {
         CloudPirates,
         Groundhog2k,
         ValkeyOfficial,
-        RedisOperator,
         ValkeyOperator,
     )
 }

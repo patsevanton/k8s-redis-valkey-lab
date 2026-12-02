@@ -26,7 +26,7 @@ from variants.base import REPO_ROOT
 pytestmark = pytest.mark.render
 
 HELM_VARIANTS = ("redis-cloudpirates", "redis-groundhog2k", "valkey-official")
-OPERATOR_VARIANTS = ("redis-operator", "valkey-operator")
+OPERATOR_VARIANTS = ("valkey-operator",)
 
 
 def _docs(manifests: str) -> list[dict[str, Any]]:

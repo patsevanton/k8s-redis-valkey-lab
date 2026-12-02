@@ -1,11 +1,11 @@
 # e2e: как запускать
 
-Набор проверок для пяти вариантов, описанных в `e2e/DESIGN.md`. Делится на
+Набор проверок для четырёх вариантов, описанных в `e2e/DESIGN.md`. Делится на
 два режима:
 
 | Режим | Что делает | Нужен стенд |
 |---|---|---|
-| `pr` (по умолчанию) | `helm template` всех пяти чартов, `kubeconform -strict`, CRD-схемы, `yamllint`, юнит-тесты парсеров, `rpo.py`, `report.py`, writer-клиента | нет |
+| `pr` (по умолчанию) | `helm template` всех четырёх чартов, `kubeconform -strict`, CRD-схемы, `yamllint`, юнит-тесты парсеров, `rpo.py`, `report.py`, writer-клиента | нет |
 | `cluster` | установка вариантов, отказ мастера под нагрузкой, RPO | да |
 
 ## pr-режим
@@ -28,16 +28,14 @@ python3 -m checks.render
 
 Что проверяется:
 
-- пять чартов рендерятся с values-файлами из `helm/`, результат проходит
+- четыре чарта рендерятся с values-файлами из `helm/`, результат проходит
   `kubeconform -strict` по схемам Kubernetes 1.35 (CRD пропускаются: схем для
   них нет в `kubernetes-json-schema`, их наличие проверяется отдельно);
-- CR `operators/redis/redis-cluster.yaml` и
-  `operators/valkey/valkey-cluster.yaml` валидируются по CRD-схемам из
+- CR `operators/valkey/valkey-cluster.yaml` валидируется по CRD-схемам из
   `CRDs-catalog`;
 - `yamllint` по `helm/` и `operators/`;
 - политика стенда: SSD-класс, PDB `maxUnavailable: 1`, жёсткое разложение по
-  зонам (`DoNotSchedule` / `Required`), закреплённые образы, `nodeConfVolume`
-  у OT;
+  зонам (`DoNotSchedule` / `Required`), закреплённые образы;
 - парсеры `SENTINEL`, `CLUSTER NODES`, `CLUSTER INFO`, `INFO` и `ckquorum` на
   образцах вывода;
 - `rpo.py`: потеря по непрерывному префиксу подтверждённых записей;
@@ -59,7 +57,7 @@ python3 -m checks.render
 
 ```bash
 cd e2e
-pytest -m cluster                       # все пять вариантов
+pytest -m cluster                       # все четыре варианта
 pytest -m cluster --variant redis-cloudpirates
 pytest -m cluster -n 5                  # сценарии локальны для варианта
 ```
@@ -83,7 +81,7 @@ pytest -m cluster -n 5                  # сценарии локальны дл
 
 ## Что уже есть и чего нет
 
-Реализовано: каркас `lab/`, пять адаптеров, `test_install`,
+Реализовано: каркас `lab/`, четыре адаптера, `test_install`,
 `test_failover` + RPO, pr-режим.
 
 Пока нет (по вехам из `e2e/DESIGN.md`):
@@ -93,7 +91,7 @@ pytest -m cluster -n 5                  # сценарии локальны дл
 - `lab/dns.py` и `test_dns_matrix`;
 - ночной прогон и сравнение с прошлым запуском.
 
-Все пять адаптеров проверены живьём на стенде: установка,
+Все четыре адаптера проверены живьём на стенде: установка,
 подъём кластера и отказ мастера проходят. У `valkey-operator` селектор подов —
 `valkey.io/cluster`, потому что `app.kubernetes.io/instance` оператор ставит
 на каждый узел (`valkey-cluster-0-0`), а не на кластер целиком.

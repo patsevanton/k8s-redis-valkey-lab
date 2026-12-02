@@ -25,7 +25,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="append",
         default=[],
         metavar="NAME",
-        help="вариант для прогона (можно несколько); по умолчанию все пять",
+        help="вариант для прогона (можно несколько); по умолчанию все четыре",
     )
     parser.addoption("--run-id", default=None, help="идентификатор прогона для artifacts/")
     parser.addoption("--artifacts-dir", default=None, help="куда писать report.json/report.md")
