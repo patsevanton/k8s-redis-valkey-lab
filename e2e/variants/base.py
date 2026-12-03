@@ -16,7 +16,7 @@ import yaml
 from redis.crc import key_slot
 
 from lab.cluster import Kube
-from lab.models import Health, LabError, Node, Pod
+from lab.models import Health, LabError, Node, Placement, Pod, zone_spread_errors
 from lab.parsing import (
     overlapping_slots,
     parse_ckquorum,
@@ -228,6 +228,30 @@ class Variant:
         """
 
         return self.master()
+
+    def masters(self) -> list[Node]:
+        """Все мастера: у Sentinel один, у кластера по одному на шард."""
+
+        return [self.master()]
+
+    def placement(self) -> list[Placement]:
+        """Под данных → зона и роль. Роль берётся из текущей топологии."""
+
+        zones = self.kube.node_zones()
+        master_pods = {node.pod for node in self.masters()}
+        return [
+            Placement(
+                pod=pod.name,
+                zone=zones.get(pod.node, ""),
+                role="master" if pod.name in master_pods else "replica",
+            )
+            for pod in self.data_pods()
+        ]
+
+    def placement_errors(self) -> list[str]:
+        """Раскладка, при которой отказ зоны не проверит то, что заявлено."""
+
+        return zone_spread_errors(self.placement(), kind=self.spec.kind)
 
     def health(self) -> Health:
         raise NotImplementedError

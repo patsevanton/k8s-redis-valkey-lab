@@ -62,3 +62,44 @@ class Health:
 
 class LabError(RuntimeError):
     """Ошибка стенда или варианта, которую сценарий показывает как есть."""
+
+
+@dataclass(frozen=True)
+class Placement:
+    """Где стоит под данных: зона и роль в текущей топологии."""
+
+    pod: str
+    zone: str
+    role: Role
+
+
+def zone_spread_errors(
+    placement: list[Placement], *, kind: Literal["sentinel", "cluster"]
+) -> list[str]:
+    """Проверить раскладку до замера: иначе отказ зоны проверяет лотерею.
+
+    У Sentinel-схемы все поды данных должны стоять в разных зонах, иначе
+    потеря зоны уносит кворум. У кластера в разных зонах должны стоять
+    мастера: два мастера в одной зоне — это отказ всего кластера, а не
+    деградация одного шарда.
+    """
+
+    if not placement:
+        return ["нет подов с данными"]
+    errors = [f"у пода {item.pod} не определена зона" for item in placement if not item.zone]
+    if kind == "cluster":
+        checked = [item for item in placement if item.role == "master"]
+        if not checked:
+            errors.append("в раскладке нет мастеров")
+    else:
+        checked = placement
+
+    by_zone: dict[str, list[str]] = {}
+    for item in checked:
+        if item.zone:
+            by_zone.setdefault(item.zone, []).append(item.pod)
+    for zone, pods in sorted(by_zone.items()):
+        if len(pods) > 1:
+            what = "мастеров" if kind == "cluster" else "подов"
+            errors.append(f"в зоне {zone} несколько {what}: {', '.join(pods)}")
+    return errors

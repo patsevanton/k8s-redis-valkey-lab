@@ -50,6 +50,13 @@ def test_images_are_pinned(name: str) -> None:
     assert "latest" not in SPECS[name].release
 
 
+@pytest.mark.parametrize("name", list(OPERATOR_VARIANTS))
+def test_operator_cr_images_are_pinned(name: str) -> None:
+    cr_file = SPECS[name].cr_file
+    assert cr_file is not None
+    assert ":latest" not in cr_file.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("name", list(HELM_VARIANTS))
 def test_helm_values_keep_storage_and_spread(name: str) -> None:
     text, values = _values(name)
@@ -81,13 +88,44 @@ def test_valkey_official_sentinel_has_password() -> None:
     assert values["sentinel"]["podDisruptionBudget"]["maxUnavailable"] == 1
 
 
-def test_valkey_operator_cr_keeps_required_shard_spread() -> None:
+def test_valkey_operator_cr_pins_zone_per_shard() -> None:
     cr = _load(SPECS["valkey-operator"].cr_file)
     spec = cr["spec"]
     assert (spec["shards"], spec["replicasPerShard"]) == (3, 1)
     assert spec["persistence"]["storageClassName"] == "yc-network-ssd"
     assert spec["scheduling"]["node"]["spread"]["shard"]["mode"] == "Required"
-    assert spec["scheduling"]["zone"]["spread"]["shard"]["mode"] == "Required"
+    # Зоны заданы pinning: spread.shard разводит только мастер и реплику
+    # одного шарда, а мастера разных шардов может свести в одну зону.
+    # spread.primaries с spread.shard на одной оси CEL не разрешает.
+    assert "spread" not in spec["scheduling"]["zone"]
+    zones = spec["scheduling"]["zone"]["pinning"]["zones"]
+    assert len(zones) == 3
+    assert len(set(zones)) == 3
+
+
+@pytest.mark.parametrize("name", list(HELM_VARIANTS))
+def test_aof_is_enabled_by_default(name: str) -> None:
+    _, values = _values(name)
+    config = f"{values.get('redisConfig', '')}{values.get('extraConfig', '')}"
+    assert "appendonly yes" in config, f"{name}: AOF выключен"
+    assert "appendfsync everysec" in config, f"{name}: нет appendfsync everysec"
+
+
+def test_operator_cr_enables_aof() -> None:
+    vk = _load(SPECS["valkey-operator"].cr_file)["spec"]
+    assert vk["config"]["appendonly"] == "yes"
+    assert vk["config"]["appendfsync"] == "everysec"
+
+
+@pytest.mark.parametrize("name", list(HELM_VARIANTS))
+def test_exporter_is_enabled_by_default(name: str) -> None:
+    _, values = _values(name)
+    assert values["metrics"]["enabled"] is True, f"{name}: redis_exporter выключен"
+
+
+def test_operator_exporter_is_enabled() -> None:
+    vk = _load(SPECS["valkey-operator"].cr_file)["spec"]["exporter"]
+    assert vk["enabled"] is True
 
 
 def test_values_files_live_under_helm() -> None:

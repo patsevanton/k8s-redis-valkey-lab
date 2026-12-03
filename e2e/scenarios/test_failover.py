@@ -47,6 +47,12 @@ def test_failover_and_data_loss(
     artifacts_dir: Path,
 ) -> None:
     variant = installed
+    # Любой замер имеет смысл только при валидной раскладке: иначе отчёт
+    # описывает не вариант, а то, куда случайно сели поды.
+    placement_errors = variant.placement_errors()
+    if placement_errors:
+        pytest.fail("раскладка не годится для замера: " + "; ".join(placement_errors))
+    placement = variant.placement()
     # Для кластера — мастер шарда, в котором живут ключи writer-клиента (хеш-тег
     # KEY_PREFIX), а не всегда шард со слотом 0.
     master_before = variant.write_node()
@@ -141,6 +147,7 @@ def test_failover_and_data_loss(
             "master_before": master_before.__dict__,
             "master_after": master_after,
             "health": health.__dict__,
+            "placement": [item.__dict__ for item in placement],
             "writer": stats.summary(),
             "loss": loss.__dict__,
         },
