@@ -46,39 +46,6 @@
 | Семантика | обычный Redis и Valkey | ограничения кластерного режима |
 | Слабые места | кворум и задержка Sentinel; два сторожа в одной зоне — кворум теряется | шард без реплики в живой зоне; два мастера из трёх в отказавшей зоне — `cluster_state:fail` |
 
-## Требования
-
-- Авторизованный `yc` CLI и права создавать сеть, кластер Kubernetes, сервисные аккаунты и IAM-привязки в каталоге.
-- Terraform 1.5+.
-- `kubectl` и Helm 3.8+ (для OCI-чартов).
-
-## Быстрый старт
-
-```bash
-export YC_TOKEN=$(yc iam create-token)
-export YC_CLOUD_ID=$(yc config get cloud-id)
-export YC_FOLDER_ID=$(yc config get folder-id)
-
-cd terraform
-cp terraform.tfvars.example terraform.tfvars
-terraform init
-terraform plan
-terraform apply
-```
-
-`terraform.tfvars` уже в `.gitignore`: там может оказаться `folder_id` и ваш домашний адрес. Перед применением сузьте `admin_cidrs` до своего IP — по умолчанию Kubernetes API открыт всему интернету.
-
-Kubeconfig:
-
-```bash
-yc managed-kubernetes cluster get-credentials \
-  --id "$(terraform -chdir=terraform output -raw cluster_id)" \
-  --external --force
-kubectl get nodes -o wide
-```
-
-Узлы должны распределиться по трём зонам, по одному в каждой. Мастер зональный: падение `ru-central1-d` уносит control plane, поэтому стенд проверяет отказоустойчивость данных и подов, а не мастера.
-
 ## Установка вариантов
 
 Рабочие нагрузки кладутся в namespace `redis-valkey-lab`:
