@@ -15,10 +15,14 @@ pytestmark = pytest.mark.cluster
 
 def test_install(installed: Variant, report: Report) -> None:
     health = installed.health()
+    placement_errors = installed.placement_errors()
     invariants = {
         "pods_ready": all(pod.ready for pod in installed.pods()),
         "master_known": installed.master().pod != "",
         "health_ok": health.ready,
+        # Без развязки по зонам отказ зоны проверяет не вариант, а то, куда
+        # случайно сели поды.
+        "zone_spread": not placement_errors,
     }
     report.record(
         installed.name,
@@ -33,4 +37,4 @@ def test_install(installed: Variant, report: Report) -> None:
             invariants=invariants,
         ),
     )
-    assert all(invariants.values()), health
+    assert all(invariants.values()), f"{health}; раскладка: {placement_errors}"

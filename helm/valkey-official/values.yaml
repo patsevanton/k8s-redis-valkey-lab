@@ -39,9 +39,12 @@ resources:
     cpu: "1"
     memory: 1Gi
 
-# AOF, как в Redis-вариантах: сравнение по одинаковой durability.
+# AOF у всех вариантов: сравнение по одинаковой durability. everysec даёт
+# потерю не больше секунды при отказе диска или всех копий; без AOF граница —
+# последний RDB-снимок.
 extraConfig: |-
   appendonly yes
+  appendfsync everysec
 
 sentinel:
   enabled: true
@@ -117,7 +120,10 @@ podDisruptionBudget:
   maxUnavailable: 1
 
 metrics:
-  enabled: false
+  # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
+  # отказанные соединения. Prometheus в стенд не входит, метрики снимаются
+  # через port-forward или e2e.
+  enabled: true
 
 # HAProxy умеет ходить в мастер через Sentinel. Включите, если нужен единый
 # стабильный адрес для записи вместо клиентского Sentinel-дискавери.

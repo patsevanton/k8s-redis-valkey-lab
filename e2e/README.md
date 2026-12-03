@@ -34,8 +34,12 @@ python3 -m checks.render
 - CR `operators/valkey/valkey-cluster.yaml` валидируется по CRD-схемам из
   `CRDs-catalog`;
 - `yamllint` по `helm/` и `operators/`;
-- политика стенда: SSD-класс, PDB `maxUnavailable: 1`, жёсткое разложение по
-  зонам (`DoNotSchedule` / `Required`), закреплённые образы;
+- политика стенда: SSD-класс, AOF (`appendonly yes` + `everysec`) и
+  `redis_exporter` включены по умолчанию, PDB `maxUnavailable: 1`, жёсткое
+  разложение по зонам (`DoNotSchedule` / `Required` / `pinning`), закреплённые
+  образы;
+- раскладка перед замером: поды Sentinel-схемы и мастера кластера стоят в
+  разных зонах, иначе сценарий падает до записи, а не меряет лотерею;
 - парсеры `SENTINEL`, `CLUSTER NODES`, `CLUSTER INFO`, `INFO` и `ckquorum` на
   образцах вывода;
 - `rpo.py`: потеря по непрерывному префиксу подтверждённых записей;

@@ -144,6 +144,20 @@ class Kube:
         payload = json.loads(self._run(args) or '{"items": []}')
         return [pod_json_to_pod(item) for item in payload.get("items", [])]
 
+    def node_zones(self) -> dict[str, str]:
+        """Имя узла → зона. Нужно для проверки раскладки перед замером."""
+
+        payload = json.loads(self._run(self.base() + ["get", "nodes", "-o", "json"]) or "{}")
+        zones: dict[str, str] = {}
+        for item in payload.get("items", []):
+            name = item.get("metadata", {}).get("name", "")
+            zone = (item.get("metadata", {}).get("labels") or {}).get(
+                "topology.kubernetes.io/zone"
+            )
+            if name and zone:
+                zones[name] = zone
+        return zones
+
     def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
         args = self.base(namespace) + ["get", kind, name, "-o", "json"]
         return json.loads(self._run(args))
