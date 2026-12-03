@@ -33,6 +33,22 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--namespace", default="redis-valkey-lab", help="namespace вариантов")
 
 
+# Порядок сценариев, а не алфавит файлов. `install` проверяет раскладку по
+# зонам и готовность подов, поэтому должен идти первым; после `failover`
+# мастером шарда становится реплика из соседней зоны, и инвариант «мастера в
+# разных зонах» законно перестаёт выполняться — тогда установка измеряет
+# последствия предыдущего сценария, а не свежую установку.
+SCENARIO_ORDER = {"install": 0, "failover": 1, "performance": 2}
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    def key(item: pytest.Item) -> tuple[int, str, str]:
+        scenario = item.path.stem.removeprefix("test_")
+        return (SCENARIO_ORDER.get(scenario, 50), str(item.path), item.name)
+
+    items.sort(key=key)
+
+
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     """Сценарий с аргументом `variant_name` получает по тесту на каждый вариант."""
 

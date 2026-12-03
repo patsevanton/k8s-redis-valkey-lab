@@ -70,6 +70,20 @@ def test_markdown_table_columns_are_union_of_metrics() -> None:
     assert "| `valkey-operator` | fail | 2.8 | 12 | — |" in markdown
 
 
+def test_add_variant_twice_keeps_scenarios() -> None:
+    report = _report()
+    report.add_variant("redis-cloudpirates", chart="0.42.1")
+    report.record(
+        "redis-cloudpirates",
+        "install",
+        ScenarioResult(status="pass", metrics={"pods": 3}),
+    )
+    report.add_variant("redis-cloudpirates", chart="0.42.1")
+
+    scenarios = report.to_dict()["variants"]["redis-cloudpirates"]["scenarios"]
+    assert "install" in scenarios
+
+
 def test_dns_matrix_block() -> None:
     report = _report()
     cell = report.add_dns_cell(

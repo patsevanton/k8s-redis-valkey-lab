@@ -51,15 +51,18 @@ class Report:
         server_version: str | None = None,
         mode: str | None = None,
     ) -> None:
-        self._variants.setdefault(name, {}).update(
+        entry = self._variants.setdefault(name, {})
+        entry.update(
             {
                 "chart": chart,
                 "image": image,
                 "server_version": server_version,
                 "mode": mode,
-                "scenarios": {},
             }
         )
+        # Уже записанные сценарии не трогаем: вариант могут описать повторно
+        # (например, фикстура установки создаётся заново на каждый модуль).
+        entry.setdefault("scenarios", {})
 
     def record(self, variant: str, scenario: str, result: ScenarioResult) -> None:
         entry = self._variants.setdefault(variant, {"scenarios": {}})

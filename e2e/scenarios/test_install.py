@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+
 import pytest
 
+from lab.models import LabError
 from lab.report import Report, ScenarioResult
 from variants.base import Variant
 
@@ -14,6 +17,11 @@ pytestmark = pytest.mark.cluster
 
 
 def test_install(installed: Variant, report: Report) -> None:
+    # Сценарий идёт первым (порядок задан в `conftest.py`), но установка могла
+    # случиться и в прошлом прогоне: ждём готовность, иначе проверка измеряет
+    # хвост предыдущего сценария.
+    with suppress(LabError):
+        installed.wait_ready(timeout_s=300)
     health = installed.health()
     placement_errors = installed.placement_errors()
     invariants = {
