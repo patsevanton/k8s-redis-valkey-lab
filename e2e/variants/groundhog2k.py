@@ -11,7 +11,7 @@ SPEC = Spec(
     release="redis-groundhog2k",
     chart=Chart(
         ref="redis",
-        version="2.5.1",
+        version="2.5.2",
         repo="https://groundhog2k.github.io/helm-charts",
     ),
     values_file=REPO_ROOT / "helm/redis-groundhog2k/values.yaml",

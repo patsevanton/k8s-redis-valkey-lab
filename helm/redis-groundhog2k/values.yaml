@@ -4,10 +4,10 @@
 #   helm repo add groundhog2k https://groundhog2k.github.io/helm-charts
 #   helm repo update
 #   helm install redis-groundhog2k groundhog2k/redis \
-#     --version 2.5.1 -n redis-valkey-lab \
+#     --version 2.5.2 -n redis-valkey-lab \
 #     -f helm/redis-groundhog2k/values.yaml
 #
-# appVersion чарта — 8.10.3; upstream 8.12.0 задаём тегом явно.
+# appVersion чарта — 8.12.0; тег задан явно, чтобы фиксировать образ.
 # Плавающих latest здесь нет.
 
 image:
@@ -55,6 +55,12 @@ redisConfig: |
 # Prometheus в стенд не входит, метрики снимаются через port-forward или e2e.
 metrics:
   enabled: true
+  # Чарт рендерит ServiceMonitor, как только включён exporter, а его CRD
+  # (monitoring.coreos.com) ставит Prometheus Operator, которого в стенде нет:
+  # helm install падал с "no matches for kind ServiceMonitor". У CloudPirates и
+  # официального Valkey этот объект по умолчанию выключен, у groundhog2k — нет.
+  serviceMonitor:
+    enabled: false
 
 sentinelResources:
   requests:
