@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 from redis.crc import key_slot
 
+import lab.perf
+from lab.models import LabError
 from lab.perf import (
     Benchmark,
     Profile,
@@ -15,6 +17,7 @@ from lab.perf import (
     find_hash_tag,
     key_template,
     parse_csv,
+    wait_server_ready,
 )
 
 CSV = """\
@@ -115,8 +118,33 @@ def test_bench_manifest_pins_node() -> None:
     assert manifest["spec"]["nodeName"] == "node-a"
     resources = manifest["spec"]["containers"][0]["resources"]
     assert resources["requests"]["cpu"] == "250m"
+    assert resources["limits"]["cpu"] == "3"
 
 
 def test_unknown_tag_slot_fails_loudly() -> None:
     with pytest.raises(ValueError):
         find_hash_tag(16384, attempts=10)
+
+
+def test_wait_server_ready_skips_loading(monkeypatch: pytest.MonkeyPatch) -> None:
+    """После failover мастер отвечает LOADING — ждём, а не роняем повтор."""
+
+    monkeypatch.setattr(lab.perf.time, "sleep", lambda _seconds: None)
+    pings = iter(["LOADING Redis is loading the dataset in memory", "PONG"])
+
+    def call(*args: str) -> str:
+        if args == ("PING",):
+            return next(pings)
+        return "# Persistence\nloading:0\n"
+
+    wait_server_ready(call, timeout_s=1)
+
+
+def test_wait_server_ready_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lab.perf.time, "sleep", lambda _seconds: None)
+
+    def call(*args: str) -> str:
+        return "PONG" if args == ("PING",) else "# Persistence\nloading:1\n"
+
+    with pytest.raises(LabError):
+        wait_server_ready(call, timeout_s=0)

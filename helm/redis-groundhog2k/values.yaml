@@ -13,7 +13,7 @@
 image:
   registry: docker.io
   repository: redis
-  tag: "8.12.0"
+  tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
   pullPolicy: IfNotPresent
 
 # HA-режим: Sentinel запускается сайдкаром в каждом поде, masterGroupName
@@ -40,8 +40,8 @@ resources:
     cpu: 100m
     memory: 256Mi
   limits:
-    cpu: "1"
-    memory: 1Gi
+    cpu: "2"
+    memory: 2Gi
 
 # AOF включён по умолчанию: без него потеря при отказе диска или всех копий
 # ограничена последним RDB-снимком, а не секундой. everysec — тот же режим,
@@ -55,6 +55,12 @@ redisConfig: |
 # Prometheus в стенд не входит, метрики снимаются через port-forward или e2e.
 metrics:
   enabled: true
+  exporter:
+    image:
+      registry: docker.io
+      repository: oliver006/redis_exporter
+      tag: "v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad"
+      pullPolicy: IfNotPresent
   # Чарт рендерит ServiceMonitor, как только включён exporter, а его CRD
   # (monitoring.coreos.com) ставит Prometheus Operator, которого в стенде нет:
   # helm install падал с "no matches for kind ServiceMonitor". У CloudPirates и

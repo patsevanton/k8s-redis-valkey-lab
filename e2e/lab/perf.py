@@ -24,6 +24,7 @@ from __future__ import annotations
 import csv
 import io
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,7 @@ import yaml
 from redis.crc import key_slot
 
 from .cluster import Kube, exec_argv, run_command
+from .models import LabError
 from .parsing import parse_info
 
 # Тот же образ и digest, что у CloudPirates: клиент не должен отличаться от
@@ -48,7 +50,7 @@ KEY_PREFIX = "perf:key"
 # Замер задержки идёт одним клиентом без пайплайна, поэтому его объём задан
 # отдельно: миллион запросов в таком режиме шёл бы десятки минут и упирался
 # в таймаут kubectl exec.
-LATENCY_REQUESTS = 5_000
+LATENCY_REQUESTS = 20_000
 
 # Сколько ждать, пока AOF допишется и перестанет переписываться, прежде чем
 # мерить задержку. Дольше ждать смысла нет: перезапись на 200 МБ идёт минуты.
@@ -90,54 +92,94 @@ class Profile:
         return self.write_pipeline or self.pipeline
 
 
+# Замеры чтения упираются в сеть и CPU клиента — их можно наращивать сколько
+# угодно. Запись упирается в диск: замер на этом стенде даёт 15,8 МБ/с на
+# 5 ГиБ network-ssd (`dd oflag=direct`), и если гнать больше, AOF перестаёт
+# успевать, мастер не отвечает Sentinel на `down-after-milliseconds` и вместо
+# замера движка получается замер failover. Поэтому в профилях объём записи
+# держится около 5 МБ/с, а «мощнее» растёт глубина чтения, число клиентов и
+# объём выборки.
 PROFILES: dict[str, Profile] = {
-    # Максимальная пропускная способность: мелкое значение, пайплайн, два
-    # потока клиента. 64 байта на запись — это ~8 МБ/с на 120 тыс. rps,
-    # диск успевает.
+    # Максимальная пропускная способность: мелкое значение, глубокий пайплайн,
+    # четыре потока клиента. Чтение даёт сотни тысяч rps и упирается в сеть.
+    # Запись на 64 Б может идти глубоко: 100 тыс. rps — это 6,4 МБ/с AOF, диск
+    # стенда (15,8 МБ/с) успевает. На крупных значениях пайплайн записи мельче
+    # уже из-за байтов в секунду.
     "pipeline-64b": Profile(
         name="pipeline-64b",
-        keyspace=100_000,
+        keyspace=200_000,
         data_size=64,
-        clients=48,
-        pipeline=16,
-        requests=800_000,
-        threads=2,
+        clients=128,
+        pipeline=32,
+        requests=2_000_000,
+        threads=4,
+        write_clients=32,
+        write_pipeline=16,
+    ),
+    # Пропускная способность на среднем размере: 1 КиБ, глубокий пайплайн.
+    # Отдельный профиль показывает, где заканчивается сеть, а не разбор
+    # мелких команд.
+    "pipeline-1kb": Profile(
+        name="pipeline-1kb",
+        keyspace=100_000,
+        data_size=1024,
+        clients=128,
+        pipeline=32,
+        requests=1_000_000,
+        threads=4,
+        write_clients=6,
+        write_pipeline=4,
     ),
     # Кэш-нагрузка: значение 1 КиБ. Чтение идёт глубоким пайплайном, запись —
-    # умеренным: 1 КиБ на 6 тыс. rps это уже 6 МБ/с AOF.
+    # умеренным: 1 КиБ на 5 тыс. rps это уже 5 МБ/с AOF.
     "mixed-1kb": Profile(
         name="mixed-1kb",
         keyspace=100_000,
         data_size=1024,
-        clients=32,
-        pipeline=8,
-        requests=100_000,
-        threads=2,
-        write_clients=8,
+        clients=64,
+        pipeline=16,
+        requests=500_000,
+        threads=4,
+        write_clients=6,
         write_pipeline=4,
     ),
     # Крупное значение из README: 20 КиБ. Набор — 10 000 ключей, около 200 МБ
-    # данных на узел: у пода лимит 1 ГиБ, при большем наборе перезапись AOF с
-    # copy-on-write упирается в лимит, а не в движок.
+    # данных на вариант: при большем наборе перезапись AOF с copy-on-write
+    # замедляет мастер и добавляет failover, которого в замере движка нет.
     "payload-20kb": Profile(
         name="payload-20kb",
         keyspace=10_000,
         data_size=20_480,
         clients=8,
+        pipeline=4,
+        requests=50_000,
+        threads=4,
+        write_clients=1,
+        write_pipeline=1,
+    ),
+    # Очень крупное значение: проверяет сеть и память на объектах, близких к
+    # реальным в кэше. Набор тот же по объёму — около 200 МБ.
+    "payload-100kb": Profile(
+        name="payload-100kb",
+        keyspace=2_000,
+        data_size=102_400,
+        clients=4,
         pipeline=2,
         requests=10_000,
-        threads=2,
-        write_clients=2,
+        threads=4,
+        write_clients=1,
         write_pipeline=1,
     ),
     # Задержка без очереди: один клиент, без пайплайна, маленький набор.
+    # Запросов вчетверо больше, чем в прошлом прогоне: на распределённом стенде
+    # разброс p99 иначе съедается выборкой.
     "latency-1kb": Profile(
         name="latency-1kb",
         keyspace=2_000,
         data_size=1024,
         clients=1,
         pipeline=1,
-        requests=5_000,
+        requests=20_000,
     ),
 }
 
@@ -277,6 +319,35 @@ def redis_cli(kube: Kube, bench_pod: str, host: str, port: int, *args: str) -> s
     )
 
 
+def wait_server_ready(
+    call: Callable[..., str],
+    *,
+    timeout_s: float = 300.0,
+) -> None:
+    """Дождаться, пока узел ответит на PING и перестанет грузить датасет.
+
+    После failover новый мастер может ещё загружать RDB: `redis-benchmark` в
+    этот момент получает `LOADING Redis is loading the dataset in memory` и
+    завершается с кодом 1, а повтор профиля падает на том же месте. Ждём до
+    первого запроса, чтобы повтор описывал движок, а не загрузку.
+    """
+
+    deadline = time.monotonic() + timeout_s
+    last = "нет ответа"
+    while True:
+        try:
+            pong = call("PING").strip()
+            loading = parse_info(call("INFO", "persistence")).get("persistence", {}).get("loading", "0")
+            last = f"PING={pong!r}, loading={loading}"
+            if pong.endswith("PONG") and loading == "0":
+                return
+        except LabError as exc:
+            last = str(exc).strip().splitlines()[-1][:200]
+        if time.monotonic() > deadline:
+            raise LabError(f"узел не готов к замеру за {timeout_s:.0f} с: {last}")
+        time.sleep(1)
+
+
 def wait_aof_idle(
     kube: Kube,
     bench_pod: str,
@@ -371,13 +442,13 @@ def bench_manifest(namespace: str, *, name: str, node: str, image: str = BENCH_I
                     "name": "bench",
                     "image": image,
                     "command": ["sleep", "86400"],
-                    # Три клиентских пода по 250m заведомо влезают на узлы
-                    # 2 vCPU, которые уже заняты подами вариантов.
+                    # Клиентских подов по одному на узел. На узлах 4 vCPU
+                    # клиенту отдаём до трёх ядер: он не должен быть узким
+                    # местом раньше сервера, но и не вытесняет поды данных.
                     "resources": {
-                        "requests": {"cpu": "250m", "memory": "128Mi"},
-                        # Два ядра на время замера: клиент не должен быть
-                        # узким местом раньше сервера.
-                        "limits": {"cpu": "2", "memory": "512Mi"},
+                        "requests": {"cpu": "250m", "memory": "256Mi"},
+                        # Три ядра на время замера.
+                        "limits": {"cpu": "3", "memory": "1Gi"},
                     },
                 }
             ],
@@ -465,6 +536,11 @@ def run_profile(
     Задержка меряется до тяжёлой записи и после того, как AOF перестал
     переписываться: иначе клиентский p99 описывал бы диск, а не сервер.
     """
+
+    # Повтор профиля после failover приходит на узел, который может ещё
+    # грузить RDB. `redis-benchmark` в этот момент получает `LOADING` и
+    # завершается с кодом 1, поэтому ждём готовности до первого запроса.
+    wait_server_ready(lambda *args: redis_cli(kube, bench_pod, host, port, *args))
 
     run_in_bench(
         kube,

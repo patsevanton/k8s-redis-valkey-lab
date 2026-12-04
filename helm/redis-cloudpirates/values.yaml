@@ -55,8 +55,8 @@ resources:
     cpu: 100m
     memory: 256Mi
   limits:
-    cpu: "1"
-    memory: 1Gi
+    cpu: "2"
+    memory: 2Gi
 
 # AOF включён по умолчанию: без него потеря при отказе диска или всех копий
 # ограничена последним RDB-снимком, а не секундой. everysec — тот же режим,
@@ -70,6 +70,11 @@ extraConfig: |
 # Prometheus в стенд не входит, метрики снимаются через port-forward или e2e.
 metrics:
   enabled: true
+  image:
+    registry: docker.io
+    repository: oliver006/redis_exporter
+    tag: "v1.99.0-alpine@sha256:7c3fbd30b73ffa151654f092713ff7b39a98dcbf35266439c4e8f08ad93b005e"
+    pullPolicy: IfNotPresent
 
 # Sentinel здесь анонсирует себя и мастер по FQDN headless-сервиса, поэтому
 # резолв стоит в горячем пути. С настройками кластера по умолчанию
