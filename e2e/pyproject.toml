@@ -30,6 +30,7 @@ addopts = "-m 'not cluster'"
 pythonpath = ["."]
 markers = [
   "cluster: нужен живой стенд (kubeconfig и установленные варианты)",
+  "performance: замер пропускной способности и задержек, нужен стенд",
   "destructive: роняет узлы и зоны, только эфемерный стенд",
   "dns_matrix: матрица CoreDNS/NodeLocal DNSCache, только эфемерный стенд",
   "render: helm template и kubeconform, нужны helm и сеть",
