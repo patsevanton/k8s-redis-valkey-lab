@@ -160,11 +160,15 @@ def test_performance(
     variant = installed
     profiles = _selected_profiles()
     latency_requests = _latency_requests()
-    _flush(variant, bench_pods)
     artifact: dict[str, Any] = {"variant": variant.name, "profiles": {}}
 
     recorded = 0
     for profile in profiles:
+        # Чистим перед каждым профилем, а не один раз на вариант: иначе набор
+        # растёт от профиля к профилю и `payload-100kb` пишет поверх 350 МБ
+        # прошлых ключей. Перезапись AOF на таком объёме занимает диск дольше
+        # `down-after-milliseconds`, и вместо замера движка получается failover.
+        _flush(variant, bench_pods)
         retry: str | None = None
         try:
             targets, runs, details = _measure(variant, bench_pods, profile, latency_requests)

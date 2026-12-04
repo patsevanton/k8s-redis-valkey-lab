@@ -22,16 +22,29 @@ Runner = Callable[[Sequence[str]], str]
 
 
 def run_command(args: Sequence[str], *, timeout: float = 60) -> str:
-    """Запустить команду и вернуть stdout; stderr попадает в текст ошибки."""
+    """Запустить команду и вернуть stdout; stderr попадает в текст ошибки.
+
+    Причина ошибки может быть в любом из потоков: `kubectl exec` пишет в
+    stderr только «command terminated with exit code 1», а сама команда
+    (`redis-benchmark`) печатает `Error: ...` в stdout. Поэтому в текст
+    ошибки идут оба, без повторов.
+    """
 
     if shutil.which(args[0]) is None:
         raise LabError(f"нет команды {args[0]!r} в PATH")
     proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
     if proc.returncode != 0:
-        raise LabError(
-            f"команда {' '.join(args)} завершилась с {proc.returncode}: {proc.stderr.strip()}"
-        )
+        parts = [field for field in (proc.stderr.strip(), _last_line(proc.stdout)) if field]
+        detail = "; ".join(dict.fromkeys(parts))
+        raise LabError(f"команда {' '.join(args)} завершилась с {proc.returncode}: {detail}")
     return proc.stdout
+
+
+def _last_line(output: str, *, limit: int = 300) -> str:
+    """Последняя непустая строка вывода — обычно там причина ошибки."""
+
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return lines[-1][:limit] if lines else ""
 
 
 def kubectl_base(namespace: str | None, context: str | None) -> list[str]:
