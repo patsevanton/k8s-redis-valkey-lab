@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import os
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -35,9 +36,11 @@ from lab.perf import (
     ensure_bench_pods,
     find_hash_tag,
     merge_server_metrics,
+    redis_cli,
     remove_bench_pods,
     run_profile,
     server_stats,
+    wait_server_ready,
 )
 from lab.report import Report, ScenarioResult
 from variants.base import Variant
@@ -129,6 +132,21 @@ def _measure(
     return targets, runs, details
 
 
+def _flush(variant: Variant, bench_pods: dict[str, str]) -> None:
+    """Сбросить датасет перед замером.
+
+    Стенд переживает несколько прогонов и сценариев: без сброса в базе
+    остаются ключи прошлого замера и `test_failover`, и профили меряют разный
+    объём данных. Чистим каждый узел, в который пишет сценарий: у кластера это
+    все мастера со слотами.
+    """
+
+    bench = bench_pods[min(bench_pods)]
+    for _, host, port, _ in _targets(variant):
+        wait_server_ready(partial(redis_cli, variant.kube, bench, host, port))
+        redis_cli(variant.kube, bench, host, port, "FLUSHALL")
+
+
 @pytest.fixture(scope="session")
 def bench_pods(kube, artifacts_dir: Path) -> dict[str, str]:
     pods = ensure_bench_pods(kube, artifacts_dir, kube.node_zones())
@@ -142,6 +160,7 @@ def test_performance(
     variant = installed
     profiles = _selected_profiles()
     latency_requests = _latency_requests()
+    _flush(variant, bench_pods)
     artifact: dict[str, Any] = {"variant": variant.name, "profiles": {}}
 
     recorded = 0
