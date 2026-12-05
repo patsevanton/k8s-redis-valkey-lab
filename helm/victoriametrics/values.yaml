@@ -1,0 +1,134 @@
+# VictoriaMetrics K8s Stack 0.99.1 — сбор метрик стенда.
+#
+# Стек ставит оператор VictoriaMetrics, VMSingle (хранилище), VMAgent
+# (скрейпы), VMAlert и Alertmanager, Grafana, kube-state-metrics и
+# node-exporter. Метрики Redis и Valkey забираются с redis_exporter, который
+# уже работает сайдкаром в каждом поде с данными: скрейпы описаны в
+# monitoring/redis-scrapes.yaml.
+#
+# Требуется установленный Traefik (helm/traefik/values.yaml) и CRD
+# Prometheus Operator из prometheus-community/prometheus-operator-crds:
+# оператор VictoriaMetrics по умолчанию конвертирует ServiceMonitor,
+# PodMonitor и PrometheusRule из monitoring.coreos.com, и без этих CRD
+# пишет ошибки discovery в лог. Мы ставим CRD заранее, как в эталонном
+# стенде.
+#
+# Хосты ingress задаются при установке из IP балансировщика Traefik:
+#   IP=$(kubectl -n traefik get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+#   helm upgrade --install vmks ... \
+#     --set-string grafana.ingress.hosts[0]="grafana.$IP.sslip.io" \
+#     --set-string vmsingle.ingress.hosts[0]="vmsingle.$IP.sslip.io"
+
+victoria-metrics-operator:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 300m
+      memory: 256Mi
+
+vmsingle:
+  spec:
+    # Неделя метрик: стенд живёт прогонами, месяц истории на 10 ГиБ не нужен.
+    retentionPeriod: "7d"
+    storage:
+      # Класс задаём явно: в кластере по умолчанию yc-network-hdd, а для
+      # скрейпов и запросов Grafana нужен SSD, как у остальных PVC стенда.
+      storageClassName: yc-network-ssd
+      accessModes:
+        - ReadWriteOnce
+      resources:
+        requests:
+          storage: 10Gi
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    path: /
+    pathType: Prefix
+    # Хост подставляется --set при установке.
+    hosts: []
+
+vmagent:
+  spec:
+    # 30s вместо дефолтных 20s: метрики Redis меняются медленно, а лишние
+    # скрейпы на трёх узлах 2 vCPU только мешают замерам производительности.
+    scrapeInterval: 30s
+    externalLabels:
+      cluster: redis-valkey-lab
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 300m
+        memory: 512Mi
+
+vmalert:
+  spec:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
+
+alertmanager:
+  spec:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
+
+grafana:
+  # Без PVC Grafana держит настройки и импортированные дашборды в emptyDir:
+  # при переезде пода они пропадают.
+  persistence:
+    enabled: true
+    storageClassName: yc-network-ssd
+    size: 1Gi
+    accessModes:
+      - ReadWriteOnce
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 300m
+      memory: 512Mi
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    path: /
+    pathType: Prefix
+    # Хост подставляется --set при установке.
+    hosts: []
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi

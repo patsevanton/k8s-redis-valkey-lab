@@ -6,7 +6,7 @@
 
 Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты живого прогона: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
 
-Инфраструктура: зональный мастер Kubernetes 1.35 в `ru-central1-d`, три прерываемых узла 2 vCPU / 16 ГБ по одному в `ru-central1-d`, `ru-central1-a` и `ru-central1-e` без публичных IP, сеть `10.10.0.0/16` с NAT-шлюзом для исходящего трафика, Cilium в туннельном режиме VxLAN (он же CNI кластера).
+Инфраструктура: зональный мастер Kubernetes 1.35 в `ru-central1-d`, три прерываемых узла 2 vCPU / 16 ГБ по одному в `ru-central1-d`, `ru-central1-a` и `ru-central1-e` без публичных IP, сеть `10.10.0.0/16` с NAT-шлюзом для исходящего трафика, Cilium в туннельном режиме VxLAN (он же CNI кластера). Снаружи доступны API мастера и балансировщик Traefik, через который открыты Grafana и VMSingle (раздел «Мониторинг»).
 
 ## Что разворачивается
 
@@ -19,9 +19,9 @@
 | [`valkey-official`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) (Helm, valkey-io) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 3 отдельных пода | 6 | Valkey 9.2.1 |
 | [`valkey-operator`](https://github.com/valkey-io/valkey-operator) (оператор valkey-io) | Valkey Cluster | 6 (3 шарда × 1 реплика) | нет | 6 | Valkey 9.2.1 |
 
-Всего подов — это поды с данными и Sentinel. Поды контроллеров в подсчёт не входят: `valkey-operator` добавляет один под в свой namespace. Все четыре варианта вместе — 18 таких подов плюс контроллер. При отказе зоны под с зональным PVC другой узел не подхватывает: диск создан в зоне пода и получил node affinity, поэтому замена висит `Pending`, пока узел не вернётся. На 16 ГБ все четыре варианта работают одновременно и держат нагрузку этого стенда — `redis-benchmark` на 10 000 ключей по 20 КБ, около 200 МБ данных на вариант; память, CPU и дисковый ввод-вывод при этом делят между собой все четыре стенда.
+Всего подов — это поды с данными и Sentinel. Поды контроллеров в подсчёт не входят: `valkey-operator` добавляет один под в свой namespace. Все четыре варианта вместе — 18 таких подов плюс контроллер. При отказе зоны под с зональным PVC другой узел не подхватывает: диск создан в зоне пода и получил node affinity, поэтому замена висит `Pending`, пока узел не вернётся. На 16 ГБ все четыре варианта работают одновременно и держат нагрузку этого стенда — `redis-benchmark` на 10 000 ключей по 20 КБ, около 200 МБ данных на вариант; память, CPU и дисковый ввод-вывод при этом делят между собой все четыре стенда. Мониторинг из раздела «Мониторинг» добавляет к этому меньше 1 vCPU и около 1 ГиБ в requests.
 
-Во всех четырёх вариантах по умолчанию включены AOF (`appendonly yes`, `appendfsync everysec`) и `redis_exporter` в каждом поде с данными. AOF нужен, чтобы сравнение Redis и Valkey шло на одинаковой durability: при отказе диска или всех копий теряется не больше секунды записей, а не всё с последнего RDB-снимка. Экспортер отдаёт лаг репликации, состояние AOF и evictions; Prometheus в стенд не входит, метрики снимаются через port-forward или e2e.
+Во всех четырёх вариантах по умолчанию включены AOF (`appendonly yes`, `appendfsync everysec`) и `redis_exporter` в каждом поде с данными. AOF нужен, чтобы сравнение Redis и Valkey шло на одинаковой durability: при отказе диска или всех копий теряется не больше секунды записей, а не всё с последнего RDB-снимка. Экспортер отдаёт лаг репликации, состояние AOF и evictions; метрики со всех подов забирает VMAgent из стека VictoriaMetrics и хранит в VMSingle, а смотреть их можно в Grafana — установка и скрейпы в разделе «Мониторинг».
 
 ### Состав подов
 
@@ -107,16 +107,16 @@ redisConfig: |
 
 # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
 # отказанные соединения нужны, чтобы разбирать потери и деградацию.
-# Prometheus в стенд не входит, метрики снимаются через port-forward или e2e.
+# Метрики забирает VMAgent из стека VictoriaMetrics: скрейпы по подам описаны
+# в monitoring/redis-scrapes.yaml (раздел «Мониторинг» в README).
 metrics:
   enabled: true
   exporter:
     image:
       tag: "v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad"
-  # Чарт рендерит ServiceMonitor, как только включён exporter, а его CRD
-  # (monitoring.coreos.com) ставит Prometheus Operator, которого в стенде нет:
-  # helm install падал с "no matches for kind ServiceMonitor". У CloudPirates и
-  # официального Valkey этот объект по умолчанию выключен, у groundhog2k — нет.
+  # ServiceMonitor чарта не включаем: скрейп идёт через VMPodScrape и
+  # работает одинаково у всех четырёх вариантов, а ServiceMonitor дал бы
+  # дубли тех же метрик.
   serviceMonitor:
     enabled: false
 
@@ -224,7 +224,8 @@ extraConfig: |
 
 # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
 # отказанные соединения нужны, чтобы разбирать потери и деградацию.
-# Prometheus в стенд не входит, метрики снимаются через port-forward или e2e.
+# Метрики забирает VMAgent из стека VictoriaMetrics: скрейпы по подам описаны
+# в monitoring/redis-scrapes.yaml (раздел «Мониторинг» в README).
 metrics:
   enabled: true
   image:
@@ -400,8 +401,9 @@ podDisruptionBudget:
 
 metrics:
   # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
-  # отказанные соединения. Prometheus в стенд не входит, метрики снимаются
-  # через port-forward или e2e.
+  # отказанные соединения. Метрики забирает VMAgent из стека VictoriaMetrics:
+  # скрейпы по подам описаны в monitoring/redis-scrapes.yaml (раздел
+  # «Мониторинг» в README).
   enabled: true
   exporter:
     image:
@@ -515,8 +517,9 @@ spec:
           - ru-central1-e
 
   # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
-  # отказанные соединения. Prometheus в стенд не входит, метрики снимаются
-  # через port-forward или e2e.
+  # отказанные соединения. Метрики забирает VMAgent из стека VictoriaMetrics:
+  # скрейпы по подам описаны в monitoring/redis-scrapes.yaml (раздел
+  # «Мониторинг» в README).
   exporter:
     enabled: true
 
@@ -528,6 +531,253 @@ spec:
         password:
           type: Any
         permissions: "~* &* +@all"
+```
+
+## Мониторинг: VictoriaMetrics, Grafana и Traefik
+
+`redis_exporter` включён у всех четырёх вариантов, но сам по себе метрики не сохраняет: нужен скрейпер и хранилище. В стенде эту роль выполняет [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.99.1: оператор VictoriaMetrics, VMSingle, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics и node-exporter. Grafana и VMSingle открыты через [Traefik](https://github.com/traefik/traefik-helm-chart) 43.0.1 по адресам `grafana.<IP>.sslip.io` и `vmsingle.<IP>.sslip.io`, где `IP` — публичный адрес балансировщика Traefik, а `sslip.io` резолвит любое имя с IP внутри в этот IP без делегирования зоны.
+
+Стек не входит в сравнение четырёх вариантов и на их конфигурацию не влияет: он только снимает метрики. Постоянных подов добавляется тринадцать: оператор, VMSingle, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics, node-exporter на каждом узле (3) и две реплики Traefik. В requests это меньше 1 vCPU и около 1 ГиБ, но на замерах производительности фоновые скрейпы, Grafana и VMAlert дают дополнительную нагрузку — для чистых замеров стек лучше снять. CRD для Prometheus-совместимых объектов ставит отдельный чарт `prometheus-operator-crds`: оператор VictoriaMetrics по умолчанию конвертирует `ServiceMonitor`, `PodMonitor` и `PrometheusRule` из `monitoring.coreos.com` и без этих CRD пишет ошибки discovery в лог.
+
+Traefik нужен ещё и потому, что узлы без публичных IP: `LoadBalancer` получает адрес от Yandex Cloud, а группа безопасности узлов открывает диапазон NodePort (30000–32767) с адресов `admin_cidrs`. По умолчанию там весь интернет — сузьте `admin_cidrs` до своего адреса, если Grafana не должна быть публичной. У VMSingle нет аутентификации, а Grafana защищена только паролем администратора, поэтому при `admin_cidrs = ["0.0.0.0/0"]` оба адреса открыты всему интернету.
+
+Порядок установки: сначала CRD, затем Traefik, затем сам стек. Скрейпы и дашборд применяются после вариантов, но могут и раньше: VMPodScrape подхватит поды, когда они появятся.
+
+```bash
+kubectl create namespace vmks
+
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo update prometheus-community
+helm upgrade --install prometheus-operator-crds prometheus-community/prometheus-operator-crds \
+  --version 33.0.2 \
+  -n vmks
+
+helm upgrade --install traefik oci://ghcr.io/traefik/helm/traefik \
+  --version 43.0.1 \
+  -n traefik \
+  --create-namespace \
+  -f helm/traefik/values.yaml \
+  --wait --timeout=10m
+
+kubectl -n traefik wait --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' svc/traefik --timeout=5m
+IP=$(kubectl -n traefik get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+echo "$IP"
+
+helm upgrade --install vmks oci://ghcr.io/victoriametrics/helm-charts/victoria-metrics-k8s-stack \
+  --version 0.99.1 \
+  -n vmks \
+  -f helm/victoriametrics/values.yaml \
+  --set-string "grafana.ingress.hosts[0]=grafana.$IP.sslip.io" \
+  --set-string "vmsingle.ingress.hosts[0]=vmsingle.$IP.sslip.io" \
+  --wait --timeout=15m
+
+kubectl apply -f monitoring/redis-scrapes.yaml
+kubectl apply -f monitoring/grafana-dashboard.yaml
+```
+
+Проверка, что метрики доходят. `redis_up` должен вернуть по одной серии на под с данными: 3 у groundhog2k, 3 у CloudPirates, 3 у официального Valkey и 6 у оператора, всего 15.
+
+```bash
+kubectl -n vmks get vmpodscrape
+curl -s "http://vmsingle.$IP.sslip.io/api/v1/query?query=redis_up" \
+  | jq -r '.data.result[] | "\(.metric.instance) \(.value[1])"'
+```
+
+Вход в Grafana. Логин — `admin`, пароль чарт генерирует в Secret:
+
+```bash
+kubectl -n vmks get secret vmks-grafana -o jsonpath='{.data.admin-password}' | base64 -d && echo
+echo "http://grafana.$IP.sslip.io"
+```
+
+Дашборд `Redis / Valkey lab` появляется автоматически: ConfigMap с меткой `grafana_dashboard=1` подхватывает sidecar Grafana. Панели — доступность `redis_up`, клиентские соединения, память, команды в секунду, смещение репликации, статус AOF и RDB, вытеснения и доля попаданий в keyspace. Те же метрики можно смотреть в VMSingle: `redis_up`, `redis_connected_clients`, `redis_memory_used_bytes`, `redis_commands_processed_total`, `redis_master_repl_offset`, `redis_slave_repl_offset`, `redis_aof_last_write_status`, `redis_aof_last_bgrewrite_status`, `redis_rdb_last_bgsave_status`, `redis_evicted_keys_total`, `redis_keyspace_hits_total`, `redis_keyspace_misses_total`.
+
+Скрейпы описаны одним файлом на все четыре варианта. У чартов разные имена сервисов и портов (`exporter`, `http-metrics`, `metrics`), поэтому `VMPodScrape` смотрит на контейнерный порт 9121 по номеру и выбирает поды по тем же меткам, что и e2e: `app.kubernetes.io/instance` у Helm-вариантов и `valkey.io/cluster` у оператора. Подов Sentinel в выборке нет: exporter у них отсутствует.
+
+Полный текст `helm/traefik/values.yaml`:
+
+```yaml
+# Traefik 43.0.1 — ingress-контроллер для Grafana и VMSingle.
+#
+# ingress-nginx не используется: проект заархивирован в марте 2026 и новых
+# релизов не выпускает. Чарт и образ Traefik лежат в ghcr.io — оттуда кластер
+# их забирает через NAT-шлюз, без зависимости от cr.yandex.
+#
+# Две реплики в разных зонах: с одной репликой отказ её зоны роняет внешний
+# доступ к Grafana и VMSingle, пока под не переедет на живой узел.
+
+deployment:
+  replicas: 2
+
+# Жёстко разносим реплики по зонам. На трёх узлах в трёх зонах обе реплики
+# попадают в разные зоны; при отказе одной зоны вторая продолжает отвечать.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: traefik
+        app.kubernetes.io/instance: traefik-traefik
+
+# При drain узла не вытесняем обе реплики сразу.
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Публичный IP балансировщика выдаёт Yandex Cloud. Адрес эфемерный: после
+# пересоздания Service он меняется. Хосты Grafana и VMSingle строятся из него
+# через sslip.io (см. раздел «Мониторинг» в README).
+service:
+  spec:
+    type: LoadBalancer
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+```
+
+Полный текст `helm/victoriametrics/values.yaml`:
+
+```yaml
+# VictoriaMetrics K8s Stack 0.99.1 — сбор метрик стенда.
+#
+# Стек ставит оператор VictoriaMetrics, VMSingle (хранилище), VMAgent
+# (скрейпы), VMAlert и Alertmanager, Grafana, kube-state-metrics и
+# node-exporter. Метрики Redis и Valkey забираются с redis_exporter, который
+# уже работает сайдкаром в каждом поде с данными: скрейпы описаны в
+# monitoring/redis-scrapes.yaml.
+#
+# Требуется установленный Traefik (helm/traefik/values.yaml) и CRD
+# Prometheus Operator из prometheus-community/prometheus-operator-crds:
+# оператор VictoriaMetrics по умолчанию конвертирует ServiceMonitor,
+# PodMonitor и PrometheusRule из monitoring.coreos.com, и без этих CRD
+# пишет ошибки discovery в лог. Мы ставим CRD заранее, как в эталонном
+# стенде.
+#
+# Хосты ingress задаются при установке из IP балансировщика Traefik:
+#   IP=$(kubectl -n traefik get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+#   helm upgrade --install vmks ... \
+#     --set-string grafana.ingress.hosts[0]="grafana.$IP.sslip.io" \
+#     --set-string vmsingle.ingress.hosts[0]="vmsingle.$IP.sslip.io"
+
+victoria-metrics-operator:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 300m
+      memory: 256Mi
+
+vmsingle:
+  spec:
+    # Неделя метрик: стенд живёт прогонами, месяц истории на 10 ГиБ не нужен.
+    retentionPeriod: "7d"
+    storage:
+      # Класс задаём явно: в кластере по умолчанию yc-network-hdd, а для
+      # скрейпов и запросов Grafana нужен SSD, как у остальных PVC стенда.
+      storageClassName: yc-network-ssd
+      accessModes:
+        - ReadWriteOnce
+      resources:
+        requests:
+          storage: 10Gi
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    path: /
+    pathType: Prefix
+    # Хост подставляется --set при установке.
+    hosts: []
+
+vmagent:
+  spec:
+    # 30s вместо дефолтных 20s: метрики Redis меняются медленно, а лишние
+    # скрейпы на трёх узлах 2 vCPU только мешают замерам производительности.
+    scrapeInterval: 30s
+    externalLabels:
+      cluster: redis-valkey-lab
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 300m
+        memory: 512Mi
+
+vmalert:
+  spec:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
+
+alertmanager:
+  spec:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
+
+grafana:
+  # Без PVC Grafana держит настройки и импортированные дашборды в emptyDir:
+  # при переезде пода они пропадают.
+  persistence:
+    enabled: true
+    storageClassName: yc-network-ssd
+    size: 1Gi
+    accessModes:
+      - ReadWriteOnce
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 300m
+      memory: 512Mi
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    path: /
+    pathType: Prefix
+    # Хост подставляется --set при установке.
+    hosts: []
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
 ```
 
 ## Сценарии сравнения
@@ -778,13 +1028,18 @@ RTT между зонами, а не обработка команды. Разн
 ```bash
 helm uninstall redis-groundhog2k redis-cloudpirates valkey-official -n redis-valkey-lab 2>/dev/null
 helm uninstall valkey-operator -n valkey-operator 2>/dev/null
-kubectl delete namespace redis-valkey-lab
+helm uninstall vmks -n vmks 2>/dev/null
+helm uninstall traefik -n traefik 2>/dev/null
+helm uninstall prometheus-operator-crds -n vmks 2>/dev/null
+kubectl delete namespace redis-valkey-lab vmks traefik 2>/dev/null
 
 cd terraform
 terraform destroy
 ```
 
-PVC, созданные из `volumeClaimTemplates`, переживают и удаление StatefulSet, и `helm uninstall`: при пустом `persistentVolumeClaimRetentionPolicy` Kubernetes оставляет их (по умолчанию `Retain`). Так ведут себя все три Helm-варианта: у CloudPirates 0.42.1 ключа `persistence.keepPvc` нет вообще, а `storage.keepPvc` у groundhog2k действует только в non-HA режиме. Поэтому после `helm uninstall` остаются PVC и диски CSI; удаляет их `kubectl delete namespace redis-valkey-lab` или явный `kubectl delete pvc -n redis-valkey-lab --all`. Проверьте `kubectl get pv` и `yc compute disk list` перед `terraform destroy`, иначе сеть и кластер не удалятся из-за оставшихся дисков.
+PVC, созданные из `volumeClaimTemplates`, переживают и удаление StatefulSet, и `helm uninstall`: при пустом `persistentVolumeClaimRetentionPolicy` Kubernetes оставляет их (по умолчанию `Retain`). Так ведут себя все три Helm-варианта: у CloudPirates 0.42.1 ключа `persistence.keepPvc` нет вообще, а `storage.keepPvc` у groundhog2k действует только в non-HA режиме. Поэтому после `helm uninstall` остаются PVC и диски CSI; удаляет их `kubectl delete namespace redis-valkey-lab` или явный `kubectl delete pvc -n redis-valkey-lab --all`. С VMSingle (10 ГиБ) и Grafana (1 ГиБ) то же самое — их PVC удаляет `kubectl delete namespace vmks`. Проверьте `kubectl get pv` и `yc compute disk list` перед `terraform destroy`, иначе сеть и кластер не удалятся из-за оставшихся дисков.
+
+CRD из `prometheus-operator-crds` и VictoriaMetrics Helm при `uninstall` не удаляет: объекты из каталога `crds/` остаются в кластере. При `terraform destroy` они уходят вместе с кластером, поэтому отдельных команд не нужно.
 
 Yandex Cloud вместе с сетью создаёт группу безопасности по умолчанию (`default-sg-<network_id>`, флаг `default_for_network: true`) с открытым в обе стороны доступом. В state её нет, но отдельно удалять её не нужно: API отказывает в ручном удалении («Can't delete default security group ... manually»), а `terraform destroy` удаляет сеть вместе с этой группой. После destroy проверяйте только диски: `yc compute disk list`.
 
@@ -802,3 +1057,7 @@ Yandex Cloud вместе с сетью создаёт группу безопа
 - Официальные чарты Valkey: <https://github.com/valkey-io/valkey-helm>
 - Valkey Operator: <https://github.com/valkey-io/valkey-operator>
 - Официальный образ Redis: <https://hub.docker.com/_/redis>
+- VictoriaMetrics K8s Stack: <https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/>
+- CRD Prometheus Operator для VictoriaMetrics: <https://github.com/prometheus-community/helm-charts/tree/main/charts/prometheus-operator-crds>
+- Traefik Helm chart: <https://github.com/traefik/traefik-helm-chart>
+- sslip.io: <https://sslip.io/>
