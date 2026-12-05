@@ -19,19 +19,20 @@
 вариантами. Пропускная способность и задержка входят: `test_performance`
 меряет их одинаковым клиентом на одинаковых профилях (5.8).
 
-## 2. Три режима запуска
+## 2. Режимы запуска
 
 | Режим | Где | Что прогоняется | Когда |
 |---|---|---|---|
-| `pr` | без кластера | `helm template` всех четырёх чартов, `kubeconform`, `yamllint`, проверка CR по CRD | каждый pull request |
-| `manual` | существующий стенд | сценарии, не ломающие соседние варианты | при отладке |
-| `nightly` | эфемерный стенд | полный набор, включая отказ узла и зоны | по расписанию |
+| `pr` (по умолчанию) | без кластера | `helm template` всех четырёх чартов, `kubeconform`, `yamllint`, проверка CR по CRD, юнит-тесты | каждый pull request |
+| `cluster` | существующий стенд | установка, отказ мастера, RPO | при отладке |
+| `performance` | существующий стенд | профили пропускной способности и задержки | отдельным маркером |
+| `nightly` (план) | эфемерный стенд | полный набор, включая отказ узла и зоны | по расписанию |
 
 Сценарии делятся на две группы по разрушительности, и это деление — главное
 ограничение дизайна:
 
 - **локальные для варианта**: отказ мастера, потеря данных, drain, возврат пода.
-  Пять вариантов можно гонять параллельно: удаление пода одного релиза не
+  Четыре варианта можно гонять параллельно: удаление пода одного релиза не
   затрагивает остальные.
 - **общие для стенда**: отказ узла, отказ зоны. Роняют все четыре варианта сразу,
   поэтому идут отдельной фазой, по одному варианту за прогон, и только на
@@ -45,14 +46,17 @@ e2e/
   README.md                 # как запускать
   pyproject.toml            # зависимости и настройки pytest
   conftest.py               # kubeconfig, выбор вариантов, артефакты, cleanup
+  checks/
+    render.py               # pr-проверки без pytest
   lab/
     cluster.py              # обёртка над kubeconfig, exec, watch, port-forward
     workload.py             # writer: монотонный счётчик, подтверждённые ключи
     perf.py                 # redis-benchmark: профили, хеш-теги, разбор CSV
+    parsing.py              # разбор SENTINEL, CLUSTER NODES, INFO
     rpo.py                  # расчёт потери по подтверждённым записям
     report.py               # JSON + markdown
-    stand.py                # terraform/yc: create, destroy, cleanup дисков
-    dns.py                  # CoreDNS: реплики, spread, NodeLocal DNSCache
+    stand.py                # план: terraform/yc: create, destroy, cleanup дисков
+    dns.py                  # план: CoreDNS: реплики, spread, NodeLocal DNSCache
   variants/
     base.py                 # интерфейс Variant + общие проверки
     cloudpirates.py
@@ -60,17 +64,22 @@ e2e/
     valkey_official.py
     valkey_operator.py
   scenarios/
+    conftest.py            # фикстуры варианта, отчёта и артефактов
+    helpers.py             # общие ожидания и повторы
     test_install.py
-    test_failover.py
-    test_data_loss.py
+    test_failover.py        # включает проверку RPO (5.2)
     test_performance.py
-    test_node_failure.py
-    test_zone_failure.py
-    test_dns_matrix.py
-    test_drain.py
-    test_pod_return.py
+    test_node_failure.py    # план
+    test_zone_failure.py    # план
+    test_dns_matrix.py      # план
+    test_drain.py           # план
+    test_pod_return.py      # план
+  tests/                    # юнит-тесты парсеров, отчёта и нагрузки
   artifacts/                # .gitignore
 ```
+
+Файлы с пометкой «план» в репозитории ещё не реализованы; что уже есть —
+в `README.md`, раздел «Что уже есть и чего нет».
 
 `lab/` — то, что не знает про конкретный вариант. `variants/` — то, что знает
 только про один вариант. `scenarios/` — то, что знает только про инварианты.
@@ -140,7 +149,7 @@ class Variant(Protocol):
 Метрики: `t_master_changed`, `t_first_write`, `writes_confirmed`, `writes_lost`,
 `errors_during` (по типам: `READONLY`, `MOVED`, `CLUSTERDOWN`, таймаут).
 
-### 5.2 Потеря подтверждённых записей (`test_data_loss`)
+### 5.2 Потеря подтверждённых записей (проверка RPO в `test_failover`)
 
 Тот же прогон, что 5.1, но с проверкой RPO: после стабилизации читаем
 `confirmed`-последовательность и считаем максимальный пропущенный `seq`.
@@ -376,8 +385,9 @@ Markdown-генератор собирает из этого те же табл�
   `failover` мастером шарда становится реплика из соседней зоны, и два шарда
   могут законно оказаться в одной зоне (у valkey-operator pinning задаёт зону
   узла, а не мастера после переключения);
-- сценарии 5.1–5.3 и 5.6 могут идти параллельно (`pytest -n 5`), 5.4 и 5.5 —
-  только последовательно и только с флагом `E2E_DESTRUCTIVE=1`;
+- сценарии 5.1 (с проверкой RPO) и 5.6 могут идти параллельно (`pytest -n 5`);
+  5.3 и 5.4 — только последовательно и только на эфемерном стенде, 5.5 —
+  последовательно и с флагом `E2E_DESTRUCTIVE=1`;
 - DNS-матрица запускается только с `E2E_DNS_MATRIX=1`, никогда не смешивается
   с 5.4/5.5 и трогает только три Sentinel-варианта;
 - перед разрушительной фазой проверяется, что стенд «свой»: имя кластера
@@ -443,7 +453,7 @@ nightly. Секреты: сервисный аккаунт YC в CI-переме
 
 1. Каркас: `lab/cluster.py`, `variants/base.py`, два адаптера (CloudPirates,
    valkey-official), `test_failover`, отчёт в JSON. Проверка — на живом стенде.
-2. Остальные три адаптера, `test_data_loss` + `rpo.py`, `test_drain`,
+2. Остальные два адаптера, проверка RPO + `rpo.py`, `test_drain`,
    `test_pod_return`.
 3. `lab/stand.py`: создание/удаление стенда, чистка дисков, `test_node_failure`.
 4. `test_zone_failure`, поля про DNS-окно, markdown-отчёт.
