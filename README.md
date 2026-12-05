@@ -75,13 +75,6 @@ helm install redis-groundhog2k groundhog2k/redis \
 ```yaml
 # Redis 8.12.0 через community-чарт groundhog2k: репликация + Sentinel-сайдкар.
 #
-# Установка:
-#   helm repo add groundhog2k https://groundhog2k.github.io/helm-charts
-#   helm repo update
-#   helm install redis-groundhog2k groundhog2k/redis \
-#     --version 2.5.2 -n redis-valkey-lab \
-#     -f helm/redis-groundhog2k/values.yaml
-#
 # appVersion чарта — 8.12.0; тег задан явно, чтобы фиксировать образ.
 # Плавающих latest здесь нет.
 
@@ -199,12 +192,6 @@ helm install redis-cloudpirates \
 
 ```yaml
 # Redis 8.12.0 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
-#
-# Установка (чарт распространяется только по OCI):
-#   helm install redis-cloudpirates \
-#     oci://registry-1.docker.io/cloudpirates/redis \
-#     --version 0.42.1 -n redis-valkey-lab \
-#     -f helm/redis-cloudpirates/values.yaml
 #
 # Чарт 0.42.1 несёт appVersion 8.10.3, но образ задан явно: 8.12.0 с digest.
 # Тег без digest может переехать, поэтому фиксируем оба.
@@ -344,13 +331,6 @@ helm install valkey-official valkey/valkey \
 
 ```yaml
 # Официальный Valkey Helm-чарт (valkey-io): репликация + Sentinel + HAProxy.
-#
-# Установка:
-#   helm repo add valkey https://valkey.io/valkey-helm
-#   helm repo update
-#   helm install valkey-official valkey/valkey \
-#     --version 1.1.0 -n redis-valkey-lab \
-#     -f helm/valkey-official/values.yaml
 #
 # Отличия от Redis-чартов: Valkey и Sentinel — отдельные StatefulSet, поэтому
 # подов больше. PersistentVolume создаётся на каждый под Valkey.
@@ -500,13 +480,6 @@ kubectl apply -f operators/valkey/valkey-cluster.yaml
 
 ```yaml
 # Официальный Valkey Operator (valkey-io). Версия 0.10.1 (оператор v0.10.0), CRD v1alpha1.
-#
-# Установка:
-#   helm repo add valkey https://valkey.io/valkey-helm
-#   helm repo update
-#   helm install valkey-operator valkey/valkey-operator \
-#     --version 0.10.1 -n valkey-operator --create-namespace \
-#     -f helm/valkey-operator/values.yaml
 #
 # Оператор умеет только кластерный режим (шарды + реплики), standalone и
 # Sentinel не поддерживаются. API молодой, для production не заявлен.

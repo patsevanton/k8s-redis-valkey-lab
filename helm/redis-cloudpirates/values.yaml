@@ -1,11 +1,5 @@
 # Redis 8.12.0 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
 #
-# Установка (чарт распространяется только по OCI):
-#   helm install redis-cloudpirates \
-#     oci://registry-1.docker.io/cloudpirates/redis \
-#     --version 0.42.1 -n redis-valkey-lab \
-#     -f helm/redis-cloudpirates/values.yaml
-#
 # Чарт 0.42.1 несёт appVersion 8.10.3, но образ задан явно: 8.12.0 с digest.
 # Тег без digest может переехать, поэтому фиксируем оба.
 
