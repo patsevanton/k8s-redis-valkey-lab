@@ -4,6 +4,7 @@
 # Тег без digest может переехать, поэтому фиксируем оба.
 
 architecture: replication
+replicaCount: 3
 
 image:
   tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
@@ -24,6 +25,7 @@ sentinel:
     limits:
       cpu: 200m
       memory: 128Mi
+  quorum: 2
   downAfterMilliseconds: 5000
   failoverTimeout: 60000
 

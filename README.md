@@ -77,6 +77,8 @@ image:
 # должны использовать клиенты для поиска мастера.
 haMode:
   enabled: true
+  replicas: 3
+  quorum: 2
   downAfterMilliseconds: 5000
   failoverTimeout: 60000
 
@@ -172,6 +174,7 @@ podDisruptionBudget:
 # Тег без digest может переехать, поэтому фиксируем оба.
 
 architecture: replication
+replicaCount: 3
 
 image:
   tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
@@ -192,6 +195,7 @@ sentinel:
     limits:
       cpu: 200m
       memory: 128Mi
+  quorum: 2
   downAfterMilliseconds: 5000
   failoverTimeout: 60000
 
@@ -305,6 +309,7 @@ persistence:
 
 replica:
   enabled: true
+  replicas: 3
 
 # Ресурсы подов данных. Чарт читает только корневой resources;
 # вложенный replica.resources он игнорирует, и поды остаются BestEffort.
@@ -325,6 +330,8 @@ extraConfig: |-
 
 sentinel:
   enabled: true
+  replicas: 3
+  quorum: 2
   # Sentinel всегда требует собственный пароль, даже при выключенном auth.
   password: "lab-sentinel-change-me"
 
@@ -399,6 +406,11 @@ metrics:
   exporter:
     image:
       tag: "v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad"
+
+# HAProxy умеет ходить в мастер через Sentinel. Включите, если нужен единый
+# стабильный адрес для записи вместо клиентского Sentinel-дискавери.
+haproxy:
+  enabled: false
 ```
 
 ### Оператор Valkey (valkey-io)
@@ -416,6 +428,8 @@ kubectl apply -f operators/valkey/valkey-cluster.yaml
 #
 # Оператор умеет только кластерный режим (шарды + реплики), standalone и
 # Sentinel не поддерживаются. API молодой, для production не заявлен.
+
+replicaCount: 1
 
 manager:
   # Образы по умолчанию для ValkeyCluster без spec.image.

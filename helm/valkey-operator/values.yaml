@@ -3,6 +3,8 @@
 # Оператор умеет только кластерный режим (шарды + реплики), standalone и
 # Sentinel не поддерживаются. API молодой, для production не заявлен.
 
+replicaCount: 1
+
 manager:
   # Образы по умолчанию для ValkeyCluster без spec.image.
   defaultImages:

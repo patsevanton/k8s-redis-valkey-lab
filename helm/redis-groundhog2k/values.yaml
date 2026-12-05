@@ -10,6 +10,8 @@ image:
 # должны использовать клиенты для поиска мастера.
 haMode:
   enabled: true
+  replicas: 3
+  quorum: 2
   downAfterMilliseconds: 5000
   failoverTimeout: 60000
 

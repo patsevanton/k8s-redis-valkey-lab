@@ -17,6 +17,7 @@ persistence:
 
 replica:
   enabled: true
+  replicas: 3
 
 # Ресурсы подов данных. Чарт читает только корневой resources;
 # вложенный replica.resources он игнорирует, и поды остаются BestEffort.
@@ -37,6 +38,8 @@ extraConfig: |-
 
 sentinel:
   enabled: true
+  replicas: 3
+  quorum: 2
   # Sentinel всегда требует собственный пароль, даже при выключенном auth.
   password: "lab-sentinel-change-me"
 
@@ -111,3 +114,8 @@ metrics:
   exporter:
     image:
       tag: "v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad"
+
+# HAProxy умеет ходить в мастер через Sentinel. Включите, если нужен единый
+# стабильный адрес для записи вместо клиентского Sentinel-дискавери.
+haproxy:
+  enabled: false
