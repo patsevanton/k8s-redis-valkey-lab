@@ -182,17 +182,15 @@ kubectl exec -n redis-valkey-lab \
 
 3. **Отказ узла.** Удалить один узел группы через `yc managed-kubernetes node-group delete-node` или остановить его в консоли, затем проверить, что поды вернулись, а кворум Sentinel (2 из 3) сохранился. При `node_count = 3` в каждой зоне по одному узлу, поэтому отказ узла совпадает с отказом зоны.
 
-4. **Отказ зоны.** Остановить узел одной из зон (например, `ru-central1-a`) и убедиться, что вариант пережил потерю зоны. Разложение по зонам задают `topologySpreadConstraints`: в values стоит `whenUnsatisfiable: DoNotSchedule` по `topology.kubernetes.io/zone` и по `kubernetes.io/hostname`, у `valkey-operator` — `scheduling.zone.pinning.zones` и `node.spread.shard.mode: Required`. У Helm-вариантов это даёт 1/1/1: под, которому не хватило места, остаётся `Pending`, а не садится рядом с парой. У `valkey-operator` pinning раздаёт зоны по кругу `zones[(shard + node) % 3]`: при трёх шардах мастера оказываются в разных зонах, а реплика каждого шарда — в соседней. Отказ зоны на жёстких ограничениях и на 16 ГБ — в разделе «Чистый стенд на 16 ГБ (зоны A/D/E)»: все четыре варианта пережили потерю зоны без потери слотов.
+4. **Отказ зоны.** Остановить узел одной из зон (например, `ru-central1-a`) и убедиться, что вариант пережил потерю зоны. Разложение по зонам задают `topologySpreadConstraints`: в values стоит `whenUnsatisfiable: DoNotSchedule` по `topology.kubernetes.io/zone` и по `kubernetes.io/hostname`, у `valkey-operator` — `scheduling.zone.pinning.zones` и `node.spread.shard.mode: Required`. У Helm-вариантов это даёт 1/1/1: под, которому не хватило места, остаётся `Pending`, а не садится рядом с парой. У `valkey-operator` pinning раздаёт зоны по кругу `zones[(shard + node) % 3]`: при трёх шардах мастера оказываются в разных зонах, а реплика каждого шарда — в соседней. Отказ зоны на жёстких ограничениях — в разделе «Отказ зоны на жёстком spread»: все четыре варианта пережили потерю зоны без потери слотов.
 
 5. **Плановое обслуживание.** `kubectl drain` узла: проверьте PDB, время переезда и потерю данных. Бюджет `maxUnavailable: 1` задан у всех четырёх вариантов: в чартах [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) он включается в values (по умолчанию его там нет), [официальный чарт Valkey](https://github.com/valkey-io/valkey-helm/tree/main/valkey) тоже требует явного включения, а [valkey-operator](https://github.com/valkey-io/valkey-operator) создаёт PDB сам в режиме `Cluster`.
 
-### Чистый стенд на 16 ГБ (зоны A/D/E)
+### Отказ зоны на жёстком spread
 
-Стенд собран с нуля: `node_memory = 16`, `node_preemptible = true`, три узла 2 vCPU / 16 ГБ по одному в `ru-central1-a`, `ru-central1-d` и `ru-central1-e`, Kubernetes 1.35.1, мастер в `ru-central1-d`. Все четыре варианта поставлены по командам из README, без ручных правок.
+Все четыре варианта поставлены по командам из README, без ручных правок.
 
 **Раскладка и память.** 18 подов разложились 6/6/6 по зонам, все `Running`, рестартов при установке нет. По узлам — 2,1–2,4 ГиБ занятой памяти, `MemoryPressure` нет: 16 ГБ хватает на все четыре варианта сразу.
-
-**Версии.** `INFO server` подтвердил Redis 8.12.0 в groundhog2k и CloudPirates, Valkey 9.2.1 в официальном чарте и в valkey-operator; образы закреплены тегом и digest.
 
 **Функциональность.** `SET`/`GET`/`TTL`/`HSET`/`XADD` работают на всех четырёх вариантах, реплики читают запись мастера (`role:slave`, `master_link_status:up`), `MODULE LIST` отдаёт `vectorset` у Redis и `lua` у Valkey, `SENTINEL ckquorum` — 3 из 3 у всех Sentinel-вариантов, у valkey-operator `cluster_state:ok` и 16384 слота, `kubectl drain --dry-run=server` проходит по всем трём узлам, PDB — у всех объектов с `maxUnavailable: 1`.
 
@@ -331,7 +329,7 @@ RTT между зонами, а не обработка команды. Разн
 | [`valkey-operator`](https://github.com/valkey-io/valkey-operator) | 0.10.1 / оператор v0.10.0 | 0.10.1 / v0.10.0 | `defaultImages.valkey` поднят до 9.2.1 |
 | [`redis_exporter`](https://github.com/oliver006/redis_exporter) | v1.99.0 | v1.99.0 | образ закреплён тегом и digest у всех четырёх вариантов |
 
-Стенд обновлён до Redis 8.12.0 и Valkey 9.2.1: образы подняты явно в values, потому что чарты и оператор ещё не подтянули upstream. `redis_exporter` у всех четырёх вариантов поднят до v1.99.0 и закреплён digest. После обновления заново сняты версии из `INFO server`, проверены все функциональные сценарии, failover мастера и отказ зоны (раздел «Чистый стенд на 16 ГБ»).
+Стенд обновлён до Redis 8.12.0 и Valkey 9.2.1: образы подняты явно в values, потому что чарты и оператор ещё не подтянули upstream. `redis_exporter` у всех четырёх вариантов поднят до v1.99.0 и закреплён digest. После обновления заново сняты версии из `INFO server`, проверены все функциональные сценарии, failover мастера и отказ зоны (раздел «Отказ зоны на жёстком spread»).
 
 Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.1 через четыре дня после 9.2.0, но ни официальный чарт, ни оператор версию в values по умолчанию не обновили. Чарты [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) и [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) по умолчанию всё ещё отдают 8.10.3 при апстриме 8.12.0 — в стенде образ поднят вручную. Быстрее всех обновляется сам [Redis](https://github.com/redis/redis) — но в Kubernetes его некому раздавать: официального чарта нет.
 
