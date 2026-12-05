@@ -7,8 +7,6 @@ architecture: replication
 replicaCount: 3
 
 image:
-  registry: docker.io
-  repository: redis
   tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
   pullPolicy: IfNotPresent
 
@@ -18,8 +16,6 @@ auth:
 sentinel:
   enabled: true
   image:
-    registry: docker.io
-    repository: redis
     tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
     pullPolicy: IfNotPresent
   resources:
@@ -29,14 +25,11 @@ sentinel:
     limits:
       cpu: 200m
       memory: 128Mi
-  masterName: mymaster
   quorum: 2
   downAfterMilliseconds: 5000
   failoverTimeout: 60000
-  parallelSyncs: 1
 
 persistence:
-  enabled: true
   # 5 ГиБ, как у остальных вариантов: запас под AOF, его перезапись (старый и
   # новый файл одновременно) и RDB-снимок на 400 МБ данных.
   size: 5Gi
@@ -65,8 +58,6 @@ extraConfig: |
 metrics:
   enabled: true
   image:
-    registry: docker.io
-    repository: oliver006/redis_exporter
     tag: "v1.99.0-alpine@sha256:7c3fbd30b73ffa151654f092713ff7b39a98dcbf35266439c4e8f08ad93b005e"
     pullPolicy: IfNotPresent
 

@@ -71,21 +71,16 @@ kubectl create namespace redis-valkey-lab
 # Плавающих latest здесь нет.
 
 image:
-  registry: docker.io
-  repository: redis
   tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
-  pullPolicy: IfNotPresent
 
 # HA-режим: Sentinel запускается сайдкаром в каждом поде, masterGroupName
 # должны использовать клиенты для поиска мастера.
 haMode:
   enabled: true
   replicas: 3
-  masterGroupName: redisha
   quorum: 2
   downAfterMilliseconds: 5000
   failoverTimeout: 60000
-  parallelSyncs: 1
 
 storage:
   # 5 ГиБ, как у остальных вариантов: запас под AOF, его перезапись (старый и
@@ -117,10 +112,7 @@ metrics:
   enabled: true
   exporter:
     image:
-      registry: docker.io
-      repository: oliver006/redis_exporter
       tag: "v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad"
-      pullPolicy: IfNotPresent
   # Чарт рендерит ServiceMonitor, как только включён exporter, а его CRD
   # (monitoring.coreos.com) ставит Prometheus Operator, которого в стенде нет:
   # helm install падал с "no matches for kind ServiceMonitor". У CloudPirates и
@@ -185,8 +177,6 @@ architecture: replication
 replicaCount: 3
 
 image:
-  registry: docker.io
-  repository: redis
   tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
   pullPolicy: IfNotPresent
 
@@ -196,8 +186,6 @@ auth:
 sentinel:
   enabled: true
   image:
-    registry: docker.io
-    repository: redis
     tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
     pullPolicy: IfNotPresent
   resources:
@@ -207,14 +195,11 @@ sentinel:
     limits:
       cpu: 200m
       memory: 128Mi
-  masterName: mymaster
   quorum: 2
   downAfterMilliseconds: 5000
   failoverTimeout: 60000
-  parallelSyncs: 1
 
 persistence:
-  enabled: true
   # 5 ГиБ, как у остальных вариантов: запас под AOF, его перезапись (старый и
   # новый файл одновременно) и RDB-снимок на 400 МБ данных.
   size: 5Gi
@@ -243,8 +228,6 @@ extraConfig: |
 metrics:
   enabled: true
   image:
-    registry: docker.io
-    repository: oliver006/redis_exporter
     tag: "v1.99.0-alpine@sha256:7c3fbd30b73ffa151654f092713ff7b39a98dcbf35266439c4e8f08ad93b005e"
     pullPolicy: IfNotPresent
 
@@ -313,10 +296,7 @@ pdb:
 # подов больше. PersistentVolume создаётся на каждый под Valkey.
 
 image:
-  registry: docker.io
-  repository: valkey/valkey
   tag: "9.2.1@sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8"
-  pullPolicy: IfNotPresent
 
 persistence:
   enabled: true
@@ -354,9 +334,6 @@ sentinel:
   quorum: 2
   # Sentinel всегда требует собственный пароль, даже при выключенном auth.
   password: "lab-sentinel-change-me"
-  downAfterMilliseconds: 5000
-  failoverTimeout: 60000
-  parallelSyncs: 1
 
   resources:
     requests:
@@ -428,10 +405,7 @@ metrics:
   enabled: true
   exporter:
     image:
-      registry: ghcr.io
-      repository: oliver006/redis_exporter
       tag: "v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad"
-      pullPolicy: IfNotPresent
 
 # HAProxy умеет ходить в мастер через Sentinel. Включите, если нужен единый
 # стабильный адрес для записи вместо клиентского Sentinel-дискавери.
@@ -455,20 +429,9 @@ kubectl apply -f operators/valkey/valkey-cluster.yaml
 # Оператор умеет только кластерный режим (шарды + реплики), standalone и
 # Sentinel не поддерживаются. API молодой, для production не заявлен.
 
-image:
-  registry: ghcr.io
-  repository: valkey-io/valkey-operator
-  pullPolicy: IfNotPresent
-
 replicaCount: 1
 
 manager:
-  leaderElection:
-    enabled: true
-
-  # Следим за всеми namespace, чтобы CR можно было класть в valkey-lab.
-  watchNamespaces: []
-
   # Образы по умолчанию для ValkeyCluster без spec.image.
   defaultImages:
     valkey: docker.io/valkey/valkey:9.2.1
