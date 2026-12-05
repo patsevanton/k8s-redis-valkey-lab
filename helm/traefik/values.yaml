@@ -1,0 +1,42 @@
+# Traefik 43.0.1 — ingress-контроллер для Grafana и VMSingle.
+#
+# ingress-nginx не используется: проект заархивирован в марте 2026 и новых
+# релизов не выпускает. Чарт и образ Traefik лежат в ghcr.io — оттуда кластер
+# их забирает через NAT-шлюз, без зависимости от cr.yandex.
+#
+# Две реплики в разных зонах: с одной репликой отказ её зоны роняет внешний
+# доступ к Grafana и VMSingle, пока под не переедет на живой узел.
+
+deployment:
+  replicas: 2
+
+# Жёстко разносим реплики по зонам. На трёх узлах в трёх зонах обе реплики
+# попадают в разные зоны; при отказе одной зоны вторая продолжает отвечать.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: traefik
+        app.kubernetes.io/instance: traefik-traefik
+
+# При drain узла не вытесняем обе реплики сразу.
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Публичный IP балансировщика выдаёт Yandex Cloud. Адрес эфемерный: после
+# пересоздания Service он меняется. Хосты Grafana и VMSingle строятся из него
+# через sslip.io (см. раздел «Мониторинг» в README).
+service:
+  spec:
+    type: LoadBalancer
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

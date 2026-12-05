@@ -43,7 +43,8 @@ resource "yandex_vpc_subnet" "nodes" {
 
 # NAT-шлюз для исходящего трафика узлов. Узлы не получают публичных IP:
 # образы с Docker Hub и ghcr.io тянутся через общий egress-шлюз Yandex Cloud,
-# а снаружи доступен только API мастера (master.public_ip = true).
+# а снаружи доступны только API мастера (master.public_ip = true) и
+# балансировщик Traefik для Grafana и VMSingle (см. раздел «Мониторинг»).
 resource "yandex_vpc_gateway" "nat" {
   name      = "${var.cluster_name}-nat-gw"
   folder_id = local.folder_id
@@ -124,6 +125,18 @@ resource "yandex_vpc_security_group" "nodes" {
     from_port         = 0
     to_port           = 65535
     predefined_target = "loadbalancer_healthchecks"
+  }
+
+  # LoadBalancer из Traefik (Grafana и VMSingle) публикуется через NLB,
+  # который сохраняет IP клиента и ходит на узлы в NodePort. Без этого правила
+  # проверки состояния проходят, а реальный трафик до пода не доходит.
+  # NodePort выдаётся из диапазона 30000–32767.
+  ingress {
+    description    = "NodePort services (Traefik) from admin networks"
+    protocol       = "TCP"
+    from_port      = 30000
+    to_port        = 32767
+    v4_cidr_blocks = var.admin_cidrs
   }
 
   dynamic "ingress" {

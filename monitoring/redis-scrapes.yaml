@@ -1,0 +1,97 @@
+# Скрейпы redis_exporter для VictoriaMetrics.
+#
+# VMPodScrape лежат в namespace vmks вместе со стеком, а namespaceSelector
+# указывает на redis-valkey-lab: VMAgent выбирает CR по всему кластеру.
+#
+# Снимаем по подам, а не по сервисам: у четырёх вариантов разные имена сервисов
+# и портов (`exporter`, `http-metrics`, `metrics`), а контейнерный порт
+# redis_exporter везде 9121. VMPodScrape с portNumber не зависит от того, как
+# чарт назвал порт, и не ломается при смене имени Service.
+#
+# Селекторы совпадают с e2e/variants: один под данных на вариант, без подов
+# Sentinel (у них нет exporter).
+
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: redis-groundhog2k
+  namespace: vmks
+spec:
+  namespaceSelector:
+    matchNames:
+      - redis-valkey-lab
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: redis-groundhog2k
+      app.kubernetes.io/name: redis
+  podTargetLabels:
+    - app.kubernetes.io/instance
+  podMetricsEndpoints:
+    - portNumber: 9121
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: redis-cloudpirates
+  namespace: vmks
+spec:
+  namespaceSelector:
+    matchNames:
+      - redis-valkey-lab
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: redis-cloudpirates
+      app.kubernetes.io/name: redis
+  podTargetLabels:
+    - app.kubernetes.io/instance
+  podMetricsEndpoints:
+    - portNumber: 9121
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: valkey-official
+  namespace: vmks
+spec:
+  namespaceSelector:
+    matchNames:
+      - redis-valkey-lab
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: valkey-official
+      # Sentinel у официального чарта — отдельные поды с name: valkey-sentinel;
+      # exporter есть только у подов данных, поэтому name обязателен.
+      app.kubernetes.io/name: valkey
+  podTargetLabels:
+    - app.kubernetes.io/instance
+  podMetricsEndpoints:
+    - portNumber: 9121
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: valkey-operator
+  namespace: vmks
+spec:
+  namespaceSelector:
+    matchNames:
+      - redis-valkey-lab
+  selector:
+    matchLabels:
+      valkey.io/cluster: valkey-cluster
+  podTargetLabels:
+    - valkey.io/cluster
+  podMetricsEndpoints:
+    - portNumber: 9121
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

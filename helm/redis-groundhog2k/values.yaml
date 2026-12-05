@@ -40,16 +40,16 @@ redisConfig: |
 
 # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
 # отказанные соединения нужны, чтобы разбирать потери и деградацию.
-# Prometheus в стенд не входит, метрики снимаются через port-forward или e2e.
+# Метрики забирает VMAgent из стека VictoriaMetrics: скрейпы по подам описаны
+# в monitoring/redis-scrapes.yaml (раздел «Мониторинг» в README).
 metrics:
   enabled: true
   exporter:
     image:
       tag: "v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad"
-  # Чарт рендерит ServiceMonitor, как только включён exporter, а его CRD
-  # (monitoring.coreos.com) ставит Prometheus Operator, которого в стенде нет:
-  # helm install падал с "no matches for kind ServiceMonitor". У CloudPirates и
-  # официального Valkey этот объект по умолчанию выключен, у groundhog2k — нет.
+  # ServiceMonitor чарта не включаем: скрейп идёт через VMPodScrape и
+  # работает одинаково у всех четырёх вариантов, а ServiceMonitor дал бы
+  # дубли тех же метрик.
   serviceMonitor:
     enabled: false
 

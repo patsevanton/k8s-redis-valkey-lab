@@ -54,7 +54,8 @@ extraConfig: |
 
 # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
 # отказанные соединения нужны, чтобы разбирать потери и деградацию.
-# Prometheus в стенд не входит, метрики снимаются через port-forward или e2e.
+# Метрики забирает VMAgent из стека VictoriaMetrics: скрейпы по подам описаны
+# в monitoring/redis-scrapes.yaml (раздел «Мониторинг» в README).
 metrics:
   enabled: true
   image:
