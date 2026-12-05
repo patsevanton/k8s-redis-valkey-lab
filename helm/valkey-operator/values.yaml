@@ -3,20 +3,7 @@
 # Оператор умеет только кластерный режим (шарды + реплики), standalone и
 # Sentinel не поддерживаются. API молодой, для production не заявлен.
 
-image:
-  registry: ghcr.io
-  repository: valkey-io/valkey-operator
-  pullPolicy: IfNotPresent
-
-replicaCount: 1
-
 manager:
-  leaderElection:
-    enabled: true
-
-  # Следим за всеми namespace, чтобы CR можно было класть в valkey-lab.
-  watchNamespaces: []
-
   # Образы по умолчанию для ValkeyCluster без spec.image.
   defaultImages:
     valkey: docker.io/valkey/valkey:9.2.1
