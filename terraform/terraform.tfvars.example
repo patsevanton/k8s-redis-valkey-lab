@@ -5,8 +5,8 @@
 
 cluster_name       = "redis-valkey-lab"
 zone               = "ru-central1-d"
-# ru-central1-f открывается поэтапно: без квоты узел в ней не создастся
-# (README, «Ограничения стенда»), поэтому в примере ru-central1-e.
+# ru-central1-f открывается поэтапно: без квоты узел в ней не создастся,
+# поэтому в примере ru-central1-e.
 node_zones         = ["ru-central1-d", "ru-central1-a", "ru-central1-e"]
 kubernetes_version = "1.35"
 node_count         = 3
