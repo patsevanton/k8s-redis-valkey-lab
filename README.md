@@ -56,19 +56,11 @@
 kubectl create namespace redis-valkey-lab
 ```
 
-Под каждой командой установки приведён полный текст её values: те же файлы лежат в `helm/` и `operators/`.
+Для каждого варианта приведён полный текст values: те же файлы лежат в `helm/` и `operators/`.
 
 ### Helm: Redis, чарт groundhog2k
 
-Репозиторий чарта: <https://github.com/groundhog2k/helm-charts/tree/master/charts/redis>.
-
-```bash
-helm repo add groundhog2k https://groundhog2k.github.io/helm-charts
-helm repo update
-helm install redis-groundhog2k groundhog2k/redis \
-  --version 2.5.2 -n redis-valkey-lab \
-  -f helm/redis-groundhog2k/values.yaml
-```
+Репозиторий чарта: <https://github.com/groundhog2k/helm-charts/tree/master/charts/redis>. Версия чарта — 2.5.2.
 
 Полный текст `helm/redis-groundhog2k/values.yaml`:
 
@@ -180,13 +172,6 @@ podDisruptionBudget:
 ### Helm: Redis, чарт CloudPirates
 
 Репозиторий чарта: <https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis>.
-
-```bash
-helm install redis-cloudpirates \
-  oci://registry-1.docker.io/cloudpirates/redis \
-  --version 0.42.1 -n redis-valkey-lab \
-  -f helm/redis-cloudpirates/values.yaml
-```
 
 Полный текст `helm/redis-cloudpirates/values.yaml`:
 
@@ -317,15 +302,7 @@ pdb:
 
 ### Helm: официальный Valkey
 
-Репозиторий чарта: <https://github.com/valkey-io/valkey-helm/tree/main/valkey>.
-
-```bash
-helm repo add valkey https://valkey.io/valkey-helm
-helm repo update
-helm install valkey-official valkey/valkey \
-  --version 1.1.0 -n redis-valkey-lab \
-  -f helm/valkey-official/values.yaml
-```
+Репозиторий чарта: <https://github.com/valkey-io/valkey-helm/tree/main/valkey>. Версия чарта — 1.1.0.
 
 Полный текст `helm/valkey-official/values.yaml`:
 
@@ -467,12 +444,6 @@ haproxy:
 Репозиторий оператора: <https://github.com/valkey-io/valkey-operator>.
 
 ```bash
-helm repo add valkey https://valkey.io/valkey-helm
-helm repo update
-helm install valkey-operator valkey/valkey-operator \
-  --version 0.10.1 -n valkey-operator --create-namespace \
-  -f helm/valkey-operator/values.yaml
-
 kubectl apply -f operators/valkey/valkey-cluster.yaml
 ```
 
