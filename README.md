@@ -56,6 +56,8 @@
 kubectl create namespace redis-valkey-lab
 ```
 
+Под каждой командой установки приведён полный текст её values: те же файлы лежат в `helm/` и `operators/`.
+
 ### Helm: Redis, чарт groundhog2k
 
 Репозиторий чарта: <https://github.com/groundhog2k/helm-charts/tree/master/charts/redis>.
@@ -68,6 +70,120 @@ helm install redis-groundhog2k groundhog2k/redis \
   -f helm/redis-groundhog2k/values.yaml
 ```
 
+Полный текст `helm/redis-groundhog2k/values.yaml`:
+
+```yaml
+# Redis 8.12.0 через community-чарт groundhog2k: репликация + Sentinel-сайдкар.
+#
+# Установка:
+#   helm repo add groundhog2k https://groundhog2k.github.io/helm-charts
+#   helm repo update
+#   helm install redis-groundhog2k groundhog2k/redis \
+#     --version 2.5.2 -n redis-valkey-lab \
+#     -f helm/redis-groundhog2k/values.yaml
+#
+# appVersion чарта — 8.12.0; тег задан явно, чтобы фиксировать образ.
+# Плавающих latest здесь нет.
+
+image:
+  registry: docker.io
+  repository: redis
+  tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
+  pullPolicy: IfNotPresent
+
+# HA-режим: Sentinel запускается сайдкаром в каждом поде, masterGroupName
+# должны использовать клиенты для поиска мастера.
+haMode:
+  enabled: true
+  replicas: 3
+  masterGroupName: redisha
+  quorum: 2
+  downAfterMilliseconds: 5000
+  failoverTimeout: 60000
+  parallelSyncs: 1
+
+storage:
+  # 5 ГиБ, как у остальных вариантов: запас под AOF, его перезапись (старый и
+  # новый файл одновременно) и RDB-снимок на 400 МБ данных.
+  requestedSize: 5Gi
+  # Класс задаём явно: в кластере по умолчанию yc-network-hdd,
+  # а для сравнения Redis и Valkey нужен SSD, как у загрузочных дисков узлов.
+  className: yc-network-ssd
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+# AOF включён по умолчанию: без него потеря при отказе диска или всех копий
+# ограничена последним RDB-снимком, а не секундой. everysec — тот же режим,
+# что у Valkey, чтобы сравнение шло на одинаковой durability.
+redisConfig: |
+  appendonly yes
+  appendfsync everysec
+
+# redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
+# отказанные соединения нужны, чтобы разбирать потери и деградацию.
+# Prometheus в стенд не входит, метрики снимаются через port-forward или e2e.
+metrics:
+  enabled: true
+  exporter:
+    image:
+      registry: docker.io
+      repository: oliver006/redis_exporter
+      tag: "v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad"
+      pullPolicy: IfNotPresent
+  # Чарт рендерит ServiceMonitor, как только включён exporter, а его CRD
+  # (monitoring.coreos.com) ставит Prometheus Operator, которого в стенде нет:
+  # helm install падал с "no matches for kind ServiceMonitor". У CloudPirates и
+  # официального Valkey этот объект по умолчанию выключен, у groundhog2k — нет.
+  serviceMonitor:
+    enabled: false
+
+sentinelResources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
+
+# Жёстко разносим поды по зонам и узлам. Роли у Sentinel-схемы динамические,
+# поэтому мастер и реплики не помечаются отдельно: при трёх подах в трёх зонах
+# раскладка 1/1/1 гарантирует, что мастер и обе реплики в разных зонах, а
+# падение зоны не уносит кворум 2 из 3.
+# ScheduleAnyway этого не гарантирует: при нехватке памяти два пода из трёх
+# садятся в одну зону, и кворум теряется (см. замер отказа зоны в README). Цена
+# жёсткого варианта — под, которому не хватило места в своей зоне, остаётся
+# Pending, а не переезжает в чужую.
+# В селекторе обязателен instance: `app.kubernetes.io/name: redis` стоит у обоих
+# Redis-чартов, и планировщик считает их поды общим пулом. С одним name
+# раскладка 1/1/1 держится для суммы двух релизов, а не для каждого: на
+# замере groundhog2k разложился 2/1/0, CloudPirates — 0/1/2.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/instance: redis-groundhog2k
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/instance: redis-groundhog2k
+
+# В чарте PDB выключен, пока не задан бюджет. Включаем для сопоставимого drain.
+podDisruptionBudget:
+  maxUnavailable: 1
+```
+
 ### Helm: Redis, чарт CloudPirates
 
 Репозиторий чарта: <https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis>.
@@ -77,6 +193,139 @@ helm install redis-cloudpirates \
   oci://registry-1.docker.io/cloudpirates/redis \
   --version 0.42.1 -n redis-valkey-lab \
   -f helm/redis-cloudpirates/values.yaml
+```
+
+Полный текст `helm/redis-cloudpirates/values.yaml`:
+
+```yaml
+# Redis 8.12.0 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
+#
+# Установка (чарт распространяется только по OCI):
+#   helm install redis-cloudpirates \
+#     oci://registry-1.docker.io/cloudpirates/redis \
+#     --version 0.42.1 -n redis-valkey-lab \
+#     -f helm/redis-cloudpirates/values.yaml
+#
+# Чарт 0.42.1 несёт appVersion 8.10.3, но образ задан явно: 8.12.0 с digest.
+# Тег без digest может переехать, поэтому фиксируем оба.
+
+architecture: replication
+replicaCount: 3
+
+image:
+  registry: docker.io
+  repository: redis
+  tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
+  pullPolicy: IfNotPresent
+
+auth:
+  enabled: false
+
+sentinel:
+  enabled: true
+  image:
+    registry: docker.io
+    repository: redis
+    tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+  masterName: mymaster
+  quorum: 2
+  downAfterMilliseconds: 5000
+  failoverTimeout: 60000
+  parallelSyncs: 1
+
+persistence:
+  enabled: true
+  # 5 ГиБ, как у остальных вариантов: запас под AOF, его перезапись (старый и
+  # новый файл одновременно) и RDB-снимок на 400 МБ данных.
+  size: 5Gi
+  # Класс задаём явно: в кластере по умолчанию yc-network-hdd,
+  # а для сравнения Redis и Valkey нужен SSD, как у загрузочных дисков узлов.
+  storageClass: yc-network-ssd
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+# AOF включён по умолчанию: без него потеря при отказе диска или всех копий
+# ограничена последним RDB-снимком, а не секундой. everysec — тот же режим,
+# что у Valkey, чтобы сравнение шло на одинаковой durability.
+extraConfig: |
+  appendonly yes
+  appendfsync everysec
+
+# redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
+# отказанные соединения нужны, чтобы разбирать потери и деградацию.
+# Prometheus в стенд не входит, метрики снимаются через port-forward или e2e.
+metrics:
+  enabled: true
+  image:
+    registry: docker.io
+    repository: oliver006/redis_exporter
+    tag: "v1.99.0-alpine@sha256:7c3fbd30b73ffa151654f092713ff7b39a98dcbf35266439c4e8f08ad93b005e"
+    pullPolicy: IfNotPresent
+
+# Sentinel здесь анонсирует себя и мастер по FQDN headless-сервиса, поэтому
+# резолв стоит в горячем пути. С настройками кластера по умолчанию
+# (timeout: 5, attempts: 2) один вызов getaddrinfo на мёртвый адрес CoreDNS
+# блокировал поток Sentinel примерно на 20 с — при отказе зоны это давало
+# NOQUORUM на минуты.
+# timeout: 1 и attempts: 2 сокращают худший случай одного запроса до ~2 с.
+# ndots: 2 убирает перебор search-доменов для коротких имён из скриптов чарта
+# (pod, headless-сервис): с ndots: 5 по умолчанию каждое такое имя даёт до пяти
+# запросов вместо одного. Полный FQDN с пятью точками ndots не затрагивает.
+dnsConfig:
+  # search/nameservers наследуются от DNSPolicy, здесь задаются только options:
+  # они мержатся с базовыми по имени записи.
+  options:
+    - name: ndots
+      value: "2"
+    - name: timeout
+      value: "1"
+    - name: attempts
+      value: "2"
+
+# Жёстко разносим поды по зонам и узлам. Sentinel здесь сайдкар в поде с
+# данными, поэтому три пода в трёх зонах раскладываются 1/1/1 и мастер с
+# репликами гарантированно оказываются в разных зонах. ScheduleAnyway этого не
+# гарантирует: при нехватке памяти два пода могут сесть в одну зону.
+# Цена — под, которому не хватило места в своей зоне, остаётся Pending.
+# В селекторе обязателен instance: `app.kubernetes.io/name: redis` стоит у обоих
+# Redis-чартов, и планировщик считает их поды общим пулом. С одним name
+# раскладка 1/1/1 держится для суммы двух релизов, а не для каждого: на
+# замере CloudPirates разложился 0/1/2, groundhog2k — 2/1/0.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/instance: redis-cloudpirates
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/instance: redis-cloudpirates
+
+pdb:
+  enabled: true
+  # С 0.40.0 maxUnavailable приоритетнее minAvailable: PDB рендерится только
+  # с maxUnavailable, обнулять minAvailable больше не нужно.
+  maxUnavailable: 1
 ```
 
 ### Helm: официальный Valkey
@@ -91,6 +340,148 @@ helm install valkey-official valkey/valkey \
   -f helm/valkey-official/values.yaml
 ```
 
+Полный текст `helm/valkey-official/values.yaml`:
+
+```yaml
+# Официальный Valkey Helm-чарт (valkey-io): репликация + Sentinel + HAProxy.
+#
+# Установка:
+#   helm repo add valkey https://valkey.io/valkey-helm
+#   helm repo update
+#   helm install valkey-official valkey/valkey \
+#     --version 1.1.0 -n redis-valkey-lab \
+#     -f helm/valkey-official/values.yaml
+#
+# Отличия от Redis-чартов: Valkey и Sentinel — отдельные StatefulSet, поэтому
+# подов больше. PersistentVolume создаётся на каждый под Valkey.
+
+image:
+  registry: docker.io
+  repository: valkey/valkey
+  tag: "9.2.1@sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8"
+  pullPolicy: IfNotPresent
+
+persistence:
+  enabled: true
+  # 5 ГиБ вместо 1 ГиБ: при включённом AOF перезапись держит на диске старый
+  # файл и новый, и набор 400 МБ упирался в 1 ГиБ (MISCONF ... unable to
+  # persist to disk). Тот же размер у остальных вариантов — сравнение на
+  # одинаковой конфигурации.
+  size: 5Gi
+  storageClass: yc-network-ssd
+
+replica:
+  enabled: true
+  replicas: 3
+
+# Ресурсы подов данных. Чарт читает только корневой resources;
+# вложенный replica.resources он игнорирует, и поды остаются BestEffort.
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+# AOF у всех вариантов: сравнение по одинаковой durability. everysec даёт
+# потерю не больше секунды при отказе диска или всех копий; без AOF граница —
+# последний RDB-снимок.
+extraConfig: |-
+  appendonly yes
+  appendfsync everysec
+
+sentinel:
+  enabled: true
+  replicas: 3
+  quorum: 2
+  # Sentinel всегда требует собственный пароль, даже при выключенном auth.
+  password: "lab-sentinel-change-me"
+  downAfterMilliseconds: 5000
+  failoverTimeout: 60000
+  parallelSyncs: 1
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+  # Жёстко разносим Sentinel по зонам и узлам — по одному в каждой зоне.
+  # Цена: если зона недоступна, третий Sentinel остаётся Pending и кворум
+  # держится на 2 из 3, а не восстанавливается переездом в живую зону. Это
+  # осознанный выбор в пользу гарантии, что два Sentinel не окажутся в одной
+  # зоне. Нужен самовосстановившийся кворум 3 из 3 — верните здесь
+  # ScheduleAnyway, оставив жёсткие ограничения у подов данных.
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: valkey-sentinel
+          app.kubernetes.io/component: sentinel
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: valkey-sentinel
+          app.kubernetes.io/component: sentinel
+
+  # Кворум 2 из 3: разрешаем вытеснить только один Sentinel за раз,
+  # иначе drain узла может уронить кворум.
+  podDisruptionBudget:
+    enabled: true
+    maxUnavailable: 1
+
+# Жёстко разносим поды данных по зонам и узлам: три пода в трёх зонах дают
+# раскладку 1/1/1, то есть мастер и обе реплики в разных зонах, даже если
+# роли поменяются после failover. ScheduleAnyway при нехватке памяти сажает два
+# пода в одну зону и обесценивает кворум 2 из 3.
+# Цена — под с зональным PVC, которому не хватило места, остаётся Pending.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: valkey
+        app.kubernetes.io/component: valkey
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: valkey
+        app.kubernetes.io/component: valkey
+
+# В чарте PDB выключен по умолчанию. Включаем, чтобы drain узла вёл себя
+# так же, как в Redis-чартах, и замеры были сопоставимы.
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+metrics:
+  # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
+  # отказанные соединения. Prometheus в стенд не входит, метрики снимаются
+  # через port-forward или e2e.
+  enabled: true
+  exporter:
+    image:
+      registry: ghcr.io
+      repository: oliver006/redis_exporter
+      tag: "v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad"
+      pullPolicy: IfNotPresent
+
+# HAProxy умеет ходить в мастер через Sentinel. Включите, если нужен единый
+# стабильный адрес для записи вместо клиентского Sentinel-дискавери.
+haproxy:
+  enabled: false
+```
+
 ### Оператор Valkey (valkey-io)
 
 Репозиторий оператора: <https://github.com/valkey-io/valkey-operator>.
@@ -103,6 +494,133 @@ helm install valkey-operator valkey/valkey-operator \
   -f helm/valkey-operator/values.yaml
 
 kubectl apply -f operators/valkey/valkey-cluster.yaml
+```
+
+Полный текст `helm/valkey-operator/values.yaml`:
+
+```yaml
+# Официальный Valkey Operator (valkey-io). Версия 0.10.1 (оператор v0.10.0), CRD v1alpha1.
+#
+# Установка:
+#   helm repo add valkey https://valkey.io/valkey-helm
+#   helm repo update
+#   helm install valkey-operator valkey/valkey-operator \
+#     --version 0.10.1 -n valkey-operator --create-namespace \
+#     -f helm/valkey-operator/values.yaml
+#
+# Оператор умеет только кластерный режим (шарды + реплики), standalone и
+# Sentinel не поддерживаются. API молодой, для production не заявлен.
+
+image:
+  registry: ghcr.io
+  repository: valkey-io/valkey-operator
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+manager:
+  leaderElection:
+    enabled: true
+
+  # Следим за всеми namespace, чтобы CR можно было класть в valkey-lab.
+  watchNamespaces: []
+
+  # Образы по умолчанию для ValkeyCluster без spec.image.
+  defaultImages:
+    valkey: docker.io/valkey/valkey:9.2.1
+    exporter: docker.io/oliver006/redis_exporter:v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 300m
+    memory: 256Mi
+```
+
+Полный текст `operators/valkey/valkey-cluster.yaml`:
+
+```yaml
+# Valkey Cluster под управлением официального valkey-operator.
+#
+#   kubectl create namespace redis-valkey-lab
+#   kubectl apply -f operators/valkey/valkey-cluster.yaml
+#
+# shards: 3, replicasPerShard: 1 — три мастера и три реплики, всего 6 подов.
+# API v1alpha1, оператор помечен как early development.
+
+apiVersion: valkey.io/v1alpha1
+kind: ValkeyCluster
+metadata:
+  name: valkey-cluster
+  namespace: redis-valkey-lab
+  labels:
+    app.kubernetes.io/part-of: redis-valkey-lab
+spec:
+  shards: 3
+  replicasPerShard: 1
+  workloadType: StatefulSet
+  image: docker.io/valkey/valkey:9.2.1
+
+  persistence:
+    # 5 ГиБ, как у Helm-вариантов: под 400 МБ данных с AOF и одинаковые
+    # условия сравнения.
+    size: 5Gi
+    # Класс задаём явно: StorageClass по умолчанию в кластере — yc-network-hdd.
+    storageClassName: yc-network-ssd
+    reclaimPolicy: Delete
+
+  config:
+    appendonly: "yes"
+    # Как у остальных вариантов: потеря при отказе диска/всех копий не больше
+    # секунды, а не до последнего RDB-снимка.
+    appendfsync: "everysec"
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+  # Раскладка по зонам и узлам. Нужны две гарантии сразу: мастер и реплика
+  # одного шарда в разных зонах и мастера разных шардов в разных зонах.
+  # spread.shard даёт только первую, spread.primaries — только вторую, а
+  # совместить их нельзя: CEL разрешает не больше одного spread на ось
+  # (shard/primaries/pods). Поэтому зоны задаются pinning: под получает
+  # zones[(shardIndex + nodeIndex) % 3]. При 3 шардах и 3 зонах это
+  # shard0: a/d, shard1: d/e, shard2: e/a — мастера в a/d/e, реплики в
+  # соседних зонах.
+  # Цена: список зон зашит и меняется только через снятие pinning; при
+  # недоступной зоне её под остаётся Pending, а не переезжает.
+  scheduling:
+    node:
+      spread:
+        shard:
+          mode: Required
+    zone:
+      pinning:
+        zones:
+          - ru-central1-a
+          - ru-central1-d
+          - ru-central1-e
+
+  # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
+  # отказанные соединения. Prometheus в стенд не входит, метрики снимаются
+  # через port-forward или e2e.
+  exporter:
+    enabled: true
+
+  # Открытый default user, чтобы valkey-cli работал без пароля.
+  # Для стенда допустимо; в production так делать нельзя.
+  acl:
+    users:
+      - name: default
+        password:
+          type: Any
+        permissions: "~* &* +@all"
 ```
 
 ## Сценарии сравнения
