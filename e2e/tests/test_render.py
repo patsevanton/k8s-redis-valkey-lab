@@ -103,7 +103,7 @@ def test_helm_values_reach_rendered_objects(renders: dict[str, str], name: str) 
 
     storage = data_statefulset["spec"]["volumeClaimTemplates"][0]["spec"]
     assert storage["storageClassName"] == "yc-network-ssd"
-    assert storage["resources"]["requests"]["storage"] == "5Gi"
+    assert storage["resources"]["requests"]["storage"] == "10Gi"
 
     images = [
         container["image"]

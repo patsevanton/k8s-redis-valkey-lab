@@ -83,9 +83,9 @@ haMode:
   failoverTimeout: 60000
 
 storage:
-  # 5 ГиБ, как у остальных вариантов: запас под AOF, его перезапись (старый и
+  # 10 ГиБ, как у остальных вариантов: запас под AOF, его перезапись (старый и
   # новый файл одновременно) и RDB-снимок на 400 МБ данных.
-  requestedSize: 5Gi
+  requestedSize: 10Gi
   # Класс задаём явно: в кластере по умолчанию yc-network-hdd,
   # а для сравнения Redis и Valkey нужен SSD, как у загрузочных дисков узлов.
   className: yc-network-ssd
@@ -200,9 +200,9 @@ sentinel:
   failoverTimeout: 60000
 
 persistence:
-  # 5 ГиБ, как у остальных вариантов: запас под AOF, его перезапись (старый и
+  # 10 ГиБ, как у остальных вариантов: запас под AOF, его перезапись (старый и
   # новый файл одновременно) и RDB-снимок на 400 МБ данных.
-  size: 5Gi
+  size: 10Gi
   # Класс задаём явно: в кластере по умолчанию yc-network-hdd,
   # а для сравнения Redis и Valkey нужен SSD, как у загрузочных дисков узлов.
   storageClass: yc-network-ssd
@@ -300,11 +300,11 @@ image:
 
 persistence:
   enabled: true
-  # 5 ГиБ вместо 1 ГиБ: при включённом AOF перезапись держит на диске старый
+  # 10 ГиБ вместо 1 ГиБ: при включённом AOF перезапись держит на диске старый
   # файл и новый, и набор 400 МБ упирался в 1 ГиБ (MISCONF ... unable to
   # persist to disk). Тот же размер у остальных вариантов — сравнение на
   # одинаковой конфигурации.
-  size: 5Gi
+  size: 10Gi
   storageClass: yc-network-ssd
 
 replica:
@@ -471,9 +471,9 @@ spec:
   image: docker.io/valkey/valkey:9.2.1
 
   persistence:
-    # 5 ГиБ, как у Helm-вариантов: под 400 МБ данных с AOF и одинаковые
+    # 10 ГиБ, как у Helm-вариантов: под 400 МБ данных с AOF и одинаковые
     # условия сравнения.
-    size: 5Gi
+    size: 10Gi
     # Класс задаём явно: StorageClass по умолчанию в кластере — yc-network-hdd.
     storageClassName: yc-network-ssd
     reclaimPolicy: Delete
