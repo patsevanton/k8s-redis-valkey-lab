@@ -72,5 +72,5 @@ def test_node_zones_reads_zone_label() -> None:
             {"metadata": {"name": "node-b", "labels": {}}},
         ]
     }
-    kube = Kube(runner=lambda args: json.dumps(nodes))
+    kube = Kube(runner=lambda args, timeout=None: json.dumps(nodes))
     assert kube.node_zones() == {"node-a": "ru-central1-a"}

@@ -7,6 +7,7 @@
 |---|---|---|
 | `pr` (по умолчанию) | `helm template` всех четырёх чартов, `kubeconform -strict`, CRD-схемы, `yamllint`, юнит-тесты парсеров, `rpo.py`, `report.py`, writer-клиента | нет |
 | `cluster` | установка вариантов, отказ мастера под нагрузкой, RPO | да |
+| `cluster` + `destructive` | настоящий `kubectl drain` узла; вытесняет поды всех вариантов и только по `E2E_ALLOW_DESTRUCTIVE=1` | да |
 | `performance` | пропускная способность и задержка по четырём профилям нагрузки | да |
 
 ## pr-режим
@@ -64,7 +65,8 @@ python3 -m checks.render
 cd e2e
 pytest -m cluster                       # все четыре варианта
 pytest -m cluster --variant redis-cloudpirates
-pytest -m cluster -n 5                  # сценарии локальны для варианта
+pytest -m "cluster and not destructive" -n 5  # параллельно, без drain
+E2E_ALLOW_DESTRUCTIVE=1 pytest -m cluster -k drain  # только drain, последовательно
 ```
 
 Сценарии ставят вариант сами (`helm upgrade --install` или CR оператора), затем
@@ -82,9 +84,26 @@ pytest -m cluster -n 5                  # сценарии локальны дл
 | `E2E_RPO_WINDOW_S` | `1` | окно RPO; предел в записях = скорость × окно |
 | `E2E_PERF_PROFILES` | все девять | профили нагрузки через запятую: `pipeline-64b,pipeline-1kb,mixed-1kb,pipeline-8kb,payload-20kb,payload-100kb,payload-120kb,latency-1kb,saturation-1kb` |
 | `E2E_PERF_LATENCY_REQUESTS` | `20000` | запросов в отдельном замере задержки (один клиент, без пайплайна) |
+| `E2E_DRAIN_TIMEOUT_S` | `120` | таймаут одного `kubectl drain` |
+| `E2E_ALLOW_DESTRUCTIVE` | не задана | `1` разрешает `drain`; без неё сценарий пропускается |
 
 Флаги pytest: `--variant NAME` (можно несколько), `--context`, `--namespace`,
 `--run-id`, `--artifacts-dir`.
+
+### drain
+
+`test_drain` идёт по каждому узлу: снимает список подов, выполняет
+`kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=N`, снимает
+здоровье вариантов, пока узел ещё в `cordon`, и в `finally` делает `uncordon`.
+После этого ждёт `Ready` узла и готовности вариантов.
+
+С жёстким spread по зонам поду некуда встать, пока узел в `cordon`: drain
+останавливается на втором поде и заканчивается таймаутом. Поэтому
+`drain_completed` — метрика, а инварианты — `healthy_after_drain` (кворум или
+слоты сохранились, пока узел разбирали) и `restored` (узел и варианты вернулись
+в строй). Сценарий вытесняет поды всех четырёх вариантов, поэтому не
+запускается параллельно с остальными: `pytest -m "cluster and not destructive"`
+для прогона без него.
 
 ## performance-режим
 
@@ -148,12 +167,15 @@ CPU узла, процент памяти, самый нагруженный п�
 
 Реализовано: каркас `lab/`, четыре адаптера, `test_install`,
 `test_failover` + RPO, `test_performance` (девять профилей нагрузки, включая
-насыщение тремя клиентами и сэмплер загрузки узлов), pr-режим.
+насыщение тремя клиентами и сэмплер загрузки узлов), `test_drain` за флагом
+`E2E_ALLOW_DESTRUCTIVE=1`, разрешение разрушительных сценариев в
+`lab/stand.py`, pr-режим.
 
 Пока нет (по вехам из `e2e/DESIGN.md`):
 
-- `test_drain`, `test_pod_return`;
-- `lab/stand.py` и `test_node_failure` / `test_zone_failure`;
+- `test_pod_return`;
+- создание и удаление стенда в `lab/stand.py`, `test_node_failure` /
+  `test_zone_failure`;
 - `lab/dns.py` и `test_dns_matrix`;
 - ночной прогон и сравнение с прошлым запуском.
 

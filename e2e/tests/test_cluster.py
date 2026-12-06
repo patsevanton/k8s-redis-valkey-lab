@@ -1,4 +1,4 @@
-"""Ошибка запуска команды: причина из stderr или из последней строки stdout."""
+"""Обёртка над kubectl: текст ошибки команды и argv для drain."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from lab.cluster import run_command
+from lab.cluster import Kube, run_command
 from lab.models import LabError
 
 
@@ -41,3 +41,36 @@ def test_run_command_keeps_stdout_when_stderr_is_kubectl_wrapper() -> None:
     message = str(raised.value)
     assert "LOADING Redis is loading the dataset in memory" in message
     assert "command terminated with exit code 1" in message
+
+
+def test_drain_returns_failure_instead_of_raising() -> None:
+    """Остановка на PDB — ожидаемый исход, а не исключение сценария."""
+
+    calls: list[tuple[list[str], float | None]] = []
+
+    def runner(args: list[str], timeout: float | None = None) -> str:
+        calls.append((list(args), timeout))
+        raise LabError("error: cannot delete Pods with local storage")
+
+    kube = Kube(runner=runner)
+    ok, output = kube.drain("node-a", timeout_s=5)
+    assert ok is False
+    assert "cannot delete Pods" in output
+    argv, timeout = calls[0]
+    assert argv[0] == "kubectl"
+    assert argv[1:3] == ["drain", "node-a"]
+    assert "--ignore-daemonsets" in argv
+    assert "--timeout=5s" in argv
+    # Процесс должен жить дольше kubectl: тот отдаёт таймаут сам.
+    assert timeout == 35
+
+
+def test_uncordon_keeps_node_out_of_namespace() -> None:
+    calls: list[list[str]] = []
+
+    def runner(args: list[str], timeout: float | None = None) -> str:
+        calls.append(list(args))
+        return ""
+
+    Kube(runner=runner).uncordon("node-a")
+    assert calls == [["kubectl", "uncordon", "node-a"]]
