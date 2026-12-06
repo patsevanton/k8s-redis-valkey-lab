@@ -1,0 +1,21 @@
+# PriorityClass для стека мониторинга.
+#
+# Применяется до helm-релиза VictoriaMetrics: значения
+# helm/victoriametrics/values.yaml ссылаются на него в priorityClassName. Без
+# него мониторинг вытесняется первым при нехватке памяти на узле, и метрики
+# пропадают именно в тот момент, когда их читают, — во время инцидента.
+#
+# Обратная сторона: при высоком приоритете мониторинга вытесняться будут поды
+# данных. Для стенда это осознанный выбор (замеры производительности идут со
+# снятым стеком), но на проде такой приоритет надо поднимать вместе с
+# приоритетом самих данных.
+#
+#   kubectl apply -f monitoring/priority-class.yaml
+
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: vmks-critical
+value: 1000000
+globalDefault: false
+description: "High priority for VictoriaMetrics stack components (vmks)"

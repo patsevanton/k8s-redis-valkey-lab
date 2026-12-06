@@ -18,7 +18,9 @@ from dataclasses import dataclass
 
 from .models import LabError, Pod
 
-Runner = Callable[[Sequence[str]], str]
+# Второй аргумент — таймаут конкретной команды: `kubectl drain` живёт дольше
+# общего лимита в 60 с, а поднимать лимит для всех вызовов незачем.
+Runner = Callable[[Sequence[str], float | None], str]
 
 
 def run_command(args: Sequence[str], *, timeout: float = 60) -> str:
@@ -123,10 +125,13 @@ class Kube:
         self.context = context
         self.kubectl = kubectl
         self.helm_bin = helm
-        self._runner = runner or (lambda args: run_command(args, timeout=timeout))
+        self.timeout = timeout
+        self._runner = runner or (
+            lambda args, timeout=None: run_command(args, timeout=timeout or self.timeout)
+        )
 
-    def _run(self, args: Sequence[str]) -> str:
-        return self._runner(args)
+    def _run(self, args: Sequence[str], *, timeout: float | None = None) -> str:
+        return self._runner(args, timeout)
 
     def base(self, namespace: str | None = None) -> list[str]:
         namespace = self.namespace if namespace is None else namespace
@@ -195,6 +200,35 @@ class Kube:
 
     def delete_file(self, path: str) -> str:
         return self._run(self.base() + ["delete", "-f", str(path), "--ignore-not-found"])
+
+    def node_ready(self, node: str) -> bool:
+        item = self.get_object("node", node)
+        conditions = item.get("status", {}).get("conditions") or []
+        return any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions)
+
+    def drain(self, node: str, *, timeout_s: float = 120) -> tuple[bool, str]:
+        """Вытеснить поды с узла и вернуть (получилось, вывод).
+
+        Узел остаётся в `cordon` при любом исходе: снимает `uncordon`, а
+        сценарий делает это в `finally`. Ненулевой код kubectl — не исключение,
+        потому что остановка на PDB или таймауте здесь ожидаемый результат.
+        """
+
+        args = kubectl_base(None, self.context) + [
+            "drain",
+            node,
+            "--ignore-daemonsets",
+            "--delete-emptydir-data",
+            f"--timeout={int(timeout_s)}s",
+        ]
+        try:
+            output = self._run(args, timeout=timeout_s + 30)
+        except (LabError, subprocess.TimeoutExpired) as exc:
+            return False, str(exc)
+        return True, output.strip()
+
+    def uncordon(self, node: str) -> None:
+        self._run(kubectl_base(None, self.context) + ["uncordon", node])
 
     def helm(self, *args: str) -> str:
         return self._run([self.helm_bin, *args])
