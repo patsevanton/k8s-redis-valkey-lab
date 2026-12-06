@@ -25,8 +25,11 @@ from __future__ import annotations
 
 import csv
 import io
+import json
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,6 +70,11 @@ class Profile:
     записи. Разделение нужно из-за диска: чтение держит глубокий пайплайн,
     запись идёт медленнее, чтобы AOF успевал, а Sentinel не считал мастер
     мёртвым.
+
+    `client_copies` — сколько клиентских подов бьют по одному мастеру
+    одновременно. Один `redis-benchmark` упирается в три ядра своего пода;
+    несколько копий из разных зон показывают предел самого мастера и сети, а
+    не клиента. Итог складывается, задержка берётся худшая.
     """
 
     name: str
@@ -78,6 +86,7 @@ class Profile:
     threads: int = 1
     write_clients: int | None = None
     write_pipeline: int | None = None
+    client_copies: int = 1
 
     @property
     def preload_requests(self) -> int:
@@ -94,12 +103,26 @@ class Profile:
         return self.write_pipeline or self.pipeline
 
 
+# Предел Linux на один аргумент процесса: 'x' * N длиннее этого не запустит
+# ни kubectl, ни execve (MAX_ARG_STRLEN = 128 КиБ, берём с запасом).
+MAX_LITERAL_VALUE = 120 * 1024
+
 # Замеры чтения упираются в сеть и CPU клиента — их можно наращивать сколько
 # угодно. Запись упирается в диск: на 5 ГиБ network-ssd замер давал 15,8 МБ/с
-# (`dd oflag=direct`), и если гнать больше, AOF перестаёт успевать, мастер не отвечает Sentinel на `down-after-milliseconds` и вместо
-# замера движка получается замер failover. Поэтому в профилях объём записи
-# держится около 5 МБ/с, а «мощнее» растёт глубина чтения, число клиентов и
-# объём выборки.
+# (`dd oflag=direct`), и если гнать больше, AOF перестаёт успевать, мастер не
+# отвечает Sentinel на `down-after-milliseconds` и вместо замера движка
+# получается замер failover. Поэтому в профилях объём записи держится около
+# 5 МБ/с, а «мощнее» растёт глубина чтения, число клиентов и объём выборки.
+#
+# Расширенный набор: к шести базовым профилям добавлены 8 КиБ, объект 120 КиБ
+# и насыщение двумя клиентами одновременно. Наборы данных выросли: 20 КиБ —
+# 20 000 ключей (около 400 МБ), 8 КиБ — 50 000 ключей (около 400 МБ), 120 КиБ —
+# 3000 ключей (около 360 МБ). На узле 4 vCPU / 32 ГБ это помещается.
+#
+# Крупнее 120 КиБ значение в аргументе не передать: Linux ограничивает один
+# аргумент процесса 128 КиБ (`MAX_ARG_STRLEN`), и `kubectl exec` падает с
+# `Argument list too long` ещё до запуска клиента. Поэтому профиль 120 КиБ —
+# самый крупный, который можно задать литеральным значением.
 PROFILES: dict[str, Profile] = {
     # Максимальная пропускная способность: мелкое значение, глубокий пайплайн,
     # четыре потока клиента. Чтение даёт сотни тысяч rps и упирается в сеть.
@@ -108,13 +131,13 @@ PROFILES: dict[str, Profile] = {
     # уже из-за байтов в секунду.
     "pipeline-64b": Profile(
         name="pipeline-64b",
-        keyspace=200_000,
+        keyspace=300_000,
         data_size=64,
-        clients=128,
+        clients=192,
         pipeline=32,
-        requests=2_000_000,
+        requests=3_000_000,
         threads=4,
-        write_clients=32,
+        write_clients=48,
         write_pipeline=16,
     ),
     # Пропускная способность на среднем размере: 1 КиБ, глубокий пайплайн.
@@ -122,11 +145,11 @@ PROFILES: dict[str, Profile] = {
     # мелких команд.
     "pipeline-1kb": Profile(
         name="pipeline-1kb",
-        keyspace=100_000,
+        keyspace=150_000,
         data_size=1024,
-        clients=128,
+        clients=192,
         pipeline=32,
-        requests=1_000_000,
+        requests=1_500_000,
         threads=4,
         write_clients=6,
         write_pipeline=4,
@@ -135,38 +158,66 @@ PROFILES: dict[str, Profile] = {
     # умеренным: 1 КиБ на 5 тыс. rps это уже 5 МБ/с AOF.
     "mixed-1kb": Profile(
         name="mixed-1kb",
-        keyspace=100_000,
+        keyspace=150_000,
         data_size=1024,
-        clients=64,
+        clients=96,
         pipeline=16,
-        requests=500_000,
+        requests=1_000_000,
         threads=4,
         write_clients=6,
         write_pipeline=4,
     ),
-    # Крупное значение из README: 20 КиБ. Набор — 10 000 ключей, около 200 МБ
+    # Средний крупный объект: 8 КиБ. Проверяет, где заканчивается сеть между
+    # зонами, когда байтов много, а команд ещё достаточно для пайплайна.
+    "pipeline-8kb": Profile(
+        name="pipeline-8kb",
+        keyspace=50_000,
+        data_size=8_192,
+        clients=48,
+        pipeline=16,
+        requests=300_000,
+        threads=4,
+        write_clients=4,
+        write_pipeline=2,
+    ),
+    # Крупное значение из README: 20 КиБ. Набор — 20 000 ключей, около 400 МБ
     # данных на вариант: при большем наборе перезапись AOF с copy-on-write
     # замедляет мастер и добавляет failover, которого в замере движка нет.
     "payload-20kb": Profile(
         name="payload-20kb",
-        keyspace=10_000,
+        keyspace=20_000,
         data_size=20_480,
         clients=8,
         pipeline=4,
-        requests=50_000,
+        requests=75_000,
         threads=4,
         write_clients=1,
         write_pipeline=1,
     ),
     # Очень крупное значение: проверяет сеть и память на объектах, близких к
-    # реальным в кэше. Набор тот же по объёму — около 200 МБ.
+    # реальным в кэше. Набор тот же по объёму — около 400 МБ.
     "payload-100kb": Profile(
         name="payload-100kb",
-        keyspace=2_000,
+        keyspace=4_000,
         data_size=102_400,
         clients=4,
         pipeline=2,
-        requests=10_000,
+        requests=15_000,
+        threads=4,
+        write_clients=1,
+        write_pipeline=1,
+    ),
+    # Самый крупный объект, который можно передать литеральным значением:
+    # 120 КиБ при пределе Linux в 128 КиБ на аргумент. 3000 ключей — около
+    # 360 МБ: проверяет память, сеть и AOF на размере, где в секунду
+    # упираются уже байты, а не команды.
+    "payload-120kb": Profile(
+        name="payload-120kb",
+        keyspace=3_000,
+        data_size=120 * 1024,
+        clients=4,
+        pipeline=2,
+        requests=9_000,
         threads=4,
         write_clients=1,
         write_pipeline=1,
@@ -181,6 +232,22 @@ PROFILES: dict[str, Profile] = {
         clients=1,
         pipeline=1,
         requests=20_000,
+    ),
+    # Насыщение: по клиенту из каждой свободной зоны одновременно бьют в один
+    # мастер. Один `redis-benchmark` ограничен тремя ядрами своего пода, поэтому
+    # такой профиль показывает предел мастера и сети, а не клиента. Итог
+    # складывается по копиям, задержка берётся худшая.
+    "saturation-1kb": Profile(
+        name="saturation-1kb",
+        keyspace=100_000,
+        data_size=1024,
+        clients=64,
+        pipeline=16,
+        requests=200_000,
+        threads=2,
+        write_clients=2,
+        write_pipeline=2,
+        client_copies=2,
     ),
 }
 
@@ -285,6 +352,11 @@ def benchmark_argv(
         key_template(tag),
     ]
     if command.upper() == "SET":
+        if profile.data_size > MAX_LITERAL_VALUE:
+            raise ValueError(
+                f"{profile.name}: значение {profile.data_size} Б не передать одним "
+                f"аргументом — Linux ограничивает аргумент {MAX_LITERAL_VALUE} Б"
+            )
         args.append("x" * profile.data_size)
     return args
 
@@ -416,6 +488,163 @@ def server_latency(
                 # знаком, и микросекунды вида 0,001 превратились бы в 0,0.
                 metrics[f"{prefix}_{name}_ns"] = float(round(percentiles[name] * 1000))
     return metrics
+
+
+USAGE_SAMPLE_INTERVAL_S = 5.0
+
+_BYTE_UNITS = {
+    "Ki": 1024,
+    "Mi": 1024**2,
+    "Gi": 1024**3,
+    "Ti": 1024**4,
+    "K": 1000,
+    "M": 1000**2,
+    "G": 1000**3,
+    "T": 1000**4,
+}
+
+
+def parse_quantity_bytes(value: str | None) -> float:
+    """Разобрать quantity Kubernetes (`32Gi`, `16446720Ki`, `16384`) в байты.
+
+    Kubelet summary отдаёт память узла в байтах, но ёмкость есть только в
+    объекте Node, где она записана quantity-строкой.
+    """
+
+    text = str(value or "").strip()
+    if not text:
+        return 0.0
+    for suffix in ("Ki", "Mi", "Gi", "Ti", "K", "M", "G", "T"):
+        if text.endswith(suffix):
+            number, factor = text[: -len(suffix)], _BYTE_UNITS[suffix]
+            break
+    else:
+        number, factor = text, 1
+    try:
+        return float(number) * factor
+    except ValueError:
+        return 0.0
+
+
+@dataclass
+class UsageSummary:
+    """Пик загрузки за время замера: узкое место видно по узлу и поду."""
+
+    samples: int = 0
+    errors: int = 0
+    node_cpu_max_cores: float = 0.0
+    node_cpu_capacity_cores: float = 0.0
+    node_memory_max_pct: float = 0.0
+    top_pod: str = ""
+    top_pod_cpu_cores: float = 0.0
+
+    def as_metrics(self) -> dict[str, float | str]:
+        capacity = self.node_cpu_capacity_cores or 1.0
+        metrics: dict[str, float | str] = {
+            "usage_samples": self.samples,
+            "node_cpu_max_cores": round(self.node_cpu_max_cores, 2),
+            "node_cpu_util_pct": round(100 * self.node_cpu_max_cores / capacity, 2),
+            "node_memory_max_pct": round(self.node_memory_max_pct, 2),
+        }
+        if self.top_pod:
+            metrics["top_pod"] = self.top_pod
+            metrics["top_pod_cpu_cores"] = round(self.top_pod_cpu_cores, 2)
+        if self.errors:
+            metrics["usage_sample_errors"] = self.errors
+        return metrics
+
+
+class UsageSampler:
+    """Фоновый снимок загрузки узлов через kubelet summary API.
+
+    `kubectl top` требует metrics-server, которого в Managed Kubernetes нет.
+    Kubelet summary API отдаёт CPU и память узла и подов без дополнительных
+    компонентов, а `kubectl get --raw .../proxy/stats/summary` работает с тем
+    же kubeconfig. Пик за время замера показывает, во что упёрся прогон:
+    клиент, сервер, узел или сеть.
+    """
+
+    def __init__(self, kube: Kube, *, interval_s: float = USAGE_SAMPLE_INTERVAL_S) -> None:
+        self.kube = kube
+        self.interval_s = interval_s
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._summary = UsageSummary()
+
+    def start(self) -> UsageSampler:
+        self._thread = threading.Thread(target=self._loop, name="usage-sampler", daemon=True)
+        self._thread.start()
+        return self
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._sample()
+            except Exception:  # noqa: BLE001 — снимок не должен ронять замер
+                with self._lock:
+                    self._summary.errors += 1
+            self._stop.wait(self.interval_s)
+
+    def _sample(self) -> None:
+        payload = json.loads(
+            run_command(self.kube.base() + ["get", "nodes", "-o", "json"], timeout=60) or "{}"
+        )
+        for item in payload.get("items", []):
+            name = item.get("metadata", {}).get("name", "")
+            if not name:
+                continue
+            capacity = item.get("status", {}).get("capacity", {})
+            try:
+                cores = float(capacity.get("cpu", 0))
+            except (TypeError, ValueError):
+                cores = 0.0
+            summary = json.loads(
+                run_command(
+                    self.kube.base()
+                    + ["get", "--raw", f"/api/v1/nodes/{name}/proxy/stats/summary"],
+                    timeout=60,
+                )
+                or "{}"
+            )
+            node = summary.get("node", {})
+            cpu = float(node.get("cpu", {}).get("usageNanoCores") or 0) / 1e9
+            memory = node.get("memory", {})
+            used = float(memory.get("workingSetBytes") or 0)
+            total = float(memory.get("capacityBytes") or 0) or parse_quantity_bytes(
+                capacity.get("memory", "")
+            )
+            with self._lock:
+                self._summary.samples += 1
+                self._summary.node_cpu_max_cores = max(self._summary.node_cpu_max_cores, cpu)
+                self._summary.node_cpu_capacity_cores = max(
+                    self._summary.node_cpu_capacity_cores, cores
+                )
+                if total:
+                    self._summary.node_memory_max_pct = max(
+                        self._summary.node_memory_max_pct, 100 * used / total
+                    )
+                for pod in summary.get("pods", []):
+                    pod_name = pod.get("podRef", {}).get("name", "")
+                    if not pod_name:
+                        continue
+                    pod_cpu = (
+                        sum(
+                            float(container.get("cpu", {}).get("usageNanoCores") or 0)
+                            for container in pod.get("containers", [])
+                        )
+                        / 1e9
+                    )
+                    if pod_cpu > self._summary.top_pod_cpu_cores:
+                        self._summary.top_pod_cpu_cores = pod_cpu
+                        self._summary.top_pod = pod_name
+
+    def stop(self) -> UsageSummary:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=self.interval_s + 30)
+        with self._lock:
+            return self._summary
 
 
 def bench_manifest(namespace: str, *, name: str, node: str, image: str = BENCH_IMAGE) -> dict[str, Any]:
@@ -622,6 +851,149 @@ def run_profile(
         "aof_idle_after_write": aof_idle,
     }
     meta.update(server_latency(kube, bench_pod, host, port))
+    return runs, meta
+
+
+def saturation_clients(target_zone: str, bench_pods: dict[str, str], copies: int) -> list[str]:
+    """Клиенты для профиля насыщения: не из зоны мастера, по кругу.
+
+    Копий может быть больше, чем не-целевых зон, поэтому после обхода соседних
+    зон список дополняется теми же подами. Один под запускает несколько
+    процессов одновременно — для этого копии и нужны, — поэтому повторы
+    допустимы, когда копий больше числа зон.
+    """
+
+    zones = sorted(bench_pods)
+    if not zones:
+        raise ValueError("нет клиентских подов для замера")
+    candidates = [zone for zone in zones if zone != target_zone] or zones
+    start = zones.index(client_zone_for(target_zone, zones))
+    # Начинаем с соседней зоны, затем обходим остальные не-целевые по кругу.
+    ordered = sorted(
+        candidates,
+        key=lambda zone: (zones.index(zone) - start) % len(zones),
+    )
+    return [bench_pods[ordered[index % len(ordered)]] for index in range(copies)]
+
+
+def merge_benchmarks(items: list[Benchmark]) -> Benchmark:
+    """Сложить параллельные копии клиента: rps суммируется, задержка — худшая."""
+
+    if not items:
+        raise ValueError("нет результатов для сложения")
+    return Benchmark(
+        title=items[0].title,
+        ops_per_s=sum(item.ops_per_s for item in items),
+        avg_ms=max(item.avg_ms for item in items),
+        p50_ms=max(item.p50_ms for item in items),
+        p95_ms=max(item.p95_ms for item in items),
+        p99_ms=max(item.p99_ms for item in items),
+        max_ms=max(item.max_ms for item in items),
+    )
+
+
+def run_saturation(
+    kube: Kube,
+    clients: list[str],
+    *,
+    host: str,
+    port: int,
+    profile: Profile,
+    tag: str | None,
+    latency_requests: int = LATENCY_REQUESTS,
+) -> tuple[dict[str, Benchmark], dict[str, Any]]:
+    """Прогнать SET и GET одновременно со всех клиентских подов.
+
+    Каждый клиент запускается своим `kubectl exec`, поэтому копии не делят
+    один процесс и одно ядро. Preload делается один раз: копии пишут те же
+    ключи, и GET читает существующее значение.
+    """
+
+    if not clients:
+        raise ValueError("нужен хотя бы один клиент")
+    wait_server_ready(lambda *args: redis_cli(kube, clients[0], host, port, *args))
+    run_in_bench(
+        kube,
+        clients[0],
+        benchmark_argv(
+            host=host,
+            port=port,
+            profile=profile,
+            command="SET",
+            tag=tag,
+            requests=profile.preload_requests,
+        ),
+    )
+    preload_idle = wait_aof_idle(kube, clients[0], host, port)
+    runs: dict[str, Benchmark] = {}
+
+    # Задержку снимаем тем же способом, что и в одиночном профиле: один клиент
+    # без пайплайна. Иначе у `saturation-1kb` не было бы `GET-latency` и таблица
+    # сравнивала бы профили с разным набором метрик.
+    latency_output = run_in_bench(
+        kube,
+        clients[0],
+        benchmark_argv(
+            host=host,
+            port=port,
+            profile=profile,
+            command="GET",
+            tag=tag,
+            requests=latency_requests,
+            clients=1,
+            pipeline=1,
+            threads=1,
+        ),
+        timeout=300,
+    )
+    parsed_latency = parse_csv(latency_output)
+    if parsed_latency:
+        runs["GET-latency"] = parsed_latency[0]
+
+    redis_cli(kube, clients[0], host, port, "CONFIG", "RESETSTAT")
+
+    def invoke(command: str, client: str) -> Benchmark:
+        is_set = command == "SET"
+        output = run_in_bench(
+            kube,
+            client,
+            benchmark_argv(
+                host=host,
+                port=port,
+                profile=profile,
+                command=command,
+                tag=tag,
+                clients=profile.set_clients if is_set else profile.clients,
+                pipeline=profile.set_pipeline if is_set else profile.pipeline,
+            ),
+        )
+        parsed = parse_csv(output)
+        if not parsed:
+            raise RuntimeError(
+                f"{profile.name}/{command}: redis-benchmark не дал CSV, "
+                f"вывод: {output[-500:]}"
+            )
+        return parsed[0]
+
+    for command in ("SET", "GET"):
+        with ThreadPoolExecutor(max_workers=len(clients)) as pool:
+            runs[command] = merge_benchmarks(
+                list(pool.map(lambda c, command=command: invoke(command, c), clients))
+            )
+
+    aof_idle = wait_aof_idle(kube, clients[0], host, port)
+    meta: dict[str, Any] = {
+        "host": host,
+        "port": port,
+        "tag": tag,
+        "profile": profile.name,
+        "clients": clients,
+        "parallel_clients": len(clients),
+        "latency_requests": latency_requests,
+        "aof_idle_after_preload": preload_idle,
+        "aof_idle_after_write": aof_idle,
+    }
+    meta.update(server_latency(kube, clients[0], host, port))
     return runs, meta
 
 

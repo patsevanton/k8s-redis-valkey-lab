@@ -31,6 +31,7 @@ from lab.perf import (
     PROFILES,
     Benchmark,
     Profile,
+    UsageSampler,
     aggregate,
     client_zone_for,
     ensure_bench_pods,
@@ -39,6 +40,8 @@ from lab.perf import (
     redis_cli,
     remove_bench_pods,
     run_profile,
+    run_saturation,
+    saturation_clients,
     server_stats,
     wait_server_ready,
 )
@@ -92,12 +95,16 @@ def _measure(
     bench_pods: dict[str, str],
     profile: Profile,
     latency_requests: int,
-) -> tuple[list[Target], list[dict[str, Benchmark]], list[dict[str, Any]]]:
+) -> tuple[list[Target], list[dict[str, Benchmark]], list[dict[str, Any]], dict[str, Any]]:
     """Прогнать профиль по всем целям варианта.
 
     Клиент берётся из другой зоны, чем мастер: замер с того же узла идёт
     через loopback и на порядок обгоняет сеть, поэтому `client_zone_for`
     всегда выбирает соседнюю зону.
+
+    Профиль насыщения запускает несколько клиентов одновременно: один
+    `redis-benchmark` ограничен ядрами своего пода, и без копий замер описывал
+    бы клиент, а не мастер. Пик загрузки узлов снимает фоновый сэмплер.
     """
 
     zones = sorted(bench_pods)
@@ -105,31 +112,48 @@ def _measure(
     targets = _targets(variant)
     runs: list[dict[str, Benchmark]] = []
     details: list[dict[str, Any]] = []
-    for pod, host, port, tag in targets:
-        target_zone = placement.get(pod, "")
-        client_zone = client_zone_for(target_zone, zones)
-        client = bench_pods[client_zone]
-        result, meta = run_profile(
-            variant.kube,
-            client,
-            host=host,
-            port=port,
-            profile=profile,
-            tag=tag,
-            latency_requests=latency_requests,
-        )
-        runs.append(result)
-        details.append(
-            {
-                **meta,
-                "pod": pod,
-                "target_zone": target_zone,
-                "client_pod": client,
-                "client_zone": client_zone,
-                "runs": {name: item.__dict__ for name, item in result.items()},
-            }
-        )
-    return targets, runs, details
+    sampler = UsageSampler(variant.kube).start()
+    try:
+        for pod, host, port, tag in targets:
+            target_zone = placement.get(pod, "")
+            client_zone = client_zone_for(target_zone, zones)
+            if profile.client_copies > 1:
+                clients = saturation_clients(target_zone, bench_pods, profile.client_copies)
+                result, meta = run_saturation(
+                    variant.kube,
+                    clients,
+                    host=host,
+                    port=port,
+                    profile=profile,
+                    tag=tag,
+                    latency_requests=latency_requests,
+                )
+                client = ",".join(clients)
+            else:
+                client = bench_pods[client_zone]
+                result, meta = run_profile(
+                    variant.kube,
+                    client,
+                    host=host,
+                    port=port,
+                    profile=profile,
+                    tag=tag,
+                    latency_requests=latency_requests,
+                )
+            runs.append(result)
+            details.append(
+                {
+                    **meta,
+                    "pod": pod,
+                    "target_zone": target_zone,
+                    "client_pod": client,
+                    "client_zone": client_zone,
+                    "runs": {name: item.__dict__ for name, item in result.items()},
+                }
+            )
+    finally:
+        usage = sampler.stop().as_metrics()
+    return targets, runs, details, usage
 
 
 def _flush(variant: Variant, bench_pods: dict[str, str]) -> None:
@@ -171,24 +195,33 @@ def test_performance(
         _flush(variant, bench_pods)
         retry: str | None = None
         try:
-            targets, runs, details = _measure(variant, bench_pods, profile, latency_requests)
+            targets, runs, details, usage = _measure(
+                variant, bench_pods, profile, latency_requests
+            )
         except (LabError, RuntimeError) as exc:
             # Мастер не выдержал пайплайн и ушёл в failover — ждём, пока вариант
             # договорится, и повторяем профиль уже на новом мастере.
             retry = str(exc).strip().splitlines()[-1][:300]
             variant.wait_ready(timeout_s=RECOVERY_TIMEOUT_S)
-            targets, runs, details = _measure(variant, bench_pods, profile, latency_requests)
+            targets, runs, details, usage = _measure(
+                variant, bench_pods, profile, latency_requests
+            )
 
         metrics = aggregate(runs)
         metrics.update(merge_server_metrics(details))
         metrics.update(server_stats(variant.read_nodes(), variant.kube))
+        metrics.update(usage)
         metrics["benchmark_retries"] = 1 if retry else 0
+        aof_kept_up = all(
+            bool(detail.get("aof_idle_after_write", True)) for detail in details
+        )
         artifact["profiles"][profile.name] = {
             "targets": [
                 {"pod": pod, "host": host, "port": port, "tag": tag}
                 for pod, host, port, tag in targets
             ],
             "runs": details,
+            "usage": usage,
             "retry": retry,
         }
         # Снимок после каждого профиля: если следующий упрётся в таймаут,
@@ -199,11 +232,14 @@ def test_performance(
             f"{profile.data_size} Б, {profile.requests} запросов; "
             f"чтение {profile.clients}×{profile.pipeline}, "
             f"запись {profile.set_clients}×{profile.set_pipeline}; "
+            f"клиентов на мастер: {profile.client_copies}; "
             f"шардов: {len(targets)}; "
             f"задержка — {latency_requests} запросов одним клиентом"
         )
         if retry:
             notes += f"; первый прогон прервался: {retry}"
+        if not aof_kept_up:
+            notes += "; AOF не успел за диском — замер записи ограничен стендом"
         report.record(
             variant.name,
             f"performance_{profile.name.replace('-', '_')}",
@@ -213,6 +249,7 @@ def test_performance(
                 invariants={
                     "benchmark_completed": True,
                     "no_failover_during_benchmark": retry is None,
+                    "aof_kept_up": aof_kept_up,
                 },
                 artifacts=[f"{variant.name}-performance.json"],
                 notes=notes,
