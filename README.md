@@ -734,13 +734,14 @@ vmcluster:
       # vmstorage, вторая копия данных остаётся доступной.
       podDisruptionBudget:
         minAvailable: 2
-      # ScheduleAnyway, а не DoNotSchedule: при отказе зоны жёсткое требование
-      # оставило бы под в Pending до возврата зоны. На трёх узлах в трёх зонах
-      # три реплики и так раскладываются по одной.
+      # DoNotSchedule, как у подов с данными: три vmstorage обязаны стоять в
+      # разных зонах. Цена — вытесненный под висит Pending до возврата зоны;
+      # кластер при этом отвечает, пока живы две vmstorage, а replicationFactor: 3
+      # держит чтение полным.
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: DoNotSchedule
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: vmstorage
@@ -767,17 +768,23 @@ vmcluster:
       priorityClassName: vmks-critical
       podDisruptionBudget:
         minAvailable: 2
+      # Жёсткий spread: по одному vmselect в зоне, чтобы отказ зоны уносил
+      # треть запросов, а не две трети.
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: DoNotSchedule
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: vmselect
       # Репликация хранит одинаковые точки на разных vmstorage, и без
-      # дедупликации vmselect отдаёт их дважды: графики двоятся. 1ms —
-      # значение из документации по репликации кластера, оно же стоит
-      # у vmstorage.
+      # дедупликации vmselect отдаёт их дважды: графики двоятся.
+      # Документация по репликации предписывает именно 1ms: метки времени
+      # хранятся с точностью до миллисекунды, и этого достаточно, чтобы
+      # схлопнуть одинаковые точки, пришедшие с разных vmstorage. Значение
+      # вроде 30s (scrape interval) нужно, только когда дубли пишет пара
+      # одинаково настроенных vmagent: здесь vmagent один, а слишком широкое
+      # окно склеивало бы соседние точки.
       extraArgs:
         dedup.minScrapeInterval: 1ms
       # Кэш запросов на отдельном диске: у чарта по умолчанию 2 ГиБ без класса,
@@ -803,10 +810,12 @@ vmcluster:
       priorityClassName: vmks-critical
       podDisruptionBudget:
         minAvailable: 1
+      # Жёсткий spread: две реплики в разных зонах, иначе отказ зоны уносит
+      # всю запись.
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: DoNotSchedule
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: vminsert
