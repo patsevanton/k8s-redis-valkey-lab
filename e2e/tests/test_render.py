@@ -103,7 +103,10 @@ def test_helm_values_reach_rendered_objects(renders: dict[str, str], name: str) 
 
     storage = data_statefulset["spec"]["volumeClaimTemplates"][0]["spec"]
     assert storage["storageClassName"] == "yc-network-ssd"
-    assert storage["resources"]["requests"]["storage"] == "10Gi"
+    # 40 ГиБ — два блока размещения network-ssd: производительность диска в
+    # Yandex Cloud считается блоками по 32 ГиБ, и на 10 ГиБ запись упиралась
+    # в 15 МБ/с.
+    assert storage["resources"]["requests"]["storage"] == "40Gi"
 
     images = [
         container["image"]

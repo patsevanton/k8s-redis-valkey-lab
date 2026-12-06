@@ -8,15 +8,20 @@ from redis.crc import key_slot
 import lab.perf
 from lab.models import LabError
 from lab.perf import (
+    PROFILES,
     Benchmark,
     Profile,
+    UsageSummary,
     aggregate,
     bench_manifest,
     benchmark_argv,
     client_zone_for,
     find_hash_tag,
     key_template,
+    merge_benchmarks,
     parse_csv,
+    parse_quantity_bytes,
+    saturation_clients,
     wait_server_ready,
 )
 
@@ -148,3 +153,88 @@ def test_wait_server_ready_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(LabError):
         wait_server_ready(call, timeout_s=0)
+
+
+def test_merge_benchmarks_sums_rps_and_takes_worst_latency() -> None:
+    merged = merge_benchmarks(
+        [
+            Benchmark("SET", 1000.0, 1.0, 0.5, 0.9, 2.0, 5.0),
+            Benchmark("SET", 1500.0, 2.0, 0.7, 1.2, 3.0, 6.0),
+        ]
+    )
+    assert merged.ops_per_s == 2500.0
+    assert merged.p50_ms == 0.7
+    assert merged.p99_ms == 3.0
+    assert merged.max_ms == 6.0
+
+
+def test_merge_benchmarks_requires_results() -> None:
+    with pytest.raises(ValueError):
+        merge_benchmarks([])
+
+
+def test_saturation_clients_avoid_target_zone_and_cycle() -> None:
+    pods = {
+        "ru-central1-a": "redis-benchmark-0",
+        "ru-central1-d": "redis-benchmark-1",
+        "ru-central1-e": "redis-benchmark-2",
+    }
+    selected = saturation_clients("ru-central1-a", pods, 2)
+    assert selected[0] == "redis-benchmark-1"
+    assert set(selected) == {"redis-benchmark-1", "redis-benchmark-2"}
+    assert len(saturation_clients("ru-central1-a", pods, 5)) == 5
+
+
+def test_saturation_profile_runs_clients_in_parallel() -> None:
+    profile = PROFILES["saturation-1kb"]
+    assert profile.client_copies == 2
+    assert profile.set_clients < profile.clients
+
+
+def test_benchmark_argv_rejects_value_over_linux_argument_limit() -> None:
+    profile = Profile(
+        name="too-big",
+        keyspace=10,
+        data_size=200 * 1024,
+        clients=1,
+        pipeline=1,
+        requests=10,
+    )
+    with pytest.raises(ValueError):
+        benchmark_argv(host="h", port=6379, profile=profile, command="SET", tag=None)
+
+
+def test_heavy_profiles_are_larger_than_before() -> None:
+    assert PROFILES["pipeline-64b"].requests == 3_000_000
+    assert PROFILES["payload-20kb"].keyspace >= 20_000
+    assert PROFILES["payload-120kb"].data_size == 120 * 1024
+    assert "pipeline-8kb" in PROFILES
+
+
+def test_parse_quantity_bytes_handles_kubernetes_units() -> None:
+    assert parse_quantity_bytes("32Gi") == 32 * 1024**3
+    assert parse_quantity_bytes("16446720Ki") == 16446720 * 1024
+    assert parse_quantity_bytes("16384") == 16384
+    assert parse_quantity_bytes("") == 0.0
+    assert parse_quantity_bytes("мусор") == 0.0
+
+
+def test_usage_summary_reports_utilization() -> None:
+    summary = UsageSummary(
+        samples=4,
+        node_cpu_max_cores=2.5,
+        node_cpu_capacity_cores=4.0,
+        node_memory_max_pct=55.5,
+        top_pod="redis-benchmark-0",
+        top_pod_cpu_cores=2.1,
+    )
+    metrics = summary.as_metrics()
+    assert metrics["node_cpu_util_pct"] == 62.5
+    assert metrics["top_pod"] == "redis-benchmark-0"
+    assert metrics["top_pod_cpu_cores"] == 2.1
+
+
+def test_usage_summary_without_pod_or_samples() -> None:
+    metrics = UsageSummary().as_metrics()
+    assert metrics["node_cpu_util_pct"] == 0.0
+    assert "top_pod" not in metrics
