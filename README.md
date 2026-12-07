@@ -653,6 +653,8 @@ resources:
     memory: 256Mi
 ```
 
+Конфигурация самого стека — VMCluster, VMAgent, VMAlert, Alertmanager и Grafana — в [helm/victoriametrics/values.yaml](https://github.com/patsevanton/k8s-redis-valkey-lab/blob/main/helm/victoriametrics/values.yaml).
+
 ## Сценарии сравнения
 
 ### Функциональность и версия
