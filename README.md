@@ -653,264 +653,6 @@ resources:
     memory: 256Mi
 ```
 
-Полный текст `helm/victoriametrics/values.yaml`:
-
-```yaml
-# VictoriaMetrics K8s Stack 0.99.1 — сбор метрик стенда.
-#
-# Стек ставит оператор VictoriaMetrics, VMCluster (хранилище), VMAgent
-# (скрейпы), VMAlert и Alertmanager, Grafana, kube-state-metrics и
-# node-exporter. Метрики Redis и Valkey забираются с redis_exporter, который
-# уже работает сайдкаром в каждом поде с данными: скрейпы описаны в
-# monitoring/redis-scrapes.yaml.
-#
-# Хранилище — VMCluster, а не VMSingle. Диск yc-network-ssd зональный, и
-# единственная копия метрик умирает вместе со своей зоной; стенд меряет как раз
-# отказ зоны, поэтому окно недоступности Sentinel нужно снимать с живого
-# хранилища. VMCluster продолжает отвечать, пока жива хоть одна vmstorage:
-# https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/#cluster-availability
-#
-# Цена решения: диска втрое больше и запись между зонами. Апстрим советует
-# single-node версию для потока ниже миллиона точек в секунду (здесь пятнадцать
-# exporter-целей раз в 30 с) и не меньше десяти vmstorage для кластера; три
-# vmstorage в трёх зонах — осознанный выбор в пользу живучести при отказе зоны.
-# При трёх vmstorage потеря зоны не даёт записать третью копию, пока зона не
-# вернётся: replicationFactor для новых точек держится только на 2*3-1 = 5
-# узлах. Чтение при этом остаётся полным, потому что vmselect знает про rf=3.
-#
-# Требуется установленный Traefik (helm/traefik/values.yaml), PriorityClass
-# vmks-critical (monitoring/priority-class.yaml) и CRD Prometheus Operator из
-# prometheus-community/prometheus-operator-crds: оператор VictoriaMetrics по
-# умолчанию конвертирует ServiceMonitor, PodMonitor и PrometheusRule из
-# monitoring.coreos.com, и без этих CRD пишет ошибки discovery в лог. Мы
-# ставим CRD заранее, как в эталонном стенде.
-#
-# Хост Grafana задаётся при установке из IP балансировщика Traefik:
-#   IP=$(kubectl -n traefik get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
-#   helm upgrade --install vmks ... \
-#     --set-string "grafana.ingress.hosts[0]=grafana.$IP.sslip.io"
-#
-# Наружу открыта только Grafana. У API vmselect нет аутентификации, а сам
-# запрос идёт по пути с номером тенанта (/select/0/prometheus/...), поэтому
-# разовые запросы делаются port-forward'ом на под vmselect (см. README).
-
-victoria-metrics-operator:
-  # Две реплики: активна одна (leader election через Lease), вторая берёт
-  # управление при отказе зоны с лидером.
-  replicaCount: 2
-  priorityClassName: vmks-critical
-  podDisruptionBudget:
-    enabled: true
-    minAvailable: 1
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      cpu: 300m
-      memory: 256Mi
-
-vmsingle:
-  # Взаимоисключающе с vmcluster: чарт падает, если включены оба.
-  enabled: false
-
-vmcluster:
-  enabled: true
-  spec:
-    # Неделя метрик: стенд живёт прогонами, месяц истории на 30 ГиБ не нужен.
-    retentionPeriod: "7d"
-    # Три копии каждой точки — по одной на зону. Потеря зоны оставляет две,
-    # поэтому запись и чтение продолжаются.
-    replicationFactor: 3
-    vmstorage:
-      replicaCount: 3
-      priorityClassName: vmks-critical
-      # Тот же флаг, что у vmselect: документация советует одинаковое значение
-      # на обоих уровнях, иначе результаты запроса и данные в хранилище
-      # расходятся, пока идёт слияние.
-      extraArgs:
-        dedup.minScrapeInterval: 1ms
-      # minAvailable: 2 не даёт drain унести кворум: вытесняется одна
-      # vmstorage, вторая копия данных остаётся доступной.
-      podDisruptionBudget:
-        minAvailable: 2
-      # DoNotSchedule, как у подов с данными: три vmstorage обязаны стоять в
-      # разных зонах. Цена — вытесненный под висит Pending до возврата зоны;
-      # кластер при этом отвечает, пока живы две vmstorage, а replicationFactor: 3
-      # держит чтение полным.
-      topologySpreadConstraints:
-        - maxSkew: 1
-          topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: DoNotSchedule
-          labelSelector:
-            matchLabels:
-              app.kubernetes.io/name: vmstorage
-      storage:
-        volumeClaimTemplate:
-          spec:
-            # Класс задаём явно: в кластере по умолчанию yc-network-hdd, а для
-            # скрейпов и запросов Grafana нужен SSD, как у остальных PVC.
-            storageClassName: yc-network-ssd
-            accessModes:
-              - ReadWriteOnce
-            resources:
-              requests:
-                storage: 10Gi
-      resources:
-        requests:
-          cpu: 100m
-          memory: 256Mi
-        limits:
-          cpu: 500m
-          memory: 1Gi
-    vmselect:
-      replicaCount: 3
-      priorityClassName: vmks-critical
-      podDisruptionBudget:
-        minAvailable: 2
-      # Жёсткий spread: по одному vmselect в зоне, чтобы отказ зоны уносил
-      # треть запросов, а не две трети.
-      topologySpreadConstraints:
-        - maxSkew: 1
-          topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: DoNotSchedule
-          labelSelector:
-            matchLabels:
-              app.kubernetes.io/name: vmselect
-      # Репликация хранит одинаковые точки на разных vmstorage, и без
-      # дедупликации vmselect отдаёт их дважды: графики двоятся.
-      # Документация по репликации предписывает именно 1ms: метки времени
-      # хранятся с точностью до миллисекунды, и этого достаточно, чтобы
-      # схлопнуть одинаковые точки, пришедшие с разных vmstorage. Значение
-      # вроде 30s (scrape interval) нужно, только когда дубли пишет пара
-      # одинаково настроенных vmagent: здесь vmagent один, а слишком широкое
-      # окно склеивало бы соседние точки.
-      extraArgs:
-        dedup.minScrapeInterval: 1ms
-      # Кэш запросов на отдельном диске: у чарта по умолчанию 2 ГиБ без класса,
-      # то есть HDD. Для кэша хватает 1 ГиБ на SSD, как у остальных PVC.
-      storage:
-        volumeClaimTemplate:
-          spec:
-            storageClassName: yc-network-ssd
-            accessModes:
-              - ReadWriteOnce
-            resources:
-              requests:
-                storage: 1Gi
-      resources:
-        requests:
-          cpu: 50m
-          memory: 128Mi
-        limits:
-          cpu: 300m
-          memory: 512Mi
-    vminsert:
-      replicaCount: 2
-      priorityClassName: vmks-critical
-      podDisruptionBudget:
-        minAvailable: 1
-      # Жёсткий spread: две реплики в разных зонах, иначе отказ зоны уносит
-      # всю запись.
-      topologySpreadConstraints:
-        - maxSkew: 1
-          topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: DoNotSchedule
-          labelSelector:
-            matchLabels:
-              app.kubernetes.io/name: vminsert
-      resources:
-        requests:
-          cpu: 50m
-          memory: 128Mi
-        limits:
-          cpu: 200m
-          memory: 256Mi
-
-vmagent:
-  spec:
-    # 30s вместо дефолтных 20s: метрики Redis меняются медленно, а лишние
-    # скрейпы на трёх узлах 2 vCPU только мешают замерам производительности.
-    scrapeInterval: 30s
-    externalLabels:
-      cluster: redis-valkey-lab
-    priorityClassName: vmks-critical
-    resources:
-      requests:
-        cpu: 50m
-        memory: 128Mi
-      limits:
-        cpu: 300m
-        memory: 512Mi
-
-vmalert:
-  spec:
-    priorityClassName: vmks-critical
-    resources:
-      requests:
-        cpu: 50m
-        memory: 64Mi
-      limits:
-        cpu: 200m
-        memory: 256Mi
-
-alertmanager:
-  spec:
-    priorityClassName: vmks-critical
-    resources:
-      requests:
-        cpu: 50m
-        memory: 64Mi
-      limits:
-        cpu: 200m
-        memory: 256Mi
-
-grafana:
-  priorityClassName: vmks-critical
-  # Без PVC Grafana держит настройки и импортированные дашборды в emptyDir:
-  # при переезде пода они пропадают.
-  persistence:
-    enabled: true
-    storageClassName: yc-network-ssd
-    size: 1Gi
-    accessModes:
-      - ReadWriteOnce
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      cpu: 300m
-      memory: 512Mi
-  ingress:
-    enabled: true
-    ingressClassName: traefik
-    path: /
-    pathType: Prefix
-    # Хост подставляется --set при установке.
-    hosts: []
-
-kube-state-metrics:
-  priorityClassName: vmks-critical
-  resources:
-    requests:
-      cpu: 10m
-      memory: 32Mi
-    limits:
-      cpu: 100m
-      memory: 128Mi
-
-prometheus-node-exporter:
-  priorityClassName: vmks-critical
-  resources:
-    requests:
-      cpu: 10m
-      memory: 32Mi
-    limits:
-      cpu: 100m
-      memory: 128Mi
-```
-
 ## Сценарии сравнения
 
 ### Функциональность и версия
@@ -1195,21 +937,31 @@ CRD из `prometheus-operator-crds` и VictoriaMetrics Helm при `uninstall` �
 
 Yandex Cloud вместе с сетью создаёт группу безопасности по умолчанию (`default-sg-<network_id>`, флаг `default_for_network: true`) с открытым в обе стороны доступом. В state её нет, но отдельно удалять её не нужно: API отказывает в ручном удалении («Can't delete default security group ... manually»), а `terraform destroy` удаляет сеть вместе с этой группой. После destroy проверяйте только диски: `yc compute disk list`.
 
-## Источники
+## Issue
 
-- Поддерживаемые версии Kubernetes в Yandex Cloud: <https://yandex.cloud/ru/docs/managed-kubernetes/concepts/k8s-supported-versions>
-- Сетевые политики и Cilium в Managed Service for Kubernetes: <https://yandex.cloud/ru/docs/managed-kubernetes/concepts/network-policy>
-- Настройка Cilium и Hubble UI: <https://yandex.cloud/ru/docs/managed-kubernetes/operations/cilium>
-- Рекомендации по группам безопасности кластера: <https://yandex.cloud/ru/docs/managed-kubernetes/operations/connect/security-groups>
-- Создание кластера и сервисных аккаунтов: <https://yandex.cloud/ru/docs/managed-kubernetes/operations/kubernetes-cluster/kubernetes-cluster-create>
-- Релизы Redis: <https://github.com/redis/redis/releases>
-- Релизы Valkey: <https://github.com/valkey-io/valkey/releases>
-- Чарт groundhog2k: <https://github.com/groundhog2k/helm-charts>
-- Чарт CloudPirates: <https://github.com/CloudPirates-io/helm-charts>
-- Официальные чарты Valkey: <https://github.com/valkey-io/valkey-helm>
-- Valkey Operator: <https://github.com/valkey-io/valkey-operator>
-- Официальный образ Redis: <https://hub.docker.com/_/redis>
-- VictoriaMetrics K8s Stack: <https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/>
-- CRD Prometheus Operator для VictoriaMetrics: <https://github.com/prometheus-community/helm-charts/tree/main/charts/prometheus-operator-crds>
-- Traefik Helm chart: <https://github.com/traefik/traefik-helm-chart>
-- sslip.io: <https://sslip.io/>
+Сгруппировано по проектам: сначала upstream-issue, из-за которых в стенде есть обходы, затем задачи этого репозитория. Состояние — на 2026-12-07.
+
+**OT-CONTAINER-KIT/redis-operator**
+
+- [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) — после удаления пода мастера пересозданный под поднимается одиночным мастером с одним слотом, шард остаётся с `cluster_slots_fail`, а оператор зацикливается на `cluster create`. Открыт; из-за него оператор выведен из стенда.
+- [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985) — `RedisCluster` остаётся `Ready` после потери шарда: здоровье проверяется только при переходе в `Ready`, а не постоянно. Открыт.
+
+**DataDog/redis-cluster-kubernetes-operator**
+
+- [#34](https://github.com/DataDog/redis-cluster-kubernetes-operator/issues/34) — `kubeVersion` в чарте исключает Kubernetes 1.34 и 1.35, установка на стенде невозможна. Открыт; вариант не тестируется.
+
+**groundhog2k/helm-charts**
+
+- [#1611](https://github.com/groundhog2k/helm-charts/issues/1611) — при `haMode.enabled` Sentinel работает сайдкаром в подах данных, а spread по зонам по умолчанию не задан: отказ зоны с двумя подами снимает кворум Sentinel. Закрыт 2026-11-23; в чарте 2.5.2 `topologySpreadConstraints` по-прежнему пуст, поэтому в стенде spread задан явно.
+
+**CloudPirates-io/helm-charts**
+
+- [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.1.
+
+**patsevanton/k8s-redis-valkey-lab**
+
+- [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6) — воспроизведение дефекта OT-оператора на стенде: после отказа мастера пересозданный под не возвращается в кластер. Открыт; логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978).
+- [#66](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/66) — e2e: заменить `kubectl drain --dry-run=server` настоящим drain с проверкой PDB, переезда мастера и непрерывности записи. Открыт.
+- [#68](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/68) — обновление компонентов: Redis 8.12.1, Traefik 43.1.0, terraform-provider-yandex 0.260.0. Открыт.
+- [#7](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/7) — падение установки CloudPirates при `pdb.maxUnavailable`; закрыт 2026-11-15 после переноса в upstream [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922).
+- [#17](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/17) — квоты `ru-central1-f` не позволяют поднять третью ноду; закрыт 2026-11-29, стенд по умолчанию создаётся в `ru-central1-e`.
