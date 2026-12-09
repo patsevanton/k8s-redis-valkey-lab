@@ -1008,7 +1008,7 @@ Yandex Cloud вместе с сетью создаёт группу безопа
 
 **patsevanton/k8s-redis-valkey-lab**
 
-- [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6) — воспроизведение дефекта OT-оператора на стенде: после отказа мастера пересозданный под не возвращается в кластер. Открыт; логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978).
+- [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6) — воспроизведение дефекта OT-оператора на стенде: после отказа мастера пересозданный под не возвращается в кластер. Открыт; логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978). На прогоне 2026-12-09 не проверялся: вариант выведен из стенда до появления upstream-исправления, повторить можно только после opt-in для `NODE_CONF_DIR`.
 - [#73](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/73) — `redis-groundhog2k`: после смены IP пода Sentinel помнит старый адрес, порог кворума растёт, и второй вытесненный под уже не переживается (`NOQUORUM`). Открыт; найдено сценарием `test_drain` 2026-12-09.
 - [#66](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/66) — e2e: заменить `kubectl drain --dry-run=server` настоящим drain с проверкой PDB, переезда мастера и непрерывности записи. Закрыт 2026-12-09: сценарий `test_drain` прогоняется на стенде, dry-run убран.
 - [#68](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/68) — обновление компонентов: Redis 8.12.1, Traefik 43.1.0, terraform-provider-yandex 0.260.0. Открыт.
