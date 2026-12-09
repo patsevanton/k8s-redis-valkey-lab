@@ -233,11 +233,22 @@ class Kube:
     def helm(self, *args: str) -> str:
         return self._run([self.helm_bin, *args])
 
-    def wait_pods_ready(self, selector: str, *, timeout_s: float = 300) -> list[Pod]:
+    def wait_pods_ready(
+        self, selector: str, *, timeout_s: float = 300, expected: int | None = None
+    ) -> list[Pod]:
+        """Дождаться Ready всех подов; `expected` — сколько их должно быть.
+
+        Проверять только «все существующие поды Ready» мало: StatefulSet
+        создаёт поды по одному, и первый же Ready под проходит проверку,
+        пока остальные ещё не появились. Установка тогда фиксирует половину
+        варианта как готовый стенд.
+        """
+
         deadline = time.monotonic() + timeout_s
         while True:
             pods = self.get_pods(selector)
-            if pods and all(p.ready for p in pods):
+            enough = expected is None or len(pods) >= expected
+            if pods and enough and all(p.ready for p in pods):
                 return pods
             if time.monotonic() > deadline:
                 state = ", ".join(f"{p.name}={p.phase}/{p.ready}" for p in pods)

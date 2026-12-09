@@ -30,6 +30,8 @@ pytestmark = [pytest.mark.cluster, pytest.mark.destructive]
 
 DRAIN_TIMEOUT_S = env_float("E2E_DRAIN_TIMEOUT_S", 120.0)
 RECOVERY_TIMEOUT_S = env_float("E2E_RECOVERY_TIMEOUT_S", 300.0)
+# Окно, за которое вариант должен остаться здоровым, пока узел в cordon.
+HEALTH_SETTLE_S = env_float("E2E_DRAIN_HEALTH_SETTLE_S", 60.0)
 
 
 def _installed_variants(kube: Kube) -> list[Variant]:
@@ -38,8 +40,10 @@ def _installed_variants(kube: Kube) -> list[Variant]:
     return [variant for variant in (create(name, kube) for name in SPECS) if variant.pods()]
 
 
-def _pods_on_node(kube: Kube, node: str) -> list[str]:
-    return sorted(pod.name for pod in kube.get_pods("") if pod.node == node)
+def _pods_on_node(kube: Kube, node: str) -> dict[str, str]:
+    """Имя пода → IP. Имя у StatefulSet после пересоздания то же, IP — новый."""
+
+    return {pod.name: pod.ip for pod in kube.get_pods("") if pod.node == node}
 
 
 def _healthy(variant: Variant) -> bool:
@@ -49,6 +53,24 @@ def _healthy(variant: Variant) -> bool:
         return variant.health().ready
     except Exception:  # noqa: BLE001 — мастер или Sentinel может быть недоступен
         return False
+
+
+def _healthy_within(variant: Variant, timeout_s: float) -> tuple[bool, float | None]:
+    """Дождаться здоровья варианта, пока узел ещё в cordon.
+
+    Мгновенный снимок сразу после drain ловит момент между вытеснением пода и
+    выбором нового мастера: Sentinel и CLUSTER NODES успевают разойтись на
+    секунды. Ждём ограниченно и записываем, за сколько вариант вернулся.
+    """
+
+    started = time.monotonic()
+    deadline = started + timeout_s
+    while True:
+        if _healthy(variant):
+            return True, round(time.monotonic() - started, 1)
+        if time.monotonic() > deadline:
+            return False, None
+        time.sleep(2)
 
 
 def test_drain(
@@ -69,29 +91,41 @@ def test_drain(
     if not zones:
         pytest.skip("не удалось получить список узлов стенда")
 
+    # Baseline до drain: сценарий идёт после failover, и поды могли уже
+    # пересоздаваться. Если вариант был нездоров до обслуживания, drain за это
+    # не отвечает — такая запись идёт в заметки, а не в провал инварианта.
+    healthy_before = {variant.name: _healthy(variant) for variant in variants}
+
     nodes: dict[str, dict[str, object]] = {}
     health_by_node: dict[str, dict[str, bool]] = {}
+    restore_by_node: dict[str, dict[str, float | None]] = {}
     notes: list[str] = []
     for node in sorted(zones):
         before = _pods_on_node(kube, node)
         started = time.monotonic()
         health: dict[str, bool] = {}
+        recovered: dict[str, float | None] = {}
         completed = False
         output = ""
+        elapsed = 0.0
         try:
             completed, output = kube.drain(node, timeout_s=DRAIN_TIMEOUT_S)
+            # Время drain — до ожидания здоровья: settle-окно иначе попадёт
+            # в метрику как время самого drain.
+            elapsed = round(time.monotonic() - started, 1)
             # Здоровье снимаем, пока узел ещё в cordon: именно в этом
             # состоянии вариант остаётся, если drain не смог переехать.
-            health = {variant.name: _healthy(variant) for variant in variants}
+            for variant in variants:
+                health[variant.name], recovered[variant.name] = _healthy_within(
+                    variant, HEALTH_SETTLE_S
+                )
         finally:
             # kubectl переводит узел в cordon до вытеснения, поэтому uncordon
             # нужен и при таймауте, и при ошибке.
             kube.uncordon(node)
-        elapsed = round(time.monotonic() - started, 1)
         after = _pods_on_node(kube, node)
 
         t_node: float | None = None
-        t_ready: float | None = None
         try:
             t_node = round(
                 wait_for(
@@ -101,47 +135,73 @@ def test_drain(
                 ),
                 1,
             )
-            t_ready = round(
-                wait_for(
-                    lambda: all(variant.health().ready for variant in variants),
-                    timeout_s=RECOVERY_TIMEOUT_S,
-                    message="варианты не восстановились после drain",
-                ),
-                1,
-            )
         except ScenarioTimeout as exc:
             notes.append(str(exc))
 
+        # Восстановление считаем по каждому варианту отдельно: общий
+        # `all(...)` валил бы все четыре варианта из-за одного и не показывал,
+        # кто именно не вернулся.
+        restore: dict[str, float | None] = {}
+        for variant in variants:
+            try:
+                restore[variant.name] = round(
+                    wait_for(
+                        lambda variant=variant: variant.health().ready,
+                        timeout_s=RECOVERY_TIMEOUT_S,
+                        message=f"{variant.name} не восстановился после drain",
+                    ),
+                    1,
+                )
+            except ScenarioTimeout as exc:
+                restore[variant.name] = None
+                notes.append(str(exc))
+
         health_by_node[node] = health
+        restore_by_node[node] = restore
         nodes[node] = {
             "zone": zones[node],
             "drain_completed": completed,
             "elapsed_s": elapsed,
-            "pods_before": before,
-            "evicted": sorted(set(before) - set(after)),
+            "pods_before": sorted(before),
+            # Сравниваем не имена, а IP: StatefulSet возвращает под с тем же
+            # именем, и разница множеств имён всегда пустая.
+            "evicted": sorted(name for name, ip in before.items() if after.get(name) != ip),
+            "healthy_before": healthy_before,
             "healthy_after_drain": health,
+            "t_healthy_s": recovered,
             "t_node_ready_s": t_node,
-            "t_variants_ready_s": t_ready,
+            "t_restore_s": restore,
             "output": output[-400:],
         }
 
     artifact = dump_artifact(artifacts_dir, "drain", {"nodes": nodes})
     drain_completed = all(bool(item["drain_completed"]) for item in nodes.values())
-    restore_times = [
-        item["t_variants_ready_s"]
-        for item in nodes.values()
-        if item["t_variants_ready_s"] is not None
-    ]
+    restore_times = {
+        variant.name: [
+            restore_by_node[node].get(variant.name)
+            for node in nodes
+            if restore_by_node[node].get(variant.name) is not None
+        ]
+        for variant in variants
+    }
 
     failed: list[str] = []
     for variant in variants:
         unhealthy = [node for node in nodes if not health_by_node[node].get(variant.name, False)]
+        baseline_note = ""
+        if not healthy_before.get(variant.name, False):
+            baseline_note = (
+                f"{variant.name} был нездоров ещё до drain: "
+                f"проверка после обслуживания его не оценивает"
+            )
+            unhealthy = []
         invariants = {
             "healthy_after_drain": not unhealthy,
-            "restored": len(restore_times) == len(nodes),
+            "restored": len(restore_times[variant.name]) == len(nodes),
         }
         note_parts = [
             f"нездоров после drain: {', '.join(unhealthy)}" if unhealthy else "",
+            baseline_note,
             *notes,
         ]
         result = ScenarioResult(
@@ -151,7 +211,9 @@ def test_drain(
                 # Ожидаемо False при жёстком spread: поду некуда встать,
                 # пока узел в cordon. Это метрика, а не инвариант.
                 "drain_completed": drain_completed,
-                "t_restore_max_s": max(restore_times) if restore_times else None,
+                "t_restore_max_s": (
+                    max(restore_times[variant.name]) if restore_times[variant.name] else None
+                ),
             },
             invariants=invariants,
             artifacts=[artifact],

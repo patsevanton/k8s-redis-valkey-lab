@@ -770,7 +770,7 @@ API server, и автоматического повышения не будет
 
 **Раскладка и память.** 18 подов разложились 6/6/6 по зонам, все `Running`, рестартов при установке нет. По узлам — 2,1–2,4 ГиБ занятой памяти, `MemoryPressure` нет: 16 ГБ хватает на все четыре варианта сразу.
 
-**Функциональность.** `SET`/`GET`/`TTL`/`HSET`/`XADD` работают на всех четырёх вариантах, реплики читают запись мастера (`role:slave`, `master_link_status:up`), `MODULE LIST` отдаёт `vectorset` у Redis и `lua` у Valkey, `SENTINEL ckquorum` — 3 из 3 у всех Sentinel-вариантов, у valkey-operator `cluster_state:ok` и 16384 слота, `kubectl drain --dry-run=server` проходит по всем трём узлам, PDB — у всех объектов с `maxUnavailable: 1`.
+**Функциональность.** `SET`/`GET`/`TTL`/`HSET`/`XADD` работают на всех четырёх вариантах, реплики читают запись мастера (`role:slave`, `master_link_status:up`), `MODULE LIST` отдаёт `vectorset` у Redis и `lua` у Valkey, `SENTINEL ckquorum` — 3 из 3 у всех Sentinel-вариантов, у valkey-operator `cluster_state:ok` и 16384 слота, PDB есть у всех объектов с `maxUnavailable: 1`, а настоящий `kubectl drain` (сценарий `test_drain`) разбирает узел в пределах бюджета — результат в разделе «Плановое обслуживание: drain узла».
 
 **Отказ зоны `rc1e`.** Узел остановлен в 11:15:41, `NotReady` — в 11:17:03, instance group пересоздала ВМ, `Ready` — в 11:21:46, все поды `Running` — в 11:22:47. Итого около семи минут от остановки до полного восстановления.
 
@@ -807,6 +807,52 @@ Kubernetes 1.35) — `20261204T050248Z-bdfc03`: четыре установки,
 В прогоне те же версии, что и в разделе «Актуальность версий»: Redis 8.12.1,
 Valkey 9.2.1, чарты groundhog2k 2.5.2, CloudPirates 0.42.1, официальный Valkey
 1.1.0, оператор 0.10.1. Подтверждённых записей не потерял ни один вариант.
+
+### Плановое обслуживание: drain узла
+
+Сценарий `test_drain` на том же стенде (2026-12-09) выполняет по каждому узлу
+`kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=120s` без
+`--dry-run`, а в `finally` возвращает узел через `kubectl uncordon`. На каждом
+узле стоят поды всех четырёх вариантов, поэтому картина одинаковая: пять
+подов из шести вытесняются, на шестом вытеснение останавливает API eviction —
+замена под жёстким spread остаётся `Pending`, бюджет PDB `maxUnavailable: 1`
+израсходован. `kubectl drain` заканчивается таймаутом, это метрика
+`drain_completed`, а не провал: кворум, слоты и `Health` проверяются отдельно.
+
+| Узел | Зона | Подов до drain | Вытеснено | `drain_completed` | Время drain, с |
+|---|---|---|---|---|---|
+| `rc1a-redis-ekyv` | `ru-central1-a` | 6 | 5 | нет (таймаут 120 с) | 123,0 |
+| `rc1d-redis-eqag` | `ru-central1-d` | 6 | 5 | нет (таймаут 120 с) | 122,5 |
+| `rc1e-redis-urox` | `ru-central1-e` | 6 | 5 | нет (таймаут 120 с) | 123,1 |
+
+Восстановление после `uncordon` — по каждому варианту отдельно, секунды:
+
+| Вариант | `rc1a` | `rc1d` | `rc1e` | Здоровье, пока узел в `cordon` |
+|---|---|---|---|---|
+| `redis-cloudpirates` | 5,1 | 5,1 | 5,1 | да на всех трёх |
+| `redis-groundhog2k` | 4,9 | 15,2 | 10,0 | нет на `rc1d` и `rc1e` |
+| `valkey-official` | 5,2 | 5,4 | 5,1 | да на всех трёх |
+| `valkey-operator` | 9,5 | 9,5 | 9,6 | да на всех трёх |
+
+**Находка: Sentinel groundhog2k считает кворум по устаревшим адресам.** После
+первого узла под `redis-groundhog2k` пересоздался с новым IP, а остальные
+Sentinel запомнили и старый адрес, и новый: `SENTINEL master redisha` отдаёт
+`num-other-sentinels: 3` при двух живых коллегах, лишняя запись висит в
+`s_down,sentinel` и не удаляется минутами. Теперь кворум считается как 3 из 4,
+и когда на `rc1d` вытеснили ещё один под, два живых Sentinel из четырёх уже не
+дают большинства: `SENTINEL ckquorum redisha` возвращает `NOQUORUM 2 usable
+Sentinels`, и автоматический failover не авторизуется. После возврата пода
+готовность восстанавливается за 10–15 с, но окно, в котором потеря ещё одного
+пода не переживается, остаётся. У `redis-cloudpirates` и `valkey-official`
+такого нет: они анонсируют себя по FQDN, имя пода при пересоздании не меняется.
+Лечится либо `haMode.useDnsNames: true` в чарте groundhog2k, либо
+`SENTINEL RESET`, но в стенде оставлен анонс по IP — это часть сравнения
+вариантов, поэтому инвариант `healthy_after_drain` у groundhog2k и падает.
+
+Остальные инварианты выполняются: узлы после `uncordon` `Ready` и не
+`cordoned`, поды вариантов вернулись, вытеснение не превысило бюджет PDB.
+Артефакт прогона хранит по каждому узлу список подов до drain, вытесненные
+поды, время, здоровье до и после и хвост вывода `kubectl drain`.
 
 ### Пропускная способность и задержка
 
@@ -963,8 +1009,9 @@ Yandex Cloud вместе с сетью создаёт группу безопа
 
 **patsevanton/k8s-redis-valkey-lab**
 
-- [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6) — воспроизведение дефекта OT-оператора на стенде: после отказа мастера пересозданный под не возвращается в кластер. Открыт; логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978).
-- [#66](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/66) — e2e: заменить `kubectl drain --dry-run=server` настоящим drain с проверкой PDB, переезда мастера и непрерывности записи. Открыт.
+- [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6) — воспроизведение дефекта OT-оператора на стенде: после отказа мастера пересозданный под не возвращается в кластер. Открыт; логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978). На прогоне 2026-12-09 не проверялся: вариант выведен из стенда до появления upstream-исправления, повторить можно только после opt-in для `NODE_CONF_DIR`.
+- [#73](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/73) — `redis-groundhog2k`: после смены IP пода Sentinel помнит старый адрес, порог кворума растёт, и второй вытесненный под уже не переживается (`NOQUORUM`). Открыт; найдено сценарием `test_drain` 2026-12-09.
+- [#66](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/66) — e2e: заменить `kubectl drain --dry-run=server` настоящим drain с проверкой PDB, переезда мастера и непрерывности записи. Закрыт 2026-12-09: сценарий `test_drain` прогоняется на стенде, dry-run убран.
 - [#68](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/68) — обновление компонентов: Redis 8.12.1, Traefik 43.1.0, terraform-provider-yandex 0.260.0. Открыт.
 - [#7](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/7) — падение установки CloudPirates при `pdb.maxUnavailable`; закрыт 2026-11-15 после переноса в upstream [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922).
 - [#17](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/17) — квоты `ru-central1-f` не позволяют поднять третью ноду; закрыт 2026-11-29, стенд по умолчанию создаётся в `ru-central1-e`.
