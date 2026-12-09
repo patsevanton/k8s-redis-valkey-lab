@@ -14,8 +14,8 @@
 
 | Вариант | Режим | Поды с данными | Поды Sentinel | Всего подов | Версия |
 |---|---|---|---|---|---|
-| [`redis-groundhog2k`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) (Helm, community-чарт) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3 | Redis 8.12.0 |
-| [`redis-cloudpirates`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) (Helm, community-чарт) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3 | Redis 8.12.0 |
+| [`redis-groundhog2k`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) (Helm, community-чарт) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3 | Redis 8.12.1 |
+| [`redis-cloudpirates`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) (Helm, community-чарт) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3 | Redis 8.12.1 |
 | [`valkey-official`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) (Helm, valkey-io) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 3 отдельных пода | 6 | Valkey 9.2.1 |
 | [`valkey-operator`](https://github.com/valkey-io/valkey-operator) (оператор valkey-io) | Valkey Cluster | 6 (3 шарда × 1 реплика) | нет | 6 | Valkey 9.2.1 |
 
@@ -65,13 +65,14 @@ kubectl create namespace redis-valkey-lab
 Полный текст `helm/redis-groundhog2k/values.yaml`:
 
 ```yaml
-# Redis 8.12.0 через community-чарт groundhog2k: репликация + Sentinel-сайдкар.
+# Redis 8.12.1 через community-чарт groundhog2k: репликация + Sentinel-сайдкар.
 #
-# appVersion чарта — 8.12.0; тег задан явно, чтобы фиксировать образ.
+# appVersion чарта — 8.12.0, образ поднят до 8.12.1; тег задан явно, чтобы
+# фиксировать образ.
 # Плавающих latest здесь нет.
 
 image:
-  tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
+  tag: "8.12.1@sha256:0bcd6f821eb9c2f05eb90b2442f3dde12785a76d006f57b1c524a2ced486ff96"
 
 # HA-режим: Sentinel запускается сайдкаром в каждом поде, masterGroupName
 # должны использовать клиенты для поиска мастера.
@@ -171,16 +172,16 @@ podDisruptionBudget:
 Полный текст `helm/redis-cloudpirates/values.yaml`:
 
 ```yaml
-# Redis 8.12.0 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
+# Redis 8.12.1 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
 #
-# Чарт 0.42.1 несёт appVersion 8.10.3, но образ задан явно: 8.12.0 с digest.
+# Чарт 0.42.1 несёт appVersion 8.10.3, но образ задан явно: 8.12.1 с digest.
 # Тег без digest может переехать, поэтому фиксируем оба.
 
 architecture: replication
 replicaCount: 3
 
 image:
-  tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
+  tag: "8.12.1@sha256:0bcd6f821eb9c2f05eb90b2442f3dde12785a76d006f57b1c524a2ced486ff96"
   pullPolicy: IfNotPresent
 
 auth:
@@ -189,7 +190,7 @@ auth:
 sentinel:
   enabled: true
   image:
-    tag: "8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed"
+    tag: "8.12.1@sha256:0bcd6f821eb9c2f05eb90b2442f3dde12785a76d006f57b1c524a2ced486ff96"
     pullPolicy: IfNotPresent
   resources:
     requests:
@@ -542,7 +543,7 @@ spec:
 
 ## Мониторинг: VictoriaMetrics, Grafana и Traefik
 
-`redis_exporter` включён у всех четырёх вариантов, но сам по себе метрики не сохраняет: нужен скрейпер и хранилище. В стенде эту роль выполняет [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.99.1: оператор VictoriaMetrics, VMCluster, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics и node-exporter. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`, а не VMSingle: диск `yc-network-ssd` зональный, и единственная копия метрик умирала бы вместе со своей зоной ровно в том сценарии, который стенд и меряет. Grafana открыта через [Traefik](https://github.com/traefik/traefik-helm-chart) 43.0.1 по адресу `grafana.<IP>.sslip.io`, где `IP` — публичный адрес балансировщика Traefik, а `sslip.io` резолвит любое имя с IP внутри в этот IP без делегирования зоны.
+`redis_exporter` включён у всех четырёх вариантов, но сам по себе метрики не сохраняет: нужен скрейпер и хранилище. В стенде эту роль выполняет [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.99.1: оператор VictoriaMetrics, VMCluster, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics и node-exporter. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`, а не VMSingle: диск `yc-network-ssd` зональный, и единственная копия метрик умирала бы вместе со своей зоной ровно в том сценарии, который стенд и меряет. Grafana открыта через [Traefik](https://github.com/traefik/traefik-helm-chart) 43.1.0 по адресу `grafana.<IP>.sslip.io`, где `IP` — публичный адрес балансировщика Traefik, а `sslip.io` резолвит любое имя с IP внутри в этот IP без делегирования зоны.
 
 Стек не входит в сравнение четырёх вариантов и на их конфигурацию не влияет: он только снимает метрики. Постоянных подов добавляется двадцать: две реплики оператора, три vmstorage, три vmselect, две vminsert, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics, node-exporter на каждом узле (3) и две реплики Traefik. В requests это около 1 vCPU и 2,2 ГиБ, а дисков — 34 ГиБ: vmstorage по 10 ГиБ на зону, по 1 ГиБ на кэш vmselect и 1 ГиБ у Grafana. На замерах производительности фоновые скрейпы, Grafana и VMAlert дают дополнительную нагрузку — для чистых замеров стек лучше снять. CRD для Prometheus-совместимых объектов ставит отдельный чарт `prometheus-operator-crds`: оператор VictoriaMetrics по умолчанию конвертирует `ServiceMonitor`, `PodMonitor` и `PrometheusRule` из `monitoring.coreos.com` и без этих CRD пишет ошибки discovery в лог.
 
@@ -564,7 +565,7 @@ helm upgrade --install prometheus-operator-crds prometheus-community/prometheus-
   -n vmks
 
 helm upgrade --install traefik oci://ghcr.io/traefik/helm/traefik \
-  --version 43.0.1 \
+  --version 43.1.0 \
   -n traefik \
   --create-namespace \
   -f helm/traefik/values.yaml \
@@ -609,7 +610,7 @@ echo "http://grafana.$IP.sslip.io"
 Полный текст `helm/traefik/values.yaml`:
 
 ```yaml
-# Traefik 43.0.1 — ingress-контроллер для Grafana.
+# Traefik 43.1.0 — ingress-контроллер для Grafana.
 #
 # ingress-nginx не используется: проект заархивирован в марте 2026 и новых
 # релизов не выпускает. Чарт и образ Traefik лежат в ghcr.io — оттуда кластер
@@ -803,7 +804,7 @@ Kubernetes 1.35) — `20261204T050248Z-bdfc03`: четыре установки,
 | `valkey-official` | pass | 3,0 с | 10,8 с | 0 |
 | `valkey-operator` | pass | 7,9 с | 22,8 с | 0 |
 
-В прогоне те же версии, что и в разделе «Актуальность версий»: Redis 8.12.0,
+В прогоне те же версии, что и в разделе «Актуальность версий»: Redis 8.12.1,
 Valkey 9.2.1, чарты groundhog2k 2.5.2, CloudPirates 0.42.1, официальный Valkey
 1.1.0, оператор 0.10.1. Подтверждённых записей не потерял ни один вариант.
 
@@ -813,9 +814,9 @@ Valkey 9.2.1, чарты groundhog2k 2.5.2, CloudPirates 0.42.1, официал�
 `stand-perf-tail` и `stand-perf-fixed` (2026-12-06) на стенде из трёх узлов по
 4 vCPU / 32 ГБ. Набор вырос с шести профилей до девяти: добавлены `pipeline-8kb`,
 `payload-120kb` и `saturation-1kb`. Полный набор прогнан на двух вариантах —
-`redis-cloudpirates` (Redis 8.12.0 + Sentinel) и `valkey-operator` (Valkey
+`redis-cloudpirates` (Redis 8.12.1 + Sentinel) и `valkey-operator` (Valkey
 9.2.1, три шарда); установка и failover проверены у всех четырёх.
-Клиент — `redis-benchmark` с закреплённым образом Redis 8.12.0, один и тот же
+Клиент — `redis-benchmark` с закреплённым образом Redis 8.12.1, один и тот же
 для Redis и Valkey: иначе сравнивались бы не движки, а версии протокола.
 Клиентские поды стоят на всех трёх узлах, а каждый мастер меряется из соседней
 зоны — замер с того же узла идёт через loopback и даёт на порядок больше, так
@@ -892,17 +893,17 @@ StatefulSet неизменяемы, и `helm upgrade` после правки va
 
 | Компонент | В стенде | Актуально | Что изменилось |
 |---|---|---|---|
-| [Redis](https://github.com/redis/redis) | 8.12.0 | 8.12.0 | релиз 2026-11-22; образ задан явно в обоих Redis-чартах |
+| [Redis](https://github.com/redis/redis) | 8.12.1 | 8.12.1 | релиз 2026-12-04; образ задан явно в обоих Redis-чартах |
 | [Valkey](https://github.com/valkey-io/valkey) | 9.2.1 | 9.2.1 | релиз 2026-11-26; поднят в официальном чарте и в операторе |
-| [`groundhog2k/redis`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) | 2.5.2 | 2.5.2 | appVersion чарта 8.12.0, образ закреплён тегом и digest |
-| [CloudPirates `redis`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) | 0.42.1 | 0.42.1 | appVersion чарта 8.10.3, образ переопределён на 8.12.0 тегом и digest |
+| [`groundhog2k/redis`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) | 2.5.2 | 2.5.2 | appVersion чарта 8.12.0, образ поднят до 8.12.1 тегом и digest |
+| [CloudPirates `redis`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) | 0.42.1 | 0.42.1 | appVersion чарта 8.10.3, образ переопределён на 8.12.1 тегом и digest |
 | [`valkey/valkey`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) | 1.1.0 | 1.1.0 | appVersion 9.2.1, образ закреплён тегом и digest |
 | [`valkey-operator`](https://github.com/valkey-io/valkey-operator) | 0.10.1 / оператор v0.10.0 | 0.10.1 / v0.10.0 | `defaultImages.valkey` поднят до 9.2.1 |
 | [`redis_exporter`](https://github.com/oliver006/redis_exporter) | v1.99.0 | v1.99.0 | образ закреплён тегом и digest у всех четырёх вариантов |
 
-Стенд обновлён до Redis 8.12.0 и Valkey 9.2.1: образы закреплены явно в values; у CloudPirates и оператора версия по умолчанию старше апстрима, у groundhog2k 2.5.2 и официального Valkey 1.1.0 appVersion уже совпадает с апстримом. `redis_exporter` у всех четырёх вариантов поднят до v1.99.0 и закреплён digest. После обновления сняты версии из `INFO server`, проверены все функциональные сценарии, failover мастера и отказ зоны (раздел «Отказ зоны на жёстком spread»).
+Стенд обновлён до Redis 8.12.1 и Valkey 9.2.1: образы закреплены явно в values; у CloudPirates и оператора версия по умолчанию старше апстрима, у groundhog2k 2.5.2 и официального Valkey 1.1.0 appVersion уже совпадает с апстримом. `redis_exporter` у всех четырёх вариантов поднят до v1.99.0 и закреплён digest. После обновления сняты версии из `INFO server`, проверены все функциональные сценарии, failover мастера и отказ зоны (раздел «Отказ зоны на жёстком spread»).
 
-Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.1 через четыре дня после 9.2.0, и официальный чарт 1.1.0 уже несёт эту версию; оператор по умолчанию всё ещё отдаёт 9.0.0 — в стенде `defaultImages.valkey` поднят вручную. Чарт [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) по умолчанию всё ещё отдаёт 8.10.3 при апстриме 8.12.0 — в стенде образ поднят вручную; [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) 2.5.2 уже несёт appVersion 8.12.0. Быстрее всех обновляется сам [Redis](https://github.com/redis/redis) — но в Kubernetes его некому раздавать: официального чарта нет.
+Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.1 через четыре дня после 9.2.0, и официальный чарт 1.1.0 уже несёт эту версию; оператор по умолчанию всё ещё отдаёт 9.0.0 — в стенде `defaultImages.valkey` поднят вручную. Чарт [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) по умолчанию всё ещё отдаёт 8.10.3 при апстриме 8.12.1 — в стенде образ поднят вручную; [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) 2.5.2 уже несёт appVersion 8.12.0. Быстрее всех обновляется сам [Redis](https://github.com/redis/redis) — но в Kubernetes его некому раздавать: официального чарта нет.
 
 ## Какие проекты не тестируются и почему
 

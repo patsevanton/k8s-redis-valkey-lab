@@ -117,9 +117,9 @@ def test_cluster_info() -> None:
 
 
 def test_info_sections() -> None:
-    text = "# Server\nredis_version:8.12.0\nmode:standalone\n\n# Replication\nrole:master\n"
+    text = "# Server\nredis_version:8.12.1\nmode:standalone\n\n# Replication\nrole:master\n"
     assert parse_info(text) == {
-        "server": {"redis_version": "8.12.0", "mode": "standalone"},
+        "server": {"redis_version": "8.12.1", "mode": "standalone"},
         "replication": {"role": "master"},
     }
 
