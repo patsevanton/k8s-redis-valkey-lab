@@ -14,8 +14,8 @@ def _report() -> Report:
     report.add_variant(
         "redis-cloudpirates",
         chart="redis:0.42.0",
-        image="redis:8.12.0",
-        server_version="8.12.0",
+        image="redis:8.12.1",
+        server_version="8.12.1",
         mode="replication",
     )
     report.add_variant(

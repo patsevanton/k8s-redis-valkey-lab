@@ -43,7 +43,7 @@ class FakeKube:
         raise LabError(f"нет ответа для команды {text!r} на {pod}")
 
     def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
-        containers = [{"name": "redis", "image": "docker.io/redis:8.12.0"}]
+        containers = [{"name": "redis", "image": "docker.io/redis:8.12.1"}]
         return {"spec": {"containers": containers}}
 
     def delete_pod(self, pod: str, *, wait: bool = False, grace: int | None = 0) -> None:
@@ -309,11 +309,11 @@ def test_describe_reports_version_and_image() -> None:
     variant = _sentinel_variant()
     variant.kube.responses[
         "redis-cli --no-auth-warning -p 6379 INFO server"
-    ] = "# Server\nredis_version:8.12.0\n"
-    assert variant.server_version() == "8.12.0"
+    ] = "# Server\nredis_version:8.12.1\n"
+    assert variant.server_version() == "8.12.1"
     described = variant.describe()
-    assert described["server_version"] == "8.12.0"
-    assert described["image"] == "docker.io/redis:8.12.0"
+    assert described["server_version"] == "8.12.1"
+    assert described["image"] == "docker.io/redis:8.12.1"
     assert described["mode"] == "replication"
 
 

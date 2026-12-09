@@ -354,8 +354,8 @@ Writer — один процесс на вариант, N потоков (по �
           "node_local_dns": false},
   "variants": {
     "redis-cloudpirates": {
-      "chart": "0.42.1", "image": "redis:8.12.0",
-      "server_version": "8.12.0", "mode": "replication",
+      "chart": "0.42.1", "image": "redis:8.12.1",
+      "server_version": "8.12.1", "mode": "replication",
       "scenarios": {
         "failover": {
           "status": "pass",
