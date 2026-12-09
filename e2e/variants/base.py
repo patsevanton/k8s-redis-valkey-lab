@@ -60,6 +60,10 @@ class Spec:
     operator_namespace: str | None = None
     cr_file: Path | None = None
     pod_selector: str = ""
+    # Сколько подов с данными должно быть после установки. Нужно при ожидании
+    # готовности: StatefulSet создаёт поды по одному, и без счётчика первый
+    # же Ready под выглядит как готовый вариант.
+    pods_expected: int = 3
     sentinel_selector: str | None = None
     data_container: str | None = None
     sentinel_container: str | None = None
@@ -192,7 +196,9 @@ class Variant:
         return self.pods()
 
     def wait_ready(self, timeout_s: float = 300) -> None:
-        self.kube.wait_pods_ready(self.spec.pod_selector, timeout_s=timeout_s)
+        self.kube.wait_pods_ready(
+            self.spec.pod_selector, timeout_s=timeout_s, expected=self.spec.pods_expected
+        )
         deadline = time.monotonic() + timeout_s
         while True:
             health = self.health()

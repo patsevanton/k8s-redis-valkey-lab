@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 
 import pytest
@@ -74,3 +75,33 @@ def test_uncordon_keeps_node_out_of_namespace() -> None:
 
     Kube(runner=runner).uncordon("node-a")
     assert calls == [["kubectl", "uncordon", "node-a"]]
+
+
+def _pods_payload(count: int) -> str:
+    """JSON `kubectl get pods -o json` с `count` готовыми подами."""
+
+    items = [
+        {
+            "metadata": {"name": f"pod-{index}"},
+            "status": {
+                "phase": "Running",
+                "conditions": [{"type": "Ready", "status": "True"}],
+            },
+        }
+        for index in range(count)
+    ]
+    return json.dumps({"items": items})
+
+
+def test_wait_pods_ready_requires_expected_count(monkeypatch) -> None:
+    """Один Ready под ещё не означает, что StatefulSet поднял весь вариант."""
+
+    monkeypatch.setattr("lab.cluster.time.sleep", lambda _seconds: None)
+    counts = [1, 1, 2, 3]
+
+    def runner(_args, _timeout=None) -> str:
+        return _pods_payload(counts.pop(0) if len(counts) > 1 else counts[0])
+
+    kube = Kube(namespace="redis-valkey-lab", runner=runner)
+    pods = kube.wait_pods_ready("app=redis", timeout_s=60, expected=3)
+    assert len(pods) == 3

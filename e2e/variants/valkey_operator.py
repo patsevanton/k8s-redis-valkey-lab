@@ -21,6 +21,8 @@ SPEC = Spec(
     # Оператор ставит app.kubernetes.io/instance на каждый узел
     # (valkey-cluster-0-0), а общий кластер метит valkey.io/cluster.
     pod_selector="valkey.io/cluster=valkey-cluster",
+    # Три шарда по мастеру и реплике.
+    pods_expected=6,
 )
 
 
