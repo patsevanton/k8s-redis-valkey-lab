@@ -140,7 +140,7 @@ def parse_cluster_info(text: str) -> dict[str, str]:
 
 
 def parse_info(text: str) -> dict[str, dict[str, str]]:
-    """`INFO` → секции: {"server": {"redis_version": "8.12.1", ...}}."""
+    """`INFO` → секции: {"server": {"redis_version": "8.12.2", ...}}."""
 
     sections: dict[str, dict[str, str]] = {}
     current = "default"

@@ -14,15 +14,15 @@ def _report() -> Report:
     report.add_variant(
         "redis-cloudpirates",
         chart="redis:0.42.0",
-        image="redis:8.12.1",
-        server_version="8.12.1",
+        image="redis:8.12.2",
+        server_version="8.12.2",
         mode="replication",
     )
     report.add_variant(
         "valkey-operator",
         chart=None,
-        image="valkey:9.2.1",
-        server_version="9.2.1",
+        image="valkey:9.2.2",
+        server_version="9.2.2",
         mode="cluster",
     )
     return report

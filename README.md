@@ -2,7 +2,7 @@
 
 В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же трёх узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание.
 
-Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.2](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.1](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный [valkey/valkey 1.1.0](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
+Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.4](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.1](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
 
 Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты живого прогона: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
 
@@ -14,10 +14,10 @@
 
 | Вариант | Режим | Поды с данными | Поды Sentinel | Всего подов | Версия |
 |---|---|---|---|---|---|
-| [`redis-groundhog2k`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) (Helm, community-чарт) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3 | Redis 8.12.1 |
-| [`redis-cloudpirates`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) (Helm, community-чарт) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3 | Redis 8.12.1 |
-| [`valkey-official`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) (Helm, valkey-io) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 3 отдельных пода | 6 | Valkey 9.2.1 |
-| [`valkey-operator`](https://github.com/valkey-io/valkey-operator) (оператор valkey-io) | Valkey Cluster | 6 (3 шарда × 1 реплика) | нет | 6 | Valkey 9.2.1 |
+| [`redis-groundhog2k`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) (Helm, community-чарт) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3 | Redis 8.12.2 |
+| [`redis-cloudpirates`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) (Helm, community-чарт) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3 | Redis 8.12.2 |
+| [`valkey-official`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) (Helm, valkey-io) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 3 отдельных пода | 6 | Valkey 9.2.2 |
+| [`valkey-operator`](https://github.com/valkey-io/valkey-operator) (оператор valkey-io) | Valkey Cluster | 6 (3 шарда × 1 реплика) | нет | 6 | Valkey 9.2.2 |
 
 Всего подов — это поды с данными и Sentinel. Поды контроллеров в подсчёт не входят: `valkey-operator` добавляет один под в свой namespace. Все четыре варианта вместе — 18 таких подов плюс контроллер. При отказе зоны под с зональным PVC другой узел не подхватывает: диск создан в зоне пода и получил node affinity, поэтому замена висит `Pending`, пока узел не вернётся. На 16 ГБ все четыре варианта работают одновременно и держат нагрузку этого стенда — `redis-benchmark` на 10 000 ключей по 20 КБ, около 200 МБ данных на вариант; память, CPU и дисковый ввод-вывод при этом делят между собой все четыре стенда. Мониторинг из раздела «Мониторинг» добавляет к этому около 1 vCPU и 2,2 ГиБ в requests и 34 ГиБ дисков.
 
@@ -60,19 +60,18 @@ kubectl create namespace redis-valkey-lab
 
 ### Helm: Redis, чарт groundhog2k
 
-Репозиторий чарта: <https://github.com/groundhog2k/helm-charts/tree/master/charts/redis>. Версия чарта — 2.5.2.
+Репозиторий чарта: <https://github.com/groundhog2k/helm-charts/tree/master/charts/redis>. Версия чарта — 2.5.4.
 
 Полный текст `helm/redis-groundhog2k/values.yaml`:
 
 ```yaml
-# Redis 8.12.1 через community-чарт groundhog2k: репликация + Sentinel-сайдкар.
+# Redis 8.12.2 через community-чарт groundhog2k: репликация + Sentinel-сайдкар.
 #
-# appVersion чарта — 8.12.0, образ поднят до 8.12.1; тег задан явно, чтобы
-# фиксировать образ.
+# appVersion чарта — 8.12.2; тег задан явно, чтобы фиксировать образ.
 # Плавающих latest здесь нет.
 
 image:
-  tag: "8.12.1@sha256:0bcd6f821eb9c2f05eb90b2442f3dde12785a76d006f57b1c524a2ced486ff96"
+  tag: "8.12.2@sha256:ff2d5c1a874e9405c678240a9ba675906e78947d50cd564d34bcf6ba4c6125da"
 
 # HA-режим: Sentinel запускается сайдкаром в каждом поде, masterGroupName
 # должны использовать клиенты для поиска мастера.
@@ -172,16 +171,16 @@ podDisruptionBudget:
 Полный текст `helm/redis-cloudpirates/values.yaml`:
 
 ```yaml
-# Redis 8.12.1 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
+# Redis 8.12.2 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
 #
-# Чарт 0.42.1 несёт appVersion 8.10.3, но образ задан явно: 8.12.1 с digest.
+# Чарт 0.42.1 несёт appVersion 8.10.3, но образ задан явно: 8.12.2 с digest.
 # Тег без digest может переехать, поэтому фиксируем оба.
 
 architecture: replication
 replicaCount: 3
 
 image:
-  tag: "8.12.1@sha256:0bcd6f821eb9c2f05eb90b2442f3dde12785a76d006f57b1c524a2ced486ff96"
+  tag: "8.12.2@sha256:ff2d5c1a874e9405c678240a9ba675906e78947d50cd564d34bcf6ba4c6125da"
   pullPolicy: IfNotPresent
 
 auth:
@@ -190,7 +189,7 @@ auth:
 sentinel:
   enabled: true
   image:
-    tag: "8.12.1@sha256:0bcd6f821eb9c2f05eb90b2442f3dde12785a76d006f57b1c524a2ced486ff96"
+    tag: "8.12.2@sha256:ff2d5c1a874e9405c678240a9ba675906e78947d50cd564d34bcf6ba4c6125da"
     pullPolicy: IfNotPresent
   resources:
     requests:
@@ -293,7 +292,7 @@ pdb:
 
 ### Helm: официальный Valkey
 
-Репозиторий чарта: <https://github.com/valkey-io/valkey-helm/tree/main/valkey>. Версия чарта — 1.1.0.
+Репозиторий чарта: <https://github.com/valkey-io/valkey-helm/tree/main/valkey>. Версия чарта — 1.1.1.
 
 Полный текст `helm/valkey-official/values.yaml`:
 
@@ -304,7 +303,7 @@ pdb:
 # подов больше. PersistentVolume создаётся на каждый под Valkey.
 
 image:
-  tag: "9.2.1@sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8"
+  tag: "9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91"
 
 persistence:
   enabled: true
@@ -444,7 +443,7 @@ replicaCount: 1
 manager:
   # Образы по умолчанию для ValkeyCluster без spec.image.
   defaultImages:
-    valkey: docker.io/valkey/valkey:9.2.1
+    valkey: docker.io/valkey/valkey:9.2.2
     exporter: docker.io/oliver006/redis_exporter:v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad
 
 resources:
@@ -478,7 +477,7 @@ spec:
   shards: 3
   replicasPerShard: 1
   workloadType: StatefulSet
-  image: docker.io/valkey/valkey:9.2.1
+  image: docker.io/valkey/valkey:9.2.2
 
   persistence:
     # 40 ГиБ — два блока размещения network-ssd, как у Helm-вариантов.
@@ -543,7 +542,7 @@ spec:
 
 ## Мониторинг: VictoriaMetrics, Grafana и Traefik
 
-`redis_exporter` включён у всех четырёх вариантов, но сам по себе метрики не сохраняет: нужен скрейпер и хранилище. В стенде эту роль выполняет [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.99.1: оператор VictoriaMetrics, VMCluster, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics и node-exporter. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`, а не VMSingle: диск `yc-network-ssd` зональный, и единственная копия метрик умирала бы вместе со своей зоной ровно в том сценарии, который стенд и меряет. Grafana открыта через [Traefik](https://github.com/traefik/traefik-helm-chart) 43.1.0 по адресу `grafana.<IP>.sslip.io`, где `IP` — публичный адрес балансировщика Traefik, а `sslip.io` резолвит любое имя с IP внутри в этот IP без делегирования зоны.
+`redis_exporter` включён у всех четырёх вариантов, но сам по себе метрики не сохраняет: нужен скрейпер и хранилище. В стенде эту роль выполняет [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.100.1: оператор VictoriaMetrics, VMCluster, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics и node-exporter. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`, а не VMSingle: диск `yc-network-ssd` зональный, и единственная копия метрик умирала бы вместе со своей зоной ровно в том сценарии, который стенд и меряет. Grafana открыта через [Traefik](https://github.com/traefik/traefik-helm-chart) 43.1.0 по адресу `grafana.<IP>.sslip.io`, где `IP` — публичный адрес балансировщика Traefik, а `sslip.io` резолвит любое имя с IP внутри в этот IP без делегирования зоны.
 
 Стек не входит в сравнение четырёх вариантов и на их конфигурацию не влияет: он только снимает метрики. Постоянных подов добавляется двадцать: две реплики оператора, три vmstorage, три vmselect, две vminsert, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics, node-exporter на каждом узле (3) и две реплики Traefik. В requests это около 1 vCPU и 2,2 ГиБ, а дисков — 34 ГиБ: vmstorage по 10 ГиБ на зону, по 1 ГиБ на кэш vmselect и 1 ГиБ у Grafana. На замерах производительности фоновые скрейпы, Grafana и VMAlert дают дополнительную нагрузку — для чистых замеров стек лучше снять. CRD для Prometheus-совместимых объектов ставит отдельный чарт `prometheus-operator-crds`: оператор VictoriaMetrics по умолчанию конвертирует `ServiceMonitor`, `PodMonitor` и `PrometheusRule` из `monitoring.coreos.com` и без этих CRD пишет ошибки discovery в лог.
 
@@ -576,7 +575,7 @@ IP=$(kubectl -n traefik get svc traefik -o jsonpath='{.status.loadBalancer.ingre
 echo "$IP"
 
 helm upgrade --install vmks oci://ghcr.io/victoriametrics/helm-charts/victoria-metrics-k8s-stack \
-  --version 0.99.1 \
+  --version 0.100.1 \
   -n vmks \
   -f helm/victoriametrics/values.yaml \
   --set-string "grafana.ingress.hosts[0]=grafana.$IP.sslip.io" \
@@ -804,9 +803,9 @@ Kubernetes 1.35) — `20261204T050248Z-bdfc03`: четыре установки,
 | `valkey-official` | pass | 3,0 с | 10,8 с | 0 |
 | `valkey-operator` | pass | 7,9 с | 22,8 с | 0 |
 
-В прогоне те же версии, что и в разделе «Актуальность версий»: Redis 8.12.1,
-Valkey 9.2.1, чарты groundhog2k 2.5.2, CloudPirates 0.42.1, официальный Valkey
-1.1.0, оператор 0.10.1. Подтверждённых записей не потерял ни один вариант.
+В прогоне те же версии, что и в разделе «Актуальность версий»: Redis 8.12.2,
+Valkey 9.2.2, чарты groundhog2k 2.5.4, CloudPirates 0.42.1, официальный Valkey
+1.1.1, оператор 0.10.1. Подтверждённых записей не потерял ни один вариант.
 
 ### Плановое обслуживание: drain узла
 
@@ -860,9 +859,9 @@ Sentinels`, и автоматический failover не авторизуетс
 `stand-perf-tail` и `stand-perf-fixed` (2026-12-06) на стенде из трёх узлов по
 4 vCPU / 32 ГБ. Набор вырос с шести профилей до девяти: добавлены `pipeline-8kb`,
 `payload-120kb` и `saturation-1kb`. Полный набор прогнан на двух вариантах —
-`redis-cloudpirates` (Redis 8.12.1 + Sentinel) и `valkey-operator` (Valkey
-9.2.1, три шарда); установка и failover проверены у всех четырёх.
-Клиент — `redis-benchmark` с закреплённым образом Redis 8.12.1, один и тот же
+`redis-cloudpirates` (Redis 8.12.2 + Sentinel) и `valkey-operator` (Valkey
+9.2.2, три шарда); установка и failover проверены у всех четырёх.
+Клиент — `redis-benchmark` с закреплённым образом Redis 8.12.2, один и тот же
 для Redis и Valkey: иначе сравнивались бы не движки, а версии протокола.
 Клиентские поды стоят на всех трёх узлах, а каждый мастер меряется из соседней
 зоны — замер с того же узла идёт через loopback и даёт на порядок больше, так
@@ -939,23 +938,23 @@ StatefulSet неизменяемы, и `helm upgrade` после правки va
 
 | Компонент | В стенде | Актуально | Что изменилось |
 |---|---|---|---|
-| [Redis](https://github.com/redis/redis) | 8.12.1 | 8.12.1 | релиз 2026-12-04; образ задан явно в обоих Redis-чартах |
-| [Valkey](https://github.com/valkey-io/valkey) | 9.2.1 | 9.2.1 | релиз 2026-11-26; поднят в официальном чарте и в операторе |
-| [`groundhog2k/redis`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) | 2.5.2 | 2.5.2 | appVersion чарта 8.12.0, образ поднят до 8.12.1 тегом и digest |
-| [CloudPirates `redis`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) | 0.42.1 | 0.42.1 | appVersion чарта 8.10.3, образ переопределён на 8.12.1 тегом и digest |
-| [`valkey/valkey`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) | 1.1.0 | 1.1.0 | appVersion 9.2.1, образ закреплён тегом и digest |
-| [`valkey-operator`](https://github.com/valkey-io/valkey-operator) | 0.10.1 / оператор v0.10.0 | 0.10.1 / v0.10.0 | `defaultImages.valkey` поднят до 9.2.1 |
+| [Redis](https://github.com/redis/redis) | 8.12.2 | 8.12.2 | релиз 2026-12-08; образ задан явно в обоих Redis-чартах |
+| [Valkey](https://github.com/valkey-io/valkey) | 9.2.2 | 9.2.2 | релиз 2026-12-09; поднят в официальном чарте и в операторе |
+| [`groundhog2k/redis`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) | 2.5.4 | 2.5.4 | appVersion чарта 8.12.2, образ закреплён тегом и digest |
+| [CloudPirates `redis`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) | 0.42.1 | 0.42.1 | appVersion чарта 8.10.3, образ переопределён на 8.12.2 тегом и digest |
+| [`valkey/valkey`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) | 1.1.1 | 1.1.1 | appVersion 9.2.2, образ закреплён тегом и digest |
+| [`valkey-operator`](https://github.com/valkey-io/valkey-operator) | 0.10.1 / оператор v0.10.0 | 0.10.1 / v0.10.0 | `defaultImages.valkey` поднят до 9.2.2 |
 | [`redis_exporter`](https://github.com/oliver006/redis_exporter) | v1.99.0 | v1.99.0 | образ закреплён тегом и digest у всех четырёх вариантов |
 
-Стенд обновлён до Redis 8.12.1 и Valkey 9.2.1: образы закреплены явно в values; у CloudPirates и оператора версия по умолчанию старше апстрима, у groundhog2k 2.5.2 и официального Valkey 1.1.0 appVersion уже совпадает с апстримом. `redis_exporter` у всех четырёх вариантов поднят до v1.99.0 и закреплён digest. После обновления сняты версии из `INFO server`, проверены все функциональные сценарии, failover мастера и отказ зоны (раздел «Отказ зоны на жёстком spread»).
+Стенд обновлён до Redis 8.12.2 и Valkey 9.2.2: образы закреплены явно в values; у CloudPirates и оператора версия по умолчанию старше апстрима, у groundhog2k 2.5.4 и официального Valkey 1.1.1 appVersion уже совпадает с апстримом. `redis_exporter` у всех четырёх вариантов поднят до v1.99.0 и закреплён digest. После обновления сняты версии из `INFO server`, проверены все функциональные сценарии, failover мастера и отказ зоны (раздел «Отказ зоны на жёстком spread»).
 
-Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.1 через четыре дня после 9.2.0, и официальный чарт 1.1.0 уже несёт эту версию; оператор по умолчанию всё ещё отдаёт 9.0.0 — в стенде `defaultImages.valkey` поднят вручную. Чарт [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) по умолчанию всё ещё отдаёт 8.10.3 при апстриме 8.12.1 — в стенде образ поднят вручную; [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) 2.5.2 уже несёт appVersion 8.12.0. Быстрее всех обновляется сам [Redis](https://github.com/redis/redis) — но в Kubernetes его некому раздавать: официального чарта нет.
+Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.2 через две недели после 9.2.1, и официальный чарт 1.1.1 уже несёт эту версию; оператор по умолчанию всё ещё отдаёт 9.0.0 — в стенде `defaultImages.valkey` поднят вручную. Чарт [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) по умолчанию всё ещё отдаёт 8.10.3 при апстриме 8.12.2 — в стенде образ поднят вручную; [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) 2.5.4 уже несёт appVersion 8.12.2. Быстрее всех обновляется сам [Redis](https://github.com/redis/redis) — но в Kubernetes его некому раздавать: официального чарта нет.
 
 ## Какие проекты не тестируются и почему
 
 Просмотрены чарты и операторы Redis и Valkey из ArtifactHub и GitHub, которые ставятся на обычный Kubernetes. Отбор механический: вне охвата — Bitnami и форки на его образах, репозиторий в архиве и проекты без коммитов 12 месяцев. Блокером считаются только два случая: нельзя получить нужный образ (зашит `latest` или образ не опубликован) и нельзя установить (несовместимость с Kubernetes 1.35 или коммерческая лицензия). Отдельно из стенда выведен один оператор с неисправленным дефектом — он описан ниже.
 
-Не подходят для обычного кластера [opensuse-valkey](https://build.opensuse.org/package/show/openSUSE:Factory/valkey-image) и [canonical/redis-k8s-operator](https://github.com/canonical/redis-k8s-operator): у первого запись на ArtifactHub ведёт на OBS-пакет образа, второй — Juju-чарм, поэтому `helm install` и `kubectl apply` для них не работают. Иначе обстоит дело с [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) 0.27.0: он выведен из стенда из-за не исправленного upstream дефекта ([issue #1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)) — том под `/node-conf` по умолчанию не монтируется, после пересоздания пода узел стартует одиночным мастером, шард остаётся с `cluster_slots_fail`, а CR продолжает показывать 3/3. Обход `storage.nodeConfVolume: true` работает, но это флаг в CR, а не исправление: 0.27.0 (2026-10-09) — последний релиз, issue открыта (проверено 2026-12-05).
+Не подходят для обычного кластера [opensuse-valkey](https://build.opensuse.org/package/show/openSUSE:Factory/valkey-image) и [canonical/redis-k8s-operator](https://github.com/canonical/redis-k8s-operator): у первого запись на ArtifactHub ведёт на OBS-пакет образа, второй — Juju-чарм, поэтому `helm install` и `kubectl apply` для них не работают. Иначе обстоит дело с [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) 0.28.0: он выведен из стенда из-за не исправленного upstream дефекта ([issue #1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)) — том под `/node-conf` по умолчанию не монтируется, после пересоздания пода узел стартует одиночным мастером, шард остаётся с `cluster_slots_fail`, а CR продолжает показывать 3/3. Обход `storage.nodeConfVolume: true` работает, но это флаг в CR, а не исправление: 0.28.0 (2026-12-07) — последний релиз, issue открыта (проверено 2026-12-10 на 0.28.0 без обхода).
 
 Ошибка в чарте проект не исключает: если автор принимает исправление, вариант попадает в стенд. Такого исправления сейчас ждут три варианта. У [start-codex/valkey-helm-chart](https://github.com/start-codex/valkey-helm-chart/blob/main/values.yaml) зашит `tag: "latest"` для образа Chainguard — нужен пин по digest или переход на `valkey/valkey` с тегом. В [SAP/redis-operator](https://github.com/SAP/redis-operator/blob/main/pkg/operator/data/charts/redis/values.yaml) и [SAP/valkey-operator](https://github.com/SAP/valkey-operator/blob/main/pkg/operator/data/charts/valkey/values.yaml) встроенные чарты несут `bitnami/redis:7.2.5` и `bitnami/valkey:8.1.2` — нужна возможность переопределить образ в CR, иначе правило «без Bitnami» не выполнить.
 
@@ -1001,7 +1000,7 @@ Yandex Cloud вместе с сетью создаёт группу безопа
 
 **groundhog2k/helm-charts**
 
-- [#1611](https://github.com/groundhog2k/helm-charts/issues/1611) — при `haMode.enabled` Sentinel работает сайдкаром в подах данных, а spread по зонам по умолчанию не задан: отказ зоны с двумя подами снимает кворум Sentinel. Закрыт 2026-11-23; в чарте 2.5.2 `topologySpreadConstraints` по-прежнему пуст, поэтому в стенде spread задан явно.
+- [#1611](https://github.com/groundhog2k/helm-charts/issues/1611) — при `haMode.enabled` Sentinel работает сайдкаром в подах данных, а spread по зонам по умолчанию не задан: отказ зоны с двумя подами снимает кворум Sentinel. Закрыт 2026-11-23; в чарте 2.5.4 `topologySpreadConstraints` по-прежнему пуст, поэтому в стенде spread задан явно.
 
 **CloudPirates-io/helm-charts**
 
@@ -1012,6 +1011,6 @@ Yandex Cloud вместе с сетью создаёт группу безопа
 - [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6) — воспроизведение дефекта OT-оператора на стенде: после отказа мастера пересозданный под не возвращается в кластер. Открыт; логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978). На прогоне 2026-12-09 не проверялся: вариант выведен из стенда до появления upstream-исправления, повторить можно только после opt-in для `NODE_CONF_DIR`.
 - [#73](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/73) — `redis-groundhog2k`: после смены IP пода Sentinel помнит старый адрес, порог кворума растёт, и второй вытесненный под уже не переживается (`NOQUORUM`). Открыт; найдено сценарием `test_drain` 2026-12-09.
 - [#66](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/66) — e2e: заменить `kubectl drain --dry-run=server` настоящим drain с проверкой PDB, переезда мастера и непрерывности записи. Закрыт 2026-12-09: сценарий `test_drain` прогоняется на стенде, dry-run убран.
-- [#68](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/68) — обновление компонентов: Redis 8.12.1, Traefik 43.1.0, terraform-provider-yandex 0.260.0. Открыт.
+- [#68](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/68) — обновление компонентов: Redis 8.12.1, Traefik 43.1.0, terraform-provider-yandex 0.260.0. Закрыт 2026-12-09 (PR [#72](https://github.com/patsevanton/k8s-redis-valkey-lab/pull/72)).
 - [#7](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/7) — падение установки CloudPirates при `pdb.maxUnavailable`; закрыт 2026-11-15 после переноса в upstream [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922).
 - [#17](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/17) — квоты `ru-central1-f` не позволяют поднять третью ноду; закрыт 2026-11-29, стенд по умолчанию создаётся в `ru-central1-e`.

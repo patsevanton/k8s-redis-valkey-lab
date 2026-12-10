@@ -45,8 +45,8 @@ from .parsing import parse_info
 # Тот же образ и digest, что у CloudPirates: клиент не должен отличаться от
 # сервера по версии протокола, а плавающих тегов в стенде нет.
 BENCH_IMAGE = (
-    "docker.io/redis:8.12.1@sha256:"
-    "0bcd6f821eb9c2f05eb90b2442f3dde12785a76d006f57b1c524a2ced486ff96"
+    "docker.io/redis:8.12.2@sha256:"
+    "ff2d5c1a874e9405c678240a9ba675906e78947d50cd564d34bcf6ba4c6125da"
 )
 BENCH_PREFIX = "redis-benchmark"
 BENCH_LABELS = {"app.kubernetes.io/name": "redis-benchmark"}

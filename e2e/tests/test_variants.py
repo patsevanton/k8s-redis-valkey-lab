@@ -43,7 +43,7 @@ class FakeKube:
         raise LabError(f"нет ответа для команды {text!r} на {pod}")
 
     def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
-        containers = [{"name": "redis", "image": "docker.io/redis:8.12.1"}]
+        containers = [{"name": "redis", "image": "docker.io/redis:8.12.2"}]
         return {"spec": {"containers": containers}}
 
     def delete_pod(self, pod: str, *, wait: bool = False, grace: int | None = 0) -> None:
@@ -309,13 +309,13 @@ def test_describe_reports_version_and_image() -> None:
     variant = _sentinel_variant()
     variant.kube.responses[
         "redis-cli --no-auth-warning -p 6379 INFO server"
-    ] = "# Server\nredis_version:8.12.1\n"
-    assert variant.server_version() == "8.12.1"
+    ] = "# Server\nredis_version:8.12.2\n"
+    assert variant.server_version() == "8.12.2"
     described = variant.describe()
-    assert described["server_version"] == "8.12.1"
-    assert described["image"] == "docker.io/redis:8.12.1"
+    assert described["server_version"] == "8.12.2"
+    assert described["image"] == "docker.io/redis:8.12.2"
     assert described["mode"] == "replication"
 
 
 def test_server_version_parses_valkey_info() -> None:
-    assert parse_info("# Server\nvalkey_version:9.2.1\n")["server"]["valkey_version"] == "9.2.1"
+    assert parse_info("# Server\nvalkey_version:9.2.2\n")["server"]["valkey_version"] == "9.2.2"
