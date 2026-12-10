@@ -110,9 +110,16 @@ def test_failover_and_data_loss(
     metrics.update(stats.summary())
     health = variant.health()
     master_after = _master_pod(variant)
+    if "t_master_changed_s" in metrics and master_after == master_before.pod:
+        notes.append(f"мастер вернулся на {master_before.pod}: оператор сделал failback")
 
     invariants: dict[str, bool] = {
-        "master_changed": master_after not in {"", master_before.pod},
+        # Смену мастера проверяем по факту отказа, а не по имени пода в конце:
+        # у valkey-operator роль primary привязана к имени ValkeyNode, и после
+        # пересоздания пода оператор возвращает её на прежнее имя (failback).
+        # Сравнение имён в конце тогда зависело бы от того, успел ли failback
+        # до снятия метрик, и здоровый прогон падал бы через раз.
+        "master_changed": "t_master_changed_s" in metrics,
         "write_resumed": stats.resumes > resumes_before,
         "health_ok": health.ready,
         "no_split_brain": health.master_agreement is not False,
