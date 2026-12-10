@@ -1,4 +1,4 @@
-"""Redis 8.12.1, community-чарт CloudPirates: Sentinel — сайдкар."""
+"""Redis 8.12.2, community-чарт CloudPirates: Sentinel — сайдкар."""
 
 from __future__ import annotations
 

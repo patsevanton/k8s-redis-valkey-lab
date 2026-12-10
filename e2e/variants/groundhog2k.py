@@ -1,4 +1,4 @@
-"""Redis 8.12.1, community-чарт groundhog2k: Sentinel — сайдкар, анонс по IP."""
+"""Redis 8.12.2, community-чарт groundhog2k: Sentinel — сайдкар, анонс по IP."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ SPEC = Spec(
     release="redis-groundhog2k",
     chart=Chart(
         ref="redis",
-        version="2.5.2",
+        version="2.5.4",
         repo="https://groundhog2k.github.io/helm-charts",
     ),
     values_file=REPO_ROOT / "helm/redis-groundhog2k/values.yaml",

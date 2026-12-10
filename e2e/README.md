@@ -108,7 +108,7 @@ E2E_ALLOW_DESTRUCTIVE=1 pytest -m cluster -k drain  # только drain, пос
 ## performance-режим
 
 Отдельный маркер: `pytest -m performance`. Сценарий ставит в namespace по поду
-`redis-benchmark` на каждый узел с закреплённым образом `redis:8.12.1` (тот же
+`redis-benchmark` на каждый узел с закреплённым образом `redis:8.12.2` (тот же
 digest, что у CloudPirates), чтобы клиент был одинаковым для Redis и для Valkey
 и не делил CPU-лимит с сервером. Мастер меряется клиентом из соседней зоны:
 замер с того же узла идёт через loopback и даёт на порядок больше. Дальше по

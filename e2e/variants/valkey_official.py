@@ -1,4 +1,4 @@
-"""Valkey 9.2.1, официальный чарт valkey-io: Sentinel — отдельные поды.
+"""Valkey 9.2.2, официальный чарт valkey-io: Sentinel — отдельные поды.
 
 Sentinel закрыт ACL-пользователем `sentinel` и паролем из values
 (ключ `sentinel.password`), поэтому пароль не дублируется в адаптере.
@@ -13,7 +13,7 @@ SPEC = Spec(
     kind="sentinel",
     mode="replication",
     release="valkey-official",
-    chart=Chart(ref="valkey", version="1.1.0", repo="https://valkey.io/valkey-helm"),
+    chart=Chart(ref="valkey", version="1.1.1", repo="https://valkey.io/valkey-helm"),
     values_file=REPO_ROOT / "helm/valkey-official/values.yaml",
     pod_selector="app.kubernetes.io/name=valkey,app.kubernetes.io/instance=valkey-official",
     sentinel_selector=(

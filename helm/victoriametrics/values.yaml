@@ -1,4 +1,4 @@
-# VictoriaMetrics K8s Stack 0.99.1 — сбор метрик стенда.
+# VictoriaMetrics K8s Stack 0.100.1 — сбор метрик стенда.
 #
 # Стек ставит оператор VictoriaMetrics, VMCluster (хранилище), VMAgent
 # (скрейпы), VMAlert и Alertmanager, Grafana, kube-state-metrics и

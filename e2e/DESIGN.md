@@ -144,7 +144,11 @@ class Variant(Protocol):
 3. Дождаться устойчивой скорости (30 с без ошибок).
 4. Удалить под мастера: `restart_pod(master)`.
 5. Ждать: новый мастер (`master()` меняется), первая успешная запись.
-6. Остановить writer, собрать метрики, проверить инварианты.
+6. Остановить writer, собрать метрики, проверить инварианты. Смену мастера
+   проверяем по `t_master_changed`, а не по имени пода в конце: у
+   `valkey-operator` роль primary закреплена за именем ValkeyNode, и оператор
+   после пересоздания пода возвращает её на прежнее имя (failback), поэтому
+   имя в конце зависит от того, успел ли failback до снятия метрик.
 
 Метрики: `t_master_changed`, `t_first_write`, `writes_confirmed`, `writes_lost`,
 `errors_during` (по типам: `READONLY`, `MOVED`, `CLUSTERDOWN`, таймаут).
@@ -354,8 +358,8 @@ Writer — один процесс на вариант, N потоков (по �
           "node_local_dns": false},
   "variants": {
     "redis-cloudpirates": {
-      "chart": "0.42.1", "image": "redis:8.12.1",
-      "server_version": "8.12.1", "mode": "replication",
+      "chart": "0.42.1", "image": "redis:8.12.2",
+      "server_version": "8.12.2", "mode": "replication",
       "scenarios": {
         "failover": {
           "status": "pass",
