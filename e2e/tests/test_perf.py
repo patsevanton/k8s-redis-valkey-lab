@@ -126,6 +126,16 @@ def test_bench_manifest_pins_node() -> None:
     assert resources["limits"]["cpu"] == "3"
 
 
+def test_bench_manifest_marks_owner() -> None:
+    manifest = bench_manifest(
+        "redis-valkey-lab",
+        name="redis-benchmark-gw1-0",
+        node="node-a",
+        instance="redis-benchmark-gw1",
+    )
+    assert manifest["metadata"]["labels"]["app.kubernetes.io/instance"] == "redis-benchmark-gw1"
+
+
 def test_unknown_tag_slot_fails_loudly() -> None:
     with pytest.raises(ValueError):
         find_hash_tag(16384, attempts=10)

@@ -9,7 +9,7 @@ SPEC = Spec(
     kind="sentinel",
     mode="replication",
     release="redis-cloudpirates",
-    chart=Chart(ref="oci://registry-1.docker.io/cloudpirates/redis", version="0.42.1"),
+    chart=Chart(ref="oci://registry-1.docker.io/cloudpirates/redis", version="0.42.3"),
     values_file=REPO_ROOT / "helm/redis-cloudpirates/values.yaml",
     pod_selector="app.kubernetes.io/instance=redis-cloudpirates",
     data_container="redis",

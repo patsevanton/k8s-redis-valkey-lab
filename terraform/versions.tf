@@ -4,7 +4,7 @@ terraform {
   required_providers {
     yandex = {
       source  = "yandex-cloud/yandex"
-      version = "~> 0.263.0"
+      version = "~> 0.264.0"
     }
   }
 }

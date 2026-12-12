@@ -1,6 +1,6 @@
 # Redis 8.12.2 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
 #
-# Чарт 0.42.1 несёт appVersion 8.10.3, но образ задан явно: 8.12.2 с digest.
+# Чарт 0.42.3 несёт appVersion 8.10.5, но образ задан явно: 8.12.2 с digest.
 # Тег без digest может переехать, поэтому фиксируем оба.
 
 architecture: replication
