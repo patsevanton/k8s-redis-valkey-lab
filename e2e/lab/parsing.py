@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from .models import Node
@@ -164,6 +165,20 @@ def parse_ckquorum(text: str) -> bool:
 
     lines = _nonempty_lines(text)
     return bool(lines) and lines[0].upper().startswith("OK")
+
+
+_USABLE_RE = re.compile(r"(\d+)\s+usable", re.IGNORECASE)
+
+
+def parse_ckquorum_usable(text: str) -> int | None:
+    """`SENTINEL ckquorum` → сколько Sentinel считается живыми.
+
+    `OK 3 usable Sentinels` и `NOQUORUM 2 usable Sentinels` несут одно и то же
+    число: ответившие Sentinel видны и тогда, когда кворума уже нет.
+    """
+
+    match = _USABLE_RE.search(text)
+    return int(match.group(1)) if match else None
 
 
 def parse_wait(text: str) -> int:

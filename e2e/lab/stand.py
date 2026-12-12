@@ -14,7 +14,13 @@ from __future__ import annotations
 
 import os
 
+from .cluster import run_command
+
 DESTRUCTIVE_ENV = "E2E_ALLOW_DESTRUCTIVE"
+DNS_MATRIX_ENV = "E2E_DNS_MATRIX"
+# Остановка и запуск узла в Yandex Cloud идут через API: 10 минут — потолок
+# на случай очереди операций, а не ожидаемое время.
+NODE_COMMAND_TIMEOUT_S = 600.0
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
@@ -39,4 +45,38 @@ def assert_destructive_allowed(action: str) -> None:
     raise StandError(
         f"{action}: сценарий вытесняет поды сразу всех вариантов и разрешён "
         f"только на одноразовом стенде; включите {DESTRUCTIVE_ENV}=1"
+    )
+
+
+def dns_matrix_allowed() -> bool:
+    """DNS-матрица долгая (часы) и не должна попадать в обычный ночной прогон."""
+
+    return os.environ.get(DNS_MATRIX_ENV, "").strip().lower() in _TRUTHY
+
+
+def assert_dns_matrix_allowed() -> None:
+    if dns_matrix_allowed():
+        return
+    raise StandError(
+        f"DNS-матрица: отказ CoreDNS меряется отдельным проходом и включает "
+        f"только с {DNS_MATRIX_ENV}=1"
+    )
+
+
+def stop_node(name: str) -> None:
+    """Погасить узел через `yc compute instance stop`.
+
+    Имя узла Kubernetes в managed-кластере совпадает с именем инстанса;
+    если оно не совпало, `yc` вернёт ошибку и сценарий упадёт, а не измерит
+    чужой узел. Каталог берётся из профиля `yc`.
+    """
+
+    run_command(
+        ["yc", "compute", "instance", "stop", "--name", name], timeout=NODE_COMMAND_TIMEOUT_S
+    )
+
+
+def start_node(name: str) -> None:
+    run_command(
+        ["yc", "compute", "instance", "start", "--name", name], timeout=NODE_COMMAND_TIMEOUT_S
     )
