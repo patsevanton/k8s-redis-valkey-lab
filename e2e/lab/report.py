@@ -81,6 +81,7 @@ class Report:
         core_dns_zones: Sequence[str],
         node_local_dns: bool,
         killed_zone: str,
+        outage: str = "zone",
         valid: bool = True,
     ) -> int:
         self._dns_cells.append(
@@ -89,6 +90,7 @@ class Report:
                 "core_dns_zones": list(core_dns_zones),
                 "node_local_dns": node_local_dns,
                 "killed_zone": killed_zone,
+                "outage": outage,
                 "valid": valid,
                 "variants": {},
             }
@@ -245,9 +247,11 @@ class Report:
         lines: list[str] = []
         for cell in self._dns_cells:
             state = "измерена" if cell.get("valid", True) else "недействительна"
+            outage = "отказ зоны" if cell.get("outage", "zone") == "zone" else "отказ CoreDNS"
             lines += [
                 (
                     f"### CoreDNS ×{cell['core_dns_replicas']}, "
+                    f"{outage}, "
                     f"зоны {', '.join(cell['core_dns_zones'])}, "
                     f"NodeLocal DNSCache: {'вкл' if cell['node_local_dns'] else 'выкл'} "
                     f"({state})"

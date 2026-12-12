@@ -357,9 +357,12 @@ class SentinelVariant(Variant):
         command += list(args)
         return command
 
-    def ask_sentinel(self, target: SentinelTarget, *args: str) -> str:
+    def ask_sentinel(self, target: SentinelTarget, *args: str, timeout: float | None = None) -> str:
         return self.kube.exec(
-            target.pod, self.sentinel_command(*args), container=target.container
+            target.pod,
+            self.sentinel_command(*args),
+            container=target.container,
+            timeout=timeout,
         )
 
     def _first_answer(self, *args: str) -> tuple[SentinelTarget, str]:

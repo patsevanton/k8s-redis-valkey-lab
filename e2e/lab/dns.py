@@ -1,0 +1,319 @@
+"""CoreDNS, NodeLocal DNSCache и фоновая проба — то, чем меряется DNS-окно.
+
+DNS-матрица меряет не вариант, а платформу: сколько длится окно, когда имена
+не резолвятся. Поэтому управление аддонами и проба живут здесь, а не в
+адаптерах: адаптер знает про Sentinel своего варианта, но не про CoreDNS.
+Ничего специфичного для варианта в этом модуле нет — проба принимает функцию,
+которая умеет спросить под.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from .cluster import Kube
+from .models import LabError
+
+KUBE_SYSTEM = "kube-system"
+COREDNS_SELECTOR = "k8s-app=kube-dns"
+NODELOCAL_SELECTOR = "k8s-app=node-local-dns"
+# Адрес из официального манифеста NodeLocal DNSCache: link-local, его слушает
+# под на каждом узле, а не сервис kube-dns.
+NODELOCAL_DNS_IP = "169.254.20.10"
+NODELOCAL_MANIFEST_ENV = "E2E_NODELOCALDNS_MANIFEST"
+
+
+@dataclass(frozen=True)
+class CoreDnsState:
+    """Сколько реплик CoreDNS реально работает и в каких зонах они стоят."""
+
+    replicas: int
+    zones: tuple[str, ...]
+
+    def matches(self, replicas: int, zones: Sequence[str] | None = None) -> bool:
+        if self.replicas != replicas:
+            return False
+        return zones is None or set(self.zones) == set(zones)
+
+
+class CoreDns:
+    """Реплики CoreDNS в `kube-system`: масштаб, раскладка, кратковременный отказ."""
+
+    def __init__(self, kube: Kube, *, deployment: str = "coredns") -> None:
+        self.kube = kube
+        self.deployment = deployment
+
+    def pods(self):
+        return self.kube.get_pods(COREDNS_SELECTOR, namespace=KUBE_SYSTEM)
+
+    def state(self) -> CoreDnsState:
+        zones = self.kube.node_zones()
+        pods = self.pods()
+        return CoreDnsState(
+            replicas=len(pods),
+            zones=tuple(sorted({zones[pod.node] for pod in pods if pod.node in zones})),
+        )
+
+    def replicas(self) -> int:
+        """Заданное число реплик из `spec`, а не фактическое: для возврата scale."""
+
+        deployment = self.kube.get_object("deployment", self.deployment, namespace=KUBE_SYSTEM)
+        return int(deployment.get("spec", {}).get("replicas", 0))
+
+    def set_replicas(self, replicas: int) -> None:
+        self.kube.run(
+            self.kube.base(KUBE_SYSTEM)
+            + ["scale", "deployment", self.deployment, f"--replicas={replicas}"]
+        )
+
+    def wait_replicas(self, replicas: int, *, timeout_s: float = 120) -> CoreDnsState:
+        deadline = time.monotonic() + timeout_s
+        while True:
+            state = self.state()
+            if state.replicas == replicas:
+                return state
+            if time.monotonic() > deadline:
+                raise LabError(
+                    f"CoreDNS не вышел на {replicas} реплик за {timeout_s:.0f} с: "
+                    f"фактически {state.replicas}, зоны {state.zones}"
+                )
+            time.sleep(1)
+
+    @contextmanager
+    def outage(self, *, seconds: float, timeout_s: float = 120) -> Iterator[None]:
+        """Погасить все поды CoreDNS на `seconds`, не трогая узлы и данные.
+
+        Исходное число реплик возвращается в `finally`, даже если проба упала.
+        Если managed-контрол вернёт реплики раньше срока, окно окажется короче
+        заданного — фактическое состояние после опыта пишется в отчёт.
+        """
+
+        original = self.replicas()
+        if original == 0:
+            raise LabError("у CoreDNS ноль реплик до опыта: масштаб сломан раньше сценария")
+        self.set_replicas(0)
+        try:
+            self.wait_replicas(0, timeout_s=timeout_s)
+            time.sleep(seconds)
+            yield
+        finally:
+            self.set_replicas(original)
+            self.wait_replicas(original, timeout_s=timeout_s)
+
+
+class NodeLocalDns:
+    """NodeLocal DNSCache: включение и выключение официальным манифестом.
+
+    Манифест не скачивается из сети: apply из интернета сделал бы результат
+    зависимым от доступности GitHub, а версию аддона — от дня прогона. Путь к
+    локальной копии `nodelocaldns.yaml` задаёт `E2E_NODELOCALDNS_MANIFEST`.
+    """
+
+    def __init__(self, kube: Kube) -> None:
+        self.kube = kube
+
+    def installed(self) -> bool:
+        return bool(self.kube.get_pods(NODELOCAL_SELECTOR, namespace=KUBE_SYSTEM))
+
+    def manifest_path(self) -> Path:
+        raw = os.environ.get(NODELOCAL_MANIFEST_ENV, "").strip()
+        if not raw:
+            raise LabError(
+                f"для ячейки с NodeLocal DNSCache нужен {NODELOCAL_MANIFEST_ENV} "
+                f"с локальной копией nodelocaldns.yaml"
+            )
+        path = Path(raw)
+        if not path.is_file():
+            raise LabError(f"{NODELOCAL_MANIFEST_ENV}={raw}: файла нет")
+        return path
+
+    def _render(self, path: Path) -> str:
+        service = self.kube.get_object("service", "kube-dns", namespace=KUBE_SYSTEM)
+        cluster_ip = service.get("spec", {}).get("clusterIP", "")
+        if not cluster_ip:
+            raise LabError("у сервиса kube-dns нет clusterIP: подставлять в манифест нечего")
+        text = path.read_text(encoding="utf-8")
+        return text.replace("__PILLAR__LOCAL__DNS__", NODELOCAL_DNS_IP).replace(
+            "__PILLAR__DNS__SERVER__", cluster_ip
+        )
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Привести аддон к нужному состоянию; повторный вызов ничего не делает."""
+
+        if enabled == self.installed():
+            return
+        rendered = self._render(self.manifest_path())
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".yaml", delete=False, encoding="utf-8"
+        ) as handle:
+            handle.write(rendered)
+            temp = Path(handle.name)
+        try:
+            if enabled:
+                self.kube.apply(str(temp))
+                self.kube.wait_pods_ready(NODELOCAL_SELECTOR, timeout_s=180, namespace=KUBE_SYSTEM)
+            else:
+                self.kube.delete_file(str(temp))
+                self._wait_absent()
+        finally:
+            temp.unlink(missing_ok=True)
+
+    def _wait_absent(self, *, timeout_s: float = 120) -> None:
+        deadline = time.monotonic() + timeout_s
+        while self.installed():
+            if time.monotonic() > deadline:
+                raise LabError(f"поды NodeLocal DNSCache не удалились за {timeout_s:.0f} с")
+            time.sleep(1)
+
+
+@dataclass(frozen=True)
+class ProbeSample:
+    """Один вызов пробы: когда, получилось ли, сколько занял и что ответили."""
+
+    at: float
+    ok: bool
+    latency_s: float
+    value: str | None = None
+
+
+class CommandProbe:
+    """Фоновая проба: каждые `interval_s` спрашивает под, пока не остановят.
+
+    Поды, ушедшие вместе с зоной, из пробы исключаются снаружи: их отказ —
+    это отказ варианта, а не DNS. Таймаут одного вызова задаёт вызывающая
+    сторона (в `Kube.exec`), здесь он только для текста ошибки.
+    """
+
+    def __init__(
+        self,
+        ask: Callable[[str], str],
+        pods: Sequence[str],
+        *,
+        interval_s: float = 0.2,
+        timeout_s: float = 1.0,
+    ) -> None:
+        self.ask = ask
+        self.pods = list(pods)
+        self.interval_s = interval_s
+        self.timeout_s = timeout_s
+        self.samples: list[ProbeSample] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="dns-probe", daemon=True)
+
+    def start(self) -> None:
+        if not self.pods:
+            raise LabError("проба без подов: все поды варианта на отказавшем узле")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=self.timeout_s + 5)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            self.samples.append(self._sample_once())
+            self._stop.wait(self.interval_s)
+
+    def _sample_once(self) -> ProbeSample:
+        started = time.monotonic()
+        value: str | None = None
+        for pod in self.pods:
+            try:
+                value = self.ask(pod)
+            except Exception:  # noqa: BLE001 — проба считает любой отказ падением
+                value = None
+            if value is not None:
+                break
+        return ProbeSample(
+            at=started,
+            ok=value is not None,
+            latency_s=round(time.monotonic() - started, 3),
+            value=value,
+        )
+
+
+class QuorumWatch:
+    """Раз в секунду снимает число ответивших Sentinel: минимум за время отказа.
+
+    Отдельный класс, а не подкласс `CommandProbe`: здесь нет выбора пода,
+    вопрос один и тот же — сколько Sentinel договорились прямо сейчас.
+    """
+
+    def __init__(
+        self,
+        ask: Callable[[], int | None],
+        *,
+        interval_s: float = 1.0,
+        timeout_s: float = 5.0,
+    ) -> None:
+        self.ask = ask
+        self.interval_s = interval_s
+        self.timeout_s = timeout_s
+        self.samples: list[ProbeSample] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="quorum-watch", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=self.timeout_s + 5)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            self.samples.append(self._sample_once())
+            self._stop.wait(self.interval_s)
+
+    def _sample_once(self) -> ProbeSample:
+        started = time.monotonic()
+        value: int | None = None
+        try:
+            value = self.ask()
+        except Exception:  # noqa: BLE001 — во время отказа health() законно падает
+            value = None
+        return ProbeSample(
+            at=started,
+            ok=value is not None,
+            latency_s=round(time.monotonic() - started, 3),
+            value=None if value is None else str(value),
+        )
+
+    def minimum(self) -> int | None:
+        values = [int(sample.value) for sample in self.samples if sample.ok and sample.value]
+        return min(values) if values else None
+
+
+def outage_window(samples: Sequence[ProbeSample]) -> float | None:
+    """Первое падение → первый успех после него.
+
+    `0.0` — проба не падала ни разу, `None` — падала до конца измерения.
+    """
+
+    failed = next((sample for sample in samples if not sample.ok), None)
+    if failed is None:
+        return 0.0
+    for sample in samples:
+        if sample.ok and sample.at > failed.at:
+            return round(sample.at - failed.at, 1)
+    return None
+
+
+def first_change(samples: Sequence[ProbeSample]) -> float | None:
+    """Сколько прошло от первого успешного ответа до первого другого адреса."""
+
+    initial = next((sample.value for sample in samples if sample.ok), None)
+    if initial is None:
+        return None
+    started = next(sample.at for sample in samples if sample.ok)
+    for sample in samples:
+        if sample.ok and sample.value and sample.value != initial and sample.at > started:
+            return round(sample.at - started, 1)
+    return None

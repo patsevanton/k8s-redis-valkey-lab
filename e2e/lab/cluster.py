@@ -139,6 +139,15 @@ class Kube:
             ["-n", namespace] if namespace else []
         )
 
+    def run(self, args: Sequence[str], *, timeout: float | None = None) -> str:
+        """Произвольная команда тем же runner: `scale`, `patch`, `top`.
+
+        Отдельный метод, а не прямой `_run`, чтобы сценарии не зависели от
+        внутренней сигнатуры обёртки.
+        """
+
+        return self._run(args, timeout=timeout)
+
     def exec(
         self,
         pod: str,
@@ -146,6 +155,7 @@ class Kube:
         *,
         container: str | None = None,
         namespace: str | None = None,
+        timeout: float | None = None,
     ) -> str:
         return self._run(
             exec_argv(
@@ -154,7 +164,8 @@ class Kube:
                 pod=pod,
                 command=command,
                 container=container,
-            )
+            ),
+            timeout=timeout,
         ).strip()
 
     def get_pods(self, selector: str, *, namespace: str | None = None) -> list[Pod]:
@@ -234,19 +245,24 @@ class Kube:
         return self._run([self.helm_bin, *args])
 
     def wait_pods_ready(
-        self, selector: str, *, timeout_s: float = 300, expected: int | None = None
+        self,
+        selector: str,
+        *,
+        timeout_s: float = 300,
+        expected: int | None = None,
+        namespace: str | None = None,
     ) -> list[Pod]:
         """Дождаться Ready всех подов; `expected` — сколько их должно быть.
 
         Проверять только «все существующие поды Ready» мало: StatefulSet
         создаёт поды по одному, и первый же Ready под проходит проверку,
         пока остальные ещё не появились. Установка тогда фиксирует половину
-        варианта как готовый стенд.
+        варианта как готовый стенд. `namespace` нужен аддонам в `kube-system`.
         """
 
         deadline = time.monotonic() + timeout_s
         while True:
-            pods = self.get_pods(selector)
+            pods = self.get_pods(selector, namespace=namespace)
             enough = expected is None or len(pods) >= expected
             if pods and enough and all(p.ready for p in pods):
                 return pods
