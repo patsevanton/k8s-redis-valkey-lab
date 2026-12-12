@@ -72,13 +72,13 @@ def test_markdown_table_columns_are_union_of_metrics() -> None:
 
 def test_add_variant_twice_keeps_scenarios() -> None:
     report = _report()
-    report.add_variant("redis-cloudpirates", chart="0.42.1")
+    report.add_variant("redis-cloudpirates", chart="0.42.3")
     report.record(
         "redis-cloudpirates",
         "install",
         ScenarioResult(status="pass", metrics={"pods": 3}),
     )
-    report.add_variant("redis-cloudpirates", chart="0.42.1")
+    report.add_variant("redis-cloudpirates", chart="0.42.3")
 
     scenarios = report.to_dict()["variants"]["redis-cloudpirates"]["scenarios"]
     assert "install" in scenarios
@@ -112,6 +112,35 @@ def test_dns_matrix_block() -> None:
 def test_unknown_status_rejected() -> None:
     with pytest.raises(ValueError):
         ScenarioResult(status="broken")  # type: ignore[arg-type]
+
+
+def test_merge_worker_shards() -> None:
+    """Части воркеров xdist сливаются, а не затирают друг друга."""
+
+    first = _report()
+    first.record("redis-cloudpirates", "install", ScenarioResult(status="pass", metrics={"pods": 3}))
+    second = Report({"id": "20261129T120000Z-abcdef"})
+    second.record(
+        "valkey-operator",
+        "install",
+        ScenarioResult(status="pass", metrics={"pods": 6}),
+    )
+
+    restored = Report.from_dict(json.loads(json.dumps(first.to_dict())))
+    restored.merge(second)
+    payload = restored.to_dict()
+    assert payload["variants"]["redis-cloudpirates"]["chart"] == "redis:0.42.0"
+    assert payload["variants"]["redis-cloudpirates"]["scenarios"]["install"]["metrics"]["pods"] == 3
+    assert payload["variants"]["valkey-operator"]["scenarios"]["install"]["metrics"]["pods"] == 6
+
+
+def test_merge_does_not_erase_known_description() -> None:
+    """Пустой чарт второго воркера не должен обнулить описание первого."""
+
+    report = _report()
+    report.merge(Report.from_dict({"variants": {"redis-cloudpirates": {"chart": None}}}))
+
+    assert report.to_dict()["variants"]["redis-cloudpirates"]["chart"] == "redis:0.42.0"
 
 
 def test_notes_only_when_set() -> None:

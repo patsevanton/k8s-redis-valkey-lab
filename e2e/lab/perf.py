@@ -647,13 +647,23 @@ class UsageSampler:
             return self._summary
 
 
-def bench_manifest(namespace: str, *, name: str, node: str, image: str = BENCH_IMAGE) -> dict[str, Any]:
+def bench_manifest(
+    namespace: str,
+    *,
+    name: str,
+    node: str,
+    image: str = BENCH_IMAGE,
+    instance: str = BENCH_PREFIX,
+) -> dict[str, Any]:
     """Под клиента, жёстко привязанный к узлу.
 
     Клиент ставится не на узел с мастером: замер с того же узла идёт через
     loopback и даёт в разы больше, чем замер из соседней зоны (в этом стенде —
     десятые доли миллисекунды против пяти). Тогда таблица сравнивала бы не
     движки, а то, куда случайно сел под клиента.
+
+    `instance` отделяет клиентов одного воркера от клиентов другого: при
+    параллельном прогоне уборка не должна удалять чужие поды.
     """
 
     return {
@@ -662,7 +672,7 @@ def bench_manifest(namespace: str, *, name: str, node: str, image: str = BENCH_I
         "metadata": {
             "name": name,
             "namespace": namespace,
-            "labels": BENCH_LABELS,
+            "labels": BENCH_LABELS | {"app.kubernetes.io/instance": instance},
         },
         "spec": {
             "restartPolicy": "Never",
@@ -687,23 +697,35 @@ def bench_manifest(namespace: str, *, name: str, node: str, image: str = BENCH_I
 
 
 def ensure_bench_pods(
-    kube: Kube, artifacts_dir: Path, node_zones: dict[str, str], image: str = BENCH_IMAGE
+    kube: Kube,
+    artifacts_dir: Path,
+    node_zones: dict[str, str],
+    image: str = BENCH_IMAGE,
+    prefix: str = BENCH_PREFIX,
 ) -> dict[str, str]:
     """Создать по поду клиента на каждый узел и дождаться Ready.
 
     `node_zones` — имя узла → зона, как их отдаёт `Kube.node_zones()`.
+    `prefix` отделяет клиентов этого прогона (или воркера xdist) от чужих:
+    уборка и имена подов не пересекаются с параллельным прогоном.
     Возвращает зона → имя пода: для каждого замера берётся клиент из другой
     зоны.
     """
 
     # Спецификация пода неизменяема, а имя клиента закреплено за индексом
-    # зоны: если на стенде остались клиенты прошлого прогона (например, с
-    # другим набором узлов), `apply` упадёт на смене `nodeName`. Поэтому
-    # сначала убираем всё, что помечено как клиент.
+    # зоны: если на стенде остались клиенты прошлого прогона с тем же
+    # префиксом (например, с другим набором узлов), `apply` упадёт на смене
+    # `nodeName`. Поэтому сначала убираем только свои клиенты.
     with suppress(Exception):  # уборка не должна ронять прогон
         run_command(
             kube.base()
-            + ["delete", "pod", "-l", "app.kubernetes.io/name=redis-benchmark", "--ignore-not-found"],
+            + [
+                "delete",
+                "pod",
+                "-l",
+                f"app.kubernetes.io/name=redis-benchmark,app.kubernetes.io/instance={prefix}",
+                "--ignore-not-found",
+            ],
             timeout=300,
         )
 
@@ -711,10 +733,12 @@ def ensure_bench_pods(
     pods: dict[str, str] = {}
     manifests: list[dict[str, Any]] = []
     for index, (zone, node) in enumerate(sorted(by_zone.items())):
-        name = f"{BENCH_PREFIX}-{index}"
+        name = f"{prefix}-{index}"
         pods[zone] = name
-        manifests.append(bench_manifest(kube.namespace, name=name, node=node, image=image))
-    path = artifacts_dir / f"{BENCH_PREFIX}-pods.yaml"
+        manifests.append(
+            bench_manifest(kube.namespace, name=name, node=node, image=image, instance=prefix)
+        )
+    path = artifacts_dir / f"{prefix}-pods.yaml"
     path.write_text(
         yaml.safe_dump_all(manifests, allow_unicode=True, sort_keys=False),
         encoding="utf-8",

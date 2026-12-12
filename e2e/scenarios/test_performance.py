@@ -27,6 +27,7 @@ import pytest
 
 from lab.models import LabError
 from lab.perf import (
+    BENCH_PREFIX,
     LATENCY_REQUESTS,
     PROFILES,
     Benchmark,
@@ -171,9 +172,17 @@ def _flush(variant: Variant, bench_pods: dict[str, str]) -> None:
         redis_cli(variant.kube, bench, host, port, "FLUSHALL")
 
 
+def _bench_prefix() -> str:
+    """Клиенты воркера xdist не должны совпадать по имени и метке с чужими."""
+
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    return f"{BENCH_PREFIX}-{worker}" if worker else BENCH_PREFIX
+
+
 @pytest.fixture(scope="session")
 def bench_pods(kube, artifacts_dir: Path) -> dict[str, str]:
-    pods = ensure_bench_pods(kube, artifacts_dir, kube.node_zones())
+    prefix = _bench_prefix()
+    pods = ensure_bench_pods(kube, artifacts_dir, kube.node_zones(), prefix=prefix)
     yield pods
     remove_bench_pods(kube, pods)
 

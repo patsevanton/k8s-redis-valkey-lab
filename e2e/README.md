@@ -65,12 +65,22 @@ python3 -m checks.render
 cd e2e
 pytest -m cluster                       # все четыре варианта
 pytest -m cluster --variant redis-cloudpirates
-pytest -m "cluster and not destructive" -n 5  # параллельно, без drain
+pytest -m "cluster and not destructive and not performance" -n 5 --dist loadgroup  # параллельно, без drain и замеров
 E2E_ALLOW_DESTRUCTIVE=1 pytest -m cluster -k drain  # только drain, последовательно
 ```
 
+`--dist loadgroup` обязателен: сценарии одного варианта помечены группой
+`xdist_group`, и только loadgroup держит их в одном воркере. Иначе install,
+failover и performance одного варианта идут в разных процессах, каждый ставит
+тот же релиз, и `helm upgrade --install` падает с `release: already exists`.
+Performance в параллельный прогон не входит: замеры четырёх вариантов на общих
+узлах сравнивали бы расписание, а не движки.
+
 Сценарии ставят вариант сами (`helm upgrade --install` или CR оператора), затем
 пишут в `artifacts/<run-id>/report.json` и `report.md`. Каталог в `.gitignore`.
+При параллельном прогоне каждый воркер пишет свою часть `report-<worker>.json`,
+а контроллер сливает их в общий отчёт после завершения: иначе в `report.json`
+остались бы сценарии только последнего воркера.
 
 Параметры окружения:
 

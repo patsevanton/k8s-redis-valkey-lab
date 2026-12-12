@@ -117,6 +117,49 @@ class Report:
     def variants(self) -> dict[str, dict[str, Any]]:
         return self._variants
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Report:
+        """Восстановить отчёт из JSON: так воркеры xdist отдают свою часть."""
+
+        report = cls(data.get("run") or {})
+        report._absorb(data.get("variants") or {}, data.get("dns_matrix") or [])
+        return report
+
+    def merge(self, other: Report) -> None:
+        """Слить часть другого воркера: сценарии и DNS-ячейки дополняются."""
+
+        self._absorb(other._variants, other._dns_cells)
+
+    def _absorb(
+        self, variants: Mapping[str, Mapping[str, Any]], dns_cells: Sequence[Mapping[str, Any]]
+    ) -> None:
+        for name, info in variants.items():
+            entry = self._variants.setdefault(name, {"scenarios": {}})
+            # Пустое описание не должно затирать уже известное: чарт и образ
+            # пишет тот воркер, который ставил вариант, а другие про него
+            # знают только имя.
+            entry.update(
+                {
+                    key: value
+                    for key, value in info.items()
+                    if value is not None and key != "scenarios"
+                }
+            )
+            entry.setdefault("scenarios", {}).update(info.get("scenarios") or {})
+        self._dns_cells.extend(dns_cells)
+
+    def write_shard(self, outdir: str | Path, worker: str) -> Path:
+        """Записать часть отчёта воркера: контроллер сольёт её в общий отчёт."""
+
+        out = Path(outdir)
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"report-{worker}.json"
+        path.write_text(
+            json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        return path
+
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {"run": dict(self._run), "variants": dict(self._variants)}
         if self._dns_cells:
