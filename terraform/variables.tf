@@ -74,14 +74,8 @@ variable "service_ipv4_range" {
   default     = "10.96.0.0/16"
 }
 
-variable "admin_cidrs" {
-  description = "Адреса, с которых доступны Kubernetes API, NodePort Traefik (Grafana и VMSingle) и, при allow_ssh_from_admin, SSH на узлы. Для стенда по умолчанию весь интернет — сузьте до своего IP."
-  type        = list(string)
-  default     = ["0.0.0.0/0"]
-}
-
 variable "allow_ssh_from_admin" {
-  description = "Открыть SSH (TCP 22) на узлы с адресов admin_cidrs."
+  description = "Открыть SSH (TCP 22) на узлы из интернета."
   type        = bool
   default     = false
 }

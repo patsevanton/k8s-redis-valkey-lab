@@ -66,7 +66,7 @@ resource "yandex_vpc_route_table" "nat" {
   }
 }
 
-# Группа безопасности мастера: API доступен администратору и узлам.
+# Группа безопасности мастера: API доступен из интернета и узлам.
 resource "yandex_vpc_security_group" "master" {
   name       = "${var.cluster_name}-master"
   folder_id  = local.folder_id
@@ -77,14 +77,14 @@ resource "yandex_vpc_security_group" "master" {
     description    = "Kubernetes API over TLS"
     protocol       = "TCP"
     port           = 443
-    v4_cidr_blocks = var.admin_cidrs
+    v4_cidr_blocks = ["0.0.0.0/0"]
   }
 
   ingress {
     description    = "Kubernetes API (6443)"
     protocol       = "TCP"
     port           = 6443
-    v4_cidr_blocks = var.admin_cidrs
+    v4_cidr_blocks = ["0.0.0.0/0"]
   }
 
   ingress {
@@ -132,21 +132,21 @@ resource "yandex_vpc_security_group" "nodes" {
   # проверки состояния проходят, а реальный трафик до пода не доходит.
   # NodePort выдаётся из диапазона 30000–32767.
   ingress {
-    description    = "NodePort services (Traefik) from admin networks"
+    description    = "NodePort services (Traefik) from the internet"
     protocol       = "TCP"
     from_port      = 30000
     to_port        = 32767
-    v4_cidr_blocks = var.admin_cidrs
+    v4_cidr_blocks = ["0.0.0.0/0"]
   }
 
   dynamic "ingress" {
     for_each = var.allow_ssh_from_admin ? [1] : []
 
     content {
-      description    = "SSH from admin networks"
+      description    = "SSH from the internet"
       protocol       = "TCP"
       port           = 22
-      v4_cidr_blocks = var.admin_cidrs
+      v4_cidr_blocks = ["0.0.0.0/0"]
     }
   }
 
