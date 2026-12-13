@@ -36,6 +36,30 @@
 # запрос идёт по пути с номером тенанта (/select/0/prometheus/...), поэтому
 # разовые запросы делаются port-forward'ом на под vmselect (см. README).
 
+# Control-plane Yandex Managed K8s (kube-controller-manager, kube-scheduler,
+# kube-etcd) недоступен для скрейпинга: мастер управляемый и живёт вне
+# кластера. С включённым скрейпом vmagent держит пустые таргеты и отдаёт
+# ScrapePoolHasNoTargets, а vmalert считает recording-правила по пустым данным
+# и зажигает RecordingRulesNoData. Поэтому скрейпы и их группы правил выключены.
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+
+defaultRules:
+  groups:
+    etcd:
+      enabled: false
+    kubernetes-system-scheduler:
+      enabled: false
+    kubernetes-system-controller-manager:
+      enabled: false
+    # Записи группы kube-scheduler.rules тоже неоткуда взять: скрейп выключен.
+    kube-scheduler.rules:
+      enabled: false
+
 victoria-metrics-operator:
   # Две реплики: активна одна (leader election через Lease), вторая берёт
   # управление при отказе зоны с лидером.
@@ -73,6 +97,14 @@ vmcluster:
       # результаты запроса и данные в хранилище расходятся, пока идёт слияние.
       extraArgs:
         dedup.minScrapeInterval: 30s
+        # Поиск выполняется на vmstorage, и дефолт search.maxConcurrentRequests=2
+        # отдаёт 429, как только Grafana и vmalert спрашивают параллельно:
+        # стенд гоняет test_performance, и вычисления теряются на ровном месте.
+        # 32 параллельных запроса на три vmstorage — с запасом для стенда
+        # и без выедания CPU у замеров.
+        search.maxConcurrentRequests: "32"
+        search.maxQueueDuration: "30s"
+        search.maxUniqueTimeseries: "1000000"
       # minAvailable: 2 не даёт drain унести кворум: вытесняется одна
       # vmstorage, вторая копия данных остаётся доступной.
       podDisruptionBudget:
@@ -126,8 +158,18 @@ vmcluster:
       # dedup, равный scrapeInterval: 30s оставляет одну точку на серию за
       # интервал и не склеивает соседние скрейпы, потому что они разнесены
       # ровно на те же 30s.
+      # search.* на vmselect повторяют лимиты vmstorage: если слои расходятся,
+      # тяжёлый запрос режется на одном из них и цифры не совпадают.
+      # maxQueryDuration 300s вместо дефолтных 30s: панели Grafana смотрят
+      # неделю истории, и дефолт обрывает тяжёлый запрос на середине.
       extraArgs:
         dedup.minScrapeInterval: 30s
+        search.maxConcurrentRequests: "32"
+        search.maxQueueDuration: "30s"
+        search.maxQueryDuration: 300s
+        search.maxLabelsAPIDuration: 120s
+        search.maxUniqueTimeseries: "1000000"
+        search.maxWorkersPerQuery: "4"
       # Кэш запросов на отдельном диске: у чарта по умолчанию 2 ГиБ без класса,
       # то есть HDD. Для кэша хватает 1 ГиБ на SSD, как у остальных PVC.
       storage:
@@ -160,6 +202,14 @@ vmcluster:
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: vminsert
+      # maxConcurrentInserts задан явно: Go выставляет GOMAXPROCS по cgroup-лимиту
+      # CPU, а дефолт очереди вставки считается от него. При лимите 200m очередь
+      # получается крошечной, и всплеск записи после failover (полная
+      # перезапись AOF у нескольких подов сразу) упирается в неё. 32 вставки
+      # и минута очереди переживают этот всплеск без потери точек.
+      extraArgs:
+        maxConcurrentInserts: "32"
+        insert.maxQueueDuration: "1m"
       resources:
         requests:
           cpu: 50m
