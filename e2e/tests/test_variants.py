@@ -33,6 +33,7 @@ class FakeKube:
         *,
         container: str | None = None,
         namespace: str | None = None,
+        timeout: float | None = None,
     ) -> str:
         text = " ".join(command)
         for key, response in self.responses.items():
@@ -101,6 +102,31 @@ port
     adapter = create("redis-cloudpirates", FakeKube(_pods("redis-cloudpirates"), responses))
     assert isinstance(adapter, SentinelVariant)
     return adapter
+
+
+def test_sentinel_pods_follow_sentinel_selector() -> None:
+    """У официального чарта Sentinel — отдельные поды, а не поды с данными.
+
+    DNS-матрица строит пробы по `sentinel_pods()`: если взять `data_pods()`,
+    у valkey-official пересечение с `sentinel_targets()` пустое и проба
+    падает «все поды варианта на отказавшем узле».
+    """
+
+    spec = SPECS["valkey-official"]
+    assert spec.sentinel_selector
+    data = _pods("valkey-official", node="node-a")
+    sentinels = _pods("valkey-official-sentinel", node="node-b")
+
+    class SelectorKube(FakeKube):
+        def get_pods(self, selector: str, *, namespace: str | None = None) -> list[Pod]:
+            return sentinels if selector == spec.sentinel_selector else data
+
+    variant = create("valkey-official", SelectorKube(data, {}))
+    assert isinstance(variant, SentinelVariant)
+    assert [pod.name for pod in variant.sentinel_pods()] == [pod.name for pod in sentinels]
+    assert [target.pod for target in variant.sentinel_targets()] == [
+        pod.name for pod in sentinels
+    ]
 
 
 def test_registry_has_all_four_variants() -> None:

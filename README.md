@@ -504,7 +504,7 @@ spec:
 
 `redis_exporter` включён у всех четырёх вариантов, но сам по себе метрики не сохраняет: нужен скрейпер и хранилище. В стенде эту роль выполняет [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.100.2: оператор VictoriaMetrics, VMCluster, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics и node-exporter. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`, а не VMSingle: диск `yc-network-ssd` зональный, и единственная копия метрик умирала бы вместе со своей зоной ровно в том сценарии, который стенд и меряет. Grafana открыта через [Traefik](https://github.com/traefik/traefik-helm-chart) 43.2.0 по адресу `grafana.<IP>.sslip.io`, где `IP` — публичный адрес балансировщика Traefik, а `sslip.io` резолвит любое имя с IP внутри в этот IP без делегирования зоны.
 
-Стек не входит в сравнение четырёх вариантов и на их конфигурацию не влияет: он только снимает метрики. Постоянных подов добавляется двадцать два: две реплики оператора, три vmstorage, три vmselect, две vminsert, две реплики VMAgent, VMAlert, Alertmanager, Grafana, две реплики kube-state-metrics, node-exporter на каждом узле (3) и две реплики Traefik. VMAgent и kube-state-metrics стоят в двух репликах с зональным spread (`DoNotSchedule`) и PDB `minAvailable: 1`: отказ зоны уносит одну копию, вторая продолжает сбор. Дубли двух VMAgent схлопывает `dedup.minScrapeInterval: 30s` на vmselect и vmstorage — это значение upstream советует для HA-пары, и оно же покрывает `replicationFactor: 3`. У kube-state-metrics шардинга нет: `kube_*` приходят двумя сериями с разным `instance`, dedup их не схлопывает, поэтому `sum()`/`count()` по kube-метрикам считают объекты дважды — плата за полный набор метрик при потере пода. В requests это около 1 vCPU и 2,4 ГиБ, а дисков — 34 ГиБ: vmstorage по 10 ГиБ на зону, по 1 ГиБ на кэш vmselect и 1 ГиБ у Grafana. На замерах производительности фоновые скрейпы, Grafana и VMAlert дают дополнительную нагрузку — для чистых замеров стек лучше снять. CRD для Prometheus-совместимых объектов ставит отдельный чарт `prometheus-operator-crds`: оператор VictoriaMetrics по умолчанию конвертирует `ServiceMonitor`, `PodMonitor` и `PrometheusRule` из `monitoring.coreos.com` и без этих CRD пишет ошибки discovery в лог.
+Стек не входит в сравнение четырёх вариантов и на их конфигурацию не влияет: он только снимает метрики. Постоянных подов добавляется двадцать два: две реплики оператора, три vmstorage, три vmselect, две vminsert, две реплики VMAgent, VMAlert, Alertmanager, Grafana, две реплики kube-state-metrics, node-exporter на каждом узле (3) и две реплики Traefik. VMAgent и kube-state-metrics стоят в двух репликах с зональным spread (`DoNotSchedule`) и PDB `minAvailable: 1`: отказ зоны уносит одну копию, вторая продолжает сбор. Дубли двух VMAgent схлопывает `dedup.minScrapeInterval: 30s` на vmselect и vmstorage — это значение upstream советует для HA-пары, и оно же покрывает `replicationFactor: 3`. У kube-state-metrics шардинга нет: обе реплики отдают весь набор `kube_*`, поэтому отказ зоны не уносит часть метрик. Дублей при этом нет: при скрейпе снимаются лейблы, которые добавляет скрейпер и которые у реплик разные, — `instance` (адрес пода) и `pod` (имя пода KSM), после чего `dedup.minScrapeInterval: 30s` оставляет одну точку на интервал. Собственные лейблы метрик целы: `pod` у `kube_pod_info` — имя объекта из самого KSM, а `relabelConfigs` правят таргет до чтения метрик. Проверено на стенде: `count by (node) (kube_node_info)` даёт по одной серии на узел, `count(kube_node_info)` = 3, `count(kube_pod_info)` = 147 — столько же подов в кластере; в окне отказа узла `kube_node_info` продолжает приходить по две точки в минуту. В requests это около 1 vCPU и 2,4 ГиБ, а дисков — 34 ГиБ: vmstorage по 10 ГиБ на зону, по 1 ГиБ на кэш vmselect и 1 ГиБ у Grafana. На замерах производительности фоновые скрейпы, Grafana и VMAlert дают дополнительную нагрузку — для чистых замеров стек лучше снять. CRD для Prometheus-совместимых объектов ставит отдельный чарт `prometheus-operator-crds`: оператор VictoriaMetrics по умолчанию конвертирует `ServiceMonitor`, `PodMonitor` и `PrometheusRule` из `monitoring.coreos.com` и без этих CRD пишет ошибки discovery в лог.
 
 Скрейпы control-plane в `helm/victoriametrics/values.yaml` выключены (`kubeControllerManager`, `kubeScheduler`, `kubeEtcd` и группы `defaultRules`): у Managed K8s метрики мастера недоступны, и включённые скрейпы давали `ScrapePoolHasNoTargets` и `RecordingRulesNoData` при живом мониторинге. Лимиты `search.*` (одновременные запросы, очередь, число серий, время запроса) и `maxConcurrentInserts` подняты относительно дефолтов: `maxConcurrentRequests: 2` отдавал 429, как только параллельно с `test_performance` открывались панели Grafana и считал VMAlert.
 
@@ -827,16 +827,17 @@ Sentinels`, и автоматический failover не авторизуетс
 ### Пропускная способность и задержка
 
 Замер `test_performance`, цифры ниже — из прогонов `stand-perf-main`,
-`stand-perf-tail` и `stand-perf-fixed` (2026-12-06) и `stand-perf-valkey-official-20261213`,
-`stand-perf-redis-groundhog2k-20261213`, `stand-perf-valkey-operator-saturation-20261213`
-(2026-12-13) на стенде из трёх узлов по 4 vCPU / 32 ГБ. Набор из девяти
-профилей: `pipeline-64b`, `pipeline-1kb`, `mixed-1kb`, `pipeline-8kb`,
-`payload-20kb`, `payload-100kb`, `payload-120kb`, `latency-1kb` и
-`saturation-1kb`. У `redis-cloudpirates` и `valkey-operator` восемь профилей
-сняты 2026-12-06, девятый (`saturation-1kb`) у кластера доснят 2026-12-13;
-`valkey-official` и `redis-groundhog2k` прогнаны целиком 2026-12-13. Прогоны
-2026-12-13 шли со снятым мониторингом: Grafana, VMAlert и скрейпы дают
-дополнительную нагрузку и мешают сравнивать движки.
+`stand-perf-tail` и `stand-perf-fixed` (2026-12-06) и
+`stand-perf-valkey-official-20261213`, `stand-perf-redis-groundhog2k-20261213`,
+`stand-perf-valkey-operator-saturation-20261213` (2026-12-13) на стенде из трёх
+узлов по 4 vCPU / 32 ГБ. Набор из девяти профилей: `pipeline-64b`,
+`pipeline-1kb`, `mixed-1kb`, `pipeline-8kb`, `payload-20kb`, `payload-100kb`,
+`payload-120kb`, `latency-1kb` и `saturation-1kb`. У `redis-cloudpirates` все
+девять профилей сняты 2026-12-06; у `valkey-operator` тогда же сняты восемь,
+девятый (`saturation-1kb`) доснят 2026-12-13; `valkey-official` и
+`redis-groundhog2k` прогнаны целиком 2026-12-13. Прогоны 2026-12-13 шли со
+снятым мониторингом: Grafana, VMAlert и скрейпы дают дополнительную нагрузку
+и мешают сравнивать движки.
 Клиент — `redis-benchmark` с закреплённым образом Redis 8.12.2, один и тот же
 для Redis и Valkey: иначе сравнивались бы не движки, а версии протокола.
 Клиентские поды стоят на всех трёх узлах, а каждый мастер меряется из соседней

@@ -24,6 +24,9 @@ from .models import LabError
 KUBE_SYSTEM = "kube-system"
 COREDNS_SELECTOR = "k8s-app=kube-dns"
 NODELOCAL_SELECTOR = "k8s-app=node-local-dns"
+# Аддон Managed K8s, который сам считает реплики CoreDNS по числу узлов:
+# без его остановки `scale --replicas=0` откатывается за несколько секунд.
+AUTOSCALER_DEPLOYMENT = "kube-dns-autoscaler"
 # Адрес из официального манифеста NodeLocal DNSCache: link-local, его слушает
 # под на каждом узле, а не сервис kube-dns.
 NODELOCAL_DNS_IP = "169.254.20.10"
@@ -73,6 +76,46 @@ class CoreDns:
             + ["scale", "deployment", self.deployment, f"--replicas={replicas}"]
         )
 
+    def autoscaler_replicas(self) -> int | None:
+        """Реплики `kube-dns-autoscaler` или None, если аддона нет.
+
+        Не на каждом кластере есть автоскейлер DNS: у обычного kubeadm его
+        нет, у Managed K8s есть. Отсутствие — не ошибка, тогда реплики
+        CoreDNS никто не откатывает.
+        """
+
+        try:
+            deployment = self.kube.get_object(
+                "deployment", AUTOSCALER_DEPLOYMENT, namespace=KUBE_SYSTEM
+            )
+        except LabError:
+            return None
+        return int(deployment.get("spec", {}).get("replicas", 0))
+
+    def set_autoscaler_replicas(self, replicas: int) -> None:
+        self.kube.run(
+            self.kube.base(KUBE_SYSTEM)
+            + ["scale", "deployment", AUTOSCALER_DEPLOYMENT, f"--replicas={replicas}"]
+        )
+
+    def wait_autoscaler_stopped(self, *, timeout_s: float = 60) -> None:
+        """Дождаться, пока под автоскейлера погаснет: иначе он вернёт реплики."""
+
+        deadline = time.monotonic() + timeout_s
+        while True:
+            deployment = self.kube.get_object(
+                "deployment", AUTOSCALER_DEPLOYMENT, namespace=KUBE_SYSTEM
+            )
+            available = int((deployment.get("status") or {}).get("availableReplicas", 0))
+            if available == 0:
+                return
+            if time.monotonic() > deadline:
+                raise LabError(
+                    f"{AUTOSCALER_DEPLOYMENT} не остановился за {timeout_s:.0f} с: "
+                    f"доступно {available} реплик"
+                )
+            time.sleep(1)
+
     def wait_replicas(self, replicas: int, *, timeout_s: float = 120) -> CoreDnsState:
         deadline = time.monotonic() + timeout_s
         while True:
@@ -90,6 +133,12 @@ class CoreDns:
     def outage(self, *, seconds: float, timeout_s: float = 120) -> Iterator[None]:
         """Погасить все поды CoreDNS на `seconds`, не трогая узлы и данные.
 
+        `kube-dns-autoscaler` пересчитывает реплики CoreDNS по числу узлов и
+        возвращает их через несколько секунд после `scale 0`: в прогоне
+        2026-12-13 CoreDNS вместо нуля реплик остался на двух. Поэтому
+        автоскейлер тоже гасится, а возвращается последним — после того как
+        CoreDNS поднялся на исходное число.
+
         Исходное число реплик возвращается в `finally`, даже если проба упала.
         Если managed-контрол вернёт реплики раньше срока, окно окажется короче
         заданного — фактическое состояние после опыта пишется в отчёт.
@@ -98,6 +147,10 @@ class CoreDns:
         original = self.replicas()
         if original == 0:
             raise LabError("у CoreDNS ноль реплик до опыта: масштаб сломан раньше сценария")
+        autoscaler = self.autoscaler_replicas()
+        if autoscaler:
+            self.set_autoscaler_replicas(0)
+            self.wait_autoscaler_stopped()
         self.set_replicas(0)
         try:
             self.wait_replicas(0, timeout_s=timeout_s)
@@ -106,6 +159,8 @@ class CoreDns:
         finally:
             self.set_replicas(original)
             self.wait_replicas(original, timeout_s=timeout_s)
+            if autoscaler:
+                self.set_autoscaler_replicas(autoscaler)
 
 
 class NodeLocalDns:

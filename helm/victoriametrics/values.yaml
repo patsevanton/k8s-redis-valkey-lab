@@ -300,13 +300,32 @@ grafana:
 
 kube-state-metrics:
   # Две полные реплики, без шардинга: обе отдают весь набор kube_*, поэтому
-  # потеря пода или зоны не уносит часть метрик. Цена — каждый kube_* приходит
-  # двумя сериями с разным instance (pod IP), dedup их не схлопывает, так что
-  # sum()/count() по kube_* считают объекты дважды. Self-метрики KSM
-  # (kube_state_metrics_*_total) у двух подов ещё и разные по значению, поэтому
-  # rate() по ним может дёргаться. Для Grafana по Redis это неважно, но в
-  # запросах по kube-метрикам это надо помнить.
+  # потеря пода или зоны не уносит часть метрик. Чтобы при этом не было
+  # дублей, у серий обеих реплик должен совпадать набор лейблов — иначе
+  # `dedup.minScrapeInterval` нечего схлопывать. Различаются они двумя
+  # лейблами, которые добавляет не KSM, а скрейп: `instance` (адрес пода) и
+  # `pod` (имя пода KSM). Оба убираются при скрейпе, см. vmScrape ниже.
+  # Собственные лейблы метрик при этом целы: `pod` у kube_pod_info — это имя
+  # объекта из самого KSM, а не пода-скрейпера, и `relabelConfigs` его не
+  # трогает (они применяются к таргету до чтения метрик).
+  # Self-метрики KSM (kube_state_metrics_*_total) отдаются на порту 8081,
+  # который чарт не скрейпит, поэтому rate() по ним в этом стеке не считается.
   replicas: 2
+  # endpoints заменяется целиком, поэтому `port: http` и `honorLabels` заданы
+  # явно. `uid`, `container_id` и `image_id` чарт выкидывает сам, `instance`
+  # добавлен к ним. `pod` убирается в `relabelConfigs`: это target-лейбл, у
+  # двух реплик он разный.
+  vmScrape:
+    spec:
+      endpoints:
+        - port: http
+          honorLabels: true
+          relabelConfigs:
+            - action: labeldrop
+              regex: pod
+          metricRelabelConfigs:
+            - action: labeldrop
+              regex: (uid|container_id|image_id|instance)
   # minAvailable: 1 не даёт drain унести обе реплики сразу.
   podDisruptionBudget:
     minAvailable: 1

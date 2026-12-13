@@ -11,6 +11,19 @@ from lab.cluster import Kube, run_command
 from lab.models import LabError
 
 
+def test_run_command_timeout_is_lab_error() -> None:
+    """Зависший `kubectl exec` — ошибка стенда, а не падение сценария.
+
+    TimeoutExpired не ловится обработкой LabError в test_performance, и один
+    зависший мастер ронял весь прогон вместо повтора профиля.
+    """
+
+    args = [sys.executable, "-c", "import time; time.sleep(5)"]
+    with pytest.raises(LabError) as raised:
+        run_command(args, timeout=0.2)
+    assert "не уложилась в 0 с" in str(raised.value)
+
+
 def test_run_command_prefers_stderr() -> None:
     args = [sys.executable, "-c", "import sys; sys.stderr.write('stderr text'); sys.exit(2)"]
     with pytest.raises(LabError) as raised:

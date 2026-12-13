@@ -18,6 +18,7 @@ NodeLocal DNSCache совпали с заданными: managed-аддон мо
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import shutil
 import time
@@ -46,7 +47,7 @@ from lab.stand import (
     stop_node,
 )
 from variants import SENTINEL_VARIANTS, create
-from variants.base import SentinelTarget, Variant
+from variants.base import SentinelTarget, SentinelVariant, Variant
 
 from .helpers import dump_artifact, env_float, env_int
 
@@ -58,9 +59,16 @@ NODE_LOCAL_CELLS = (False, True)
 CORE_DNS_REPLICAS = env_int("E2E_DNS_COREDNS_REPLICAS", 3)
 DNS_OUTAGE_S = env_float("E2E_DNS_OUTAGE_S", 180.0)
 PROBE_INTERVAL_S = env_float("E2E_DNS_PROBE_INTERVAL_S", 0.2)
-PROBE_TIMEOUT_S = env_float("E2E_DNS_PROBE_TIMEOUT_S", 1.0)
+# `kubectl exec` до пода идёт через API-сервер и на стенде занимает около
+# секунды (замер 2026-12-13: 0,96–1,12 с). Таймаут 1 с превращал пробу в
+# измерение задержки exec: у cloudpirates и valkey-official каждый вызов
+# «падал», и окно DNS получалось null без единого отказа DNS. Запас — на
+# очередь API-сервера при отказе узла.
+PROBE_TIMEOUT_S = env_float("E2E_DNS_PROBE_TIMEOUT_S", 5.0)
 RECOVERY_TIMEOUT_S = env_float("E2E_RECOVERY_TIMEOUT_S", 300.0)
 NODE_TIMEOUT_S = env_float("E2E_DNS_NODE_TIMEOUT_S", 900.0)
+# Сколько наблюдать отказ, прежде чем признать, что DNS его пережил.
+QUIET_AFTER_S = env_float("E2E_DNS_QUIET_AFTER_S", 120.0)
 
 
 def _installed_variants(kube: Kube) -> list[Variant]:
@@ -74,9 +82,19 @@ def _restart_data_pods(variant: Variant) -> None:
     замер — поды продолжат ходить по старой конфигурации DNS.
     """
 
-    for pod in variant.data_pods():
-        variant.restart_pod(pod.name)
-    variant.wait_ready(timeout_s=RECOVERY_TIMEOUT_S)
+    # У официального чарта Valkey Sentinel — отдельный StatefulSet, и его
+    # `resolv.conf` тоже читается при старте: без пересоздания этих подов
+    # ячейка с NodeLocal DNSCache мерила бы старую конфигурацию DNS.
+    names = {pod.name for pod in variant.data_pods()} | {
+        pod.name for pod in variant.sentinel_pods()
+    }
+    for name in sorted(names):
+        variant.restart_pod(name)
+        # Ждём вариант после каждого пода: одновременный рестарт всех Sentinel
+        # оставлял их с разными мастерами (прогон 2026-12-13, valkey-official:
+        # один считал мастером valkey-official-1, два других — 0), и
+        # `master_agreement` не сходился за 300 с.
+        variant.wait_ready(timeout_s=RECOVERY_TIMEOUT_S)
 
 
 def _zone(kube: Kube, node: str) -> str:
@@ -90,22 +108,47 @@ def _node_with_coredns(coredns: CoreDns) -> str:
     raise LabError("не нашёл под CoreDNS с узлом: останавливать нечего")
 
 
+def _is_ip(address: str) -> bool:
+    try:
+        ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return True
+
+
 def _ask(variant: Variant, targets: Mapping[str, SentinelTarget]) -> Callable[[str], str]:
     group = str(variant.spec.master_group)
 
     def ask(pod: str) -> str:
-        return variant.ask_sentinel(
-            targets[pod],
+        target = targets[pod]
+        answer = variant.ask_sentinel(
+            target,
             "SENTINEL",
             "get-master-addr-by-name",
             group,
             timeout=PROBE_TIMEOUT_S,
         )
+        address = answer.splitlines()[0].strip() if answer else ""
+        # Sentinel отдаёт клиенту адрес мастера. Если это имя, клиент
+        # разрешает его через CoreDNS на каждом подключении, и отказ DNS
+        # рвёт соединение, даже когда сам Sentinel отвечает. Адрес-IP
+        # разрешать не нужно: groundhog2k анонсирует по IP, и DNS ему не
+        # нужен. Проверка идёт в том же поде и контейнере, что и запрос.
+        if address and not _is_ip(address):
+            variant.kube.exec(
+                target.pod,
+                ["getent", "hosts", address],
+                container=target.container,
+                timeout=PROBE_TIMEOUT_S,
+            )
+        return answer
 
     return ask
 
 
-def _quorum(variant: Variant, targets: Mapping[str, SentinelTarget], pods: list[str]) -> Callable[[], int | None]:
+def _quorum(
+    variant: Variant, targets: Mapping[str, SentinelTarget], pods: list[str]
+) -> Callable[[], int | None]:
     """Сколько Sentinel считают себя живыми: максимум из ответов `ckquorum`."""
 
     group = str(variant.spec.master_group)
@@ -134,12 +177,35 @@ def _failed_and_recovered(probe: CommandProbe) -> bool:
     return bool(samples) and samples[-1].ok and any(not sample.ok for sample in samples)
 
 
-def _wait_outage_and_recovery(probes: Mapping[str, tuple[CommandProbe, QuorumWatch]], *, timeout_s: float) -> bool:
-    """Дождаться, пока все пробы увидят отказ и снова ответят."""
+def _answers(probe: CommandProbe) -> bool:
+    return bool(probe.samples) and probe.samples[-1].ok
 
-    deadline = time.monotonic() + timeout_s
+
+def _wait_outage_and_recovery(
+    probes: Mapping[str, tuple[CommandProbe, QuorumWatch]],
+    *,
+    timeout_s: float,
+    quiet_after_s: float | None = None,
+) -> bool:
+    """Дождаться конца окна отказа.
+
+    Полный цикл — все пробы увидели отказ и снова отвечают. Второй выход
+    нужен, когда отказа не было вовсе: отказ зоны не обязан ломать DNS, если
+    реплики CoreDNS стоят в других зонах, а Sentinel с анонсом по IP вообще
+    не ходят в DNS. Тогда после `quiet_after_s` наблюдения и живых пробах
+    окно равно нулю — ждать 15 минут нечего.
+    """
+
+    started = time.monotonic()
+    deadline = started + timeout_s
     while time.monotonic() < deadline:
         if probes and all(_failed_and_recovered(probe) for probe, _ in probes.values()):
+            return True
+        if (
+            quiet_after_s is not None
+            and time.monotonic() - started >= quiet_after_s
+            and all(_answers(probe) for probe, _ in probes.values())
+        ):
             return True
         time.sleep(1)
     return False
@@ -151,6 +217,35 @@ def _wait_node_up(kube: Kube, node: str) -> None:
         if time.monotonic() > deadline:
             raise LabError(f"узел {node} не вернулся в Ready за {NODE_TIMEOUT_S:.0f} с")
         time.sleep(2)
+
+
+def _probe_pods(
+    variant: SentinelVariant,
+    targets: Mapping[str, SentinelTarget],
+    *,
+    stopped_node: str,
+) -> list[str]:
+    """Поды для пробы: живые и не под мастера.
+
+    Под мастера исключается, потому что своё полное имя он разрешает из
+    `/etc/hosts`, и `getent hosts` не идёт в CoreDNS. Проба из него давала
+    нулевое окно при выключенном CoreDNS (прогон 2026-12-13: cloudpirates
+    показал 0,0 с, а valkey-official с отдельными подами Sentinel — 211 с).
+    Если живых подов кроме мастера нет, мастер остаётся: лучше измерить
+    хотя бы доступность Sentinel.
+    """
+
+    candidates = [
+        pod.name
+        for pod in variant.sentinel_pods()
+        if pod.node != stopped_node and pod.name in targets
+    ]
+    try:
+        master_pod = variant.master().pod
+    except LabError:
+        return candidates
+    without_master = [name for name in candidates if name != master_pod]
+    return without_master or candidates
 
 
 def _run_cell(
@@ -168,10 +263,22 @@ def _run_cell(
 
     original_replicas = coredns.replicas()
     node_local_before = node_local.installed()
+    # Перезапуск подов нужен только когда меняется DNS-конфигурация: он
+    # перечитывает `resolv.conf` при старте. В ячейке «без NodeLocal» при
+    # исходном «без NodeLocal» менять нечего, и лишний рестарт всех подов
+    # только добавляет риск раскола Sentinel.
+    restart_needed = node_local_before != node_local_dns
+    # Автоскейлер DNS считает реплики по числу узлов и на время ячейки
+    # отключается: иначе он возвращает свои две реплики поверх трёх, которые
+    # ставит матрица, и часть ячеек меряет не то состояние.
+    autoscaler_replicas = coredns.autoscaler_replicas()
     stopped_node = ""
     probes: dict[str, tuple[CommandProbe, QuorumWatch]] = {}
     cell_result: dict = {"outage": outage, "node_local_dns": node_local_dns}
     try:
+        if autoscaler_replicas:
+            coredns.set_autoscaler_replicas(0)
+            coredns.wait_autoscaler_stopped()
         coredns.set_replicas(CORE_DNS_REPLICAS)
         state = coredns.wait_replicas(CORE_DNS_REPLICAS)
         if outage == "zone":
@@ -187,16 +294,13 @@ def _run_cell(
             valid=valid,
         )
 
-        for variant in variants:
-            _restart_data_pods(variant)
+        if restart_needed:
+            for variant in variants:
+                _restart_data_pods(variant)
 
         for variant in variants:
             targets = {target.pod: target for target in variant.sentinel_targets()}
-            pods = [
-                pod.name
-                for pod in variant.data_pods()
-                if pod.node != stopped_node and pod.name in targets
-            ]
+            pods = _probe_pods(variant, targets, stopped_node=stopped_node)
             probe = CommandProbe(
                 _ask(variant, targets), pods, interval_s=PROBE_INTERVAL_S, timeout_s=PROBE_TIMEOUT_S
             )
@@ -208,10 +312,14 @@ def _run_cell(
         if outage == "dns":
             with coredns.outage(seconds=DNS_OUTAGE_S):
                 pass
-            recovered = _wait_outage_and_recovery(probes, timeout_s=RECOVERY_TIMEOUT_S)
+            recovered = _wait_outage_and_recovery(
+                probes, timeout_s=RECOVERY_TIMEOUT_S, quiet_after_s=QUIET_AFTER_S
+            )
         else:
             stop_node(stopped_node)
-            recovered = _wait_outage_and_recovery(probes, timeout_s=NODE_TIMEOUT_S)
+            recovered = _wait_outage_and_recovery(
+                probes, timeout_s=NODE_TIMEOUT_S, quiet_after_s=QUIET_AFTER_S
+            )
             start_node(stopped_node)
             _wait_node_up(kube, stopped_node)
 
@@ -257,8 +365,11 @@ def _run_cell(
         node_local.set_enabled(node_local_before)
         coredns.set_replicas(original_replicas)
         coredns.wait_replicas(original_replicas)
-        for variant in variants:
-            _restart_data_pods(variant)
+        if autoscaler_replicas:
+            coredns.set_autoscaler_replicas(autoscaler_replicas)
+        if restart_needed:
+            for variant in variants:
+                _restart_data_pods(variant)
     return cell_result
 
 

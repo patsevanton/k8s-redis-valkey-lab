@@ -95,7 +95,14 @@ Performance в параллельный прогон не входит: заме
 | `E2E_PERF_PROFILES` | все девять | профили нагрузки через запятую: `pipeline-64b,pipeline-1kb,mixed-1kb,pipeline-8kb,payload-20kb,payload-100kb,payload-120kb,latency-1kb,saturation-1kb` |
 | `E2E_PERF_LATENCY_REQUESTS` | `20000` | запросов в отдельном замере задержки (один клиент, без пайплайна) |
 | `E2E_DRAIN_TIMEOUT_S` | `120` | таймаут одного `kubectl drain` |
-| `E2E_ALLOW_DESTRUCTIVE` | не задана | `1` разрешает `drain`; без неё сценарий пропускается |
+| `E2E_ALLOW_DESTRUCTIVE` | не задана | `1` разрешает `drain` и DNS-матрицу; без неё сценарии пропускаются |
+| `E2E_DNS_MATRIX` | не задана | `1` разрешает `test_dns_matrix` (долгий прогон, отдельно от ночного) |
+| `E2E_DNS_COREDNS_REPLICAS` | `3` | сколько реплик CoreDNS ставить на время ячейки |
+| `E2E_DNS_OUTAGE_S` | `180` | сколько секунд держать CoreDNS выключенным в ячейке `dns` |
+| `E2E_DNS_PROBE_TIMEOUT_S` | `5` | таймаут одного `kubectl exec` пробы: `exec` идёт через API-сервер и занимает около секунды |
+| `E2E_DNS_QUIET_AFTER_S` | `120` | сколько наблюдать отказ, прежде чем признать, что DNS его пережил |
+| `E2E_NODELOCALDNS_MANIFEST` | не задана | путь к локальной копии `nodelocaldns.yaml` для ячеек с NodeLocal |
+| `YC_FOLDER_ID` | из профиля `yc` | каталог стенда для `yc compute` при отказе зоны |
 
 Флаги pytest: `--variant NAME` (можно несколько), `--context`, `--namespace`,
 `--run-id`, `--artifacts-dir`.
@@ -114,6 +121,46 @@ Performance в параллельный прогон не входит: заме
 в строй). Сценарий вытесняет поды всех четырёх вариантов, поэтому не
 запускается параллельно с остальными: `pytest -m "cluster and not destructive"`
 для прогона без него.
+
+### DNS-матрица
+
+Отдельный маркер: `E2E_DNS_MATRIX=1 E2E_ALLOW_DESTRUCTIVE=1 pytest -m dns_matrix`.
+Меряется не вариант, а платформа: сколько длится окно, когда Sentinel не может
+разрешить имя мастера. Две ячейки — отказ только CoreDNS (`dns`) и отказ узла с
+репликой CoreDNS (`zone`), каждая с NodeLocal DNSCache и без него (ячейка с
+NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_MANIFEST`).
+
+Что важно знать при запуске:
+
+- `kube-dns-autoscaler` в Managed K8s сам считает реплики CoreDNS по числу
+  узлов и возвращает их через несколько секунд после `scale 0`. На время
+  ячейки он выключается, иначе отказ DNS не воспроизводится: в прогоне
+  2026-12-13 CoreDNS вместо нуля реплик остался на двух.
+- Узел Managed K8s нельзя погасить через Instance Group: API отвечает «entity
+  management is only allowed to managed-kubernetes.nodeGroup». `yc compute
+  instance stop` работает, но группа возвращает инстанс в RUNNING через
+  несколько минут, поэтому ячейка `zone` меряет не заданное окно, а поведение
+  платформы. Каталог для `yc` берётся из `YC_FOLDER_ID`, потому что профиль
+  может указывать на другой.
+- Отказ зоны не обязан ломать DNS: реплики CoreDNS и Sentinel стоят в разных
+  зонах, а Sentinel с анонсом по IP в DNS не ходит. Прогон ждёт окно отказа
+  `E2E_DNS_QUIET_AFTER_S` (по умолчанию 120 с); если пробы всё это время
+  отвечают, окно записывается нулевым, а не выдумывается.
+- Проба не только спрашивает Sentinel, но и разрешает имя из его ответа
+  (`getent hosts` в том же поде): клиент резолвит это имя на каждом
+  подключении, поэтому отказ CoreDNS рвёт соединение, даже когда Sentinel
+  отвечает. Ответ-IP не разрешается: groundhog2k анонсирует по IP.
+- Под мастера из пробы исключается: своё полное имя он разрешает из
+  `/etc/hosts`, и `getent` не идёт в CoreDNS. С ним окно выходило нулевым
+  (прогон 2026-12-13: cloudpirates 0,0 с против 211 с у valkey-official, где
+  Sentinel живут отдельными подами).
+- `kubectl exec` идёт через API-сервер и занимает около секунды, поэтому
+  таймаут пробы — `E2E_DNS_PROBE_TIMEOUT_S` (по умолчанию 5 с), а не 1 с:
+  на секунде пробы падали по накладным расходам `exec`, а не по DNS.
+
+В отчёт по каждому варианту идут `dns_window_s` (сколько проба не отвечала),
+`t_switch_s` (когда сменился адрес мастера) и `dns_quorum_min` (минимум
+живых Sentinel по `ckquorum`).
 
 ## performance-режим
 
@@ -178,15 +225,15 @@ CPU узла, процент памяти, самый нагруженный п�
 Реализовано: каркас `lab/`, четыре адаптера, `test_install`,
 `test_failover` + RPO, `test_performance` (девять профилей нагрузки, включая
 насыщение тремя клиентами и сэмплер загрузки узлов), `test_drain` за флагом
-`E2E_ALLOW_DESTRUCTIVE=1`, разрешение разрушительных сценариев в
-`lab/stand.py`, pr-режим.
+`E2E_ALLOW_DESTRUCTIVE=1`, `test_dns_matrix` (`lab/dns.py`, за флагами
+`E2E_DNS_MATRIX=1` и `E2E_ALLOW_DESTRUCTIVE=1`), разрешение разрушительных
+сценариев в `lab/stand.py`, pr-режим.
 
 Пока нет (по вехам из `e2e/DESIGN.md`):
 
 - `test_pod_return`;
 - создание и удаление стенда в `lab/stand.py`, `test_node_failure` /
   `test_zone_failure`;
-- `lab/dns.py` и `test_dns_matrix`;
 - ночной прогон и сравнение с прошлым запуском.
 
 Все четыре адаптера проверены живьём на стенде: установка,
