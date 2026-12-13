@@ -30,12 +30,9 @@ sentinel:
   failoverTimeout: 60000
 
 persistence:
-  # 40 ГиБ — два блока network-ssd по 32 ГиБ, 15 МБ/с на запись каждый.
-  # На 10 ГиБ (один блок) AOF не успевал за записью, здесь `dd oflag=direct`
-  # даёт 30,9 МБ/с.
+  # 40 ГиБ — два блока network-ssd: на 10 ГиБ AOF не успевал за записью,
+  # здесь `dd oflag=direct` даёт 30,9 МБ/с.
   size: 40Gi
-  # Класс задаём явно: в кластере по умолчанию yc-network-hdd,
-  # а для сравнения Redis и Valkey нужен SSD, как у загрузочных дисков узлов.
   storageClass: yc-network-ssd
 
 resources:
@@ -84,11 +81,10 @@ dnsConfig:
     - name: attempts
       value: "2"
 
-# Жёстко разносим поды по зонам и узлам: Sentinel здесь сайдкар в поде с
-# данными, поэтому три пода в трёх зонах дают 1/1/1. ScheduleAnyway при
-# нехватке памяти сажает два пода в одну зону; цена — Pending вместо переезда.
+# Sentinel здесь сайдкар в поде с данными, поэтому DoNotSchedule на зону и узел
+# даёт 1/1/1; цена — Pending вместо переезда.
 # instance в селекторе обязателен: `app.kubernetes.io/name: redis` общий у обоих
-# Redis-чартов, иначе 1/1/1 держится для суммы релизов: замер дал 0/1/2 и 2/1/0.
+# Redis-чартов, иначе 1/1/1 держится для суммы релизов (замер: 0/1/2 и 2/1/0).
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
