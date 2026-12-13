@@ -105,8 +105,6 @@ redisConfig: |
 
 # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
 # отказанные соединения нужны, чтобы разбирать потери и деградацию.
-# Метрики забирает VMAgent из стека VictoriaMetrics: скрейпы по подам описаны
-# в monitoring/redis-scrapes.yaml (раздел «Мониторинг» в README).
 metrics:
   enabled: true
   exporter:
@@ -212,8 +210,6 @@ extraConfig: |
 
 # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
 # отказанные соединения нужны, чтобы разбирать потери и деградацию.
-# Метрики забирает VMAgent из стека VictoriaMetrics: скрейпы по подам описаны
-# в monitoring/redis-scrapes.yaml (раздел «Мониторинг» в README).
 metrics:
   enabled: true
   image:
@@ -328,8 +324,7 @@ sentinel:
 
   # Жёстко разносим Sentinel по зонам и узлам — по одному в каждой зоне. Если
   # зона недоступна, третий Sentinel остаётся Pending, и кворум держится на 2 из
-  # 3, а не восстанавливается переездом. Нужен кворум 3 из 3 — верните здесь
-  # ScheduleAnyway, оставив жёсткие ограничения у подов данных.
+  # 3, а не восстанавливается переездом.
   topologySpreadConstraints:
     - maxSkew: 1
       topologyKey: topology.kubernetes.io/zone
@@ -380,9 +375,7 @@ podDisruptionBudget:
 
 metrics:
   # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
-  # отказанные соединения. Метрики забирает VMAgent из стека VictoriaMetrics:
-  # скрейпы по подам описаны в monitoring/redis-scrapes.yaml (раздел
-  # «Мониторинг» в README).
+  # отказанные соединения.
   enabled: true
   exporter:
     image:
@@ -493,9 +486,7 @@ spec:
           - ru-central1-e
 
   # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
-  # отказанные соединения. Метрики забирает VMAgent из стека VictoriaMetrics:
-  # скрейпы по подам описаны в monitoring/redis-scrapes.yaml (раздел
-  # «Мониторинг» в README).
+  # отказанные соединения.
   exporter:
     enabled: true
 
@@ -579,10 +570,6 @@ echo "http://grafana.$IP.sslip.io"
 
 ```yaml
 # Traefik 43.2.0 — ingress-контроллер для Grafana.
-#
-# ingress-nginx не используется: проект заархивирован в марте 2026 и новых
-# релизов не выпускает. Чарт и образ Traefik лежат в ghcr.io — оттуда кластер
-# их забирает через NAT-шлюз, без зависимости от cr.yandex.
 #
 # Две реплики в разных зонах: с одной репликой отказ её зоны роняет внешний
 # доступ к Grafana, пока под не переедет на живой узел.

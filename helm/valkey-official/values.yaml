@@ -51,8 +51,7 @@ sentinel:
 
   # Жёстко разносим Sentinel по зонам и узлам — по одному в каждой зоне. Если
   # зона недоступна, третий Sentinel остаётся Pending, и кворум держится на 2 из
-  # 3, а не восстанавливается переездом. Нужен кворум 3 из 3 — верните здесь
-  # ScheduleAnyway, оставив жёсткие ограничения у подов данных.
+  # 3, а не восстанавливается переездом.
   topologySpreadConstraints:
     - maxSkew: 1
       topologyKey: topology.kubernetes.io/zone
@@ -103,9 +102,7 @@ podDisruptionBudget:
 
 metrics:
   # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
-  # отказанные соединения. Метрики забирает VMAgent из стека VictoriaMetrics:
-  # скрейпы по подам описаны в monitoring/redis-scrapes.yaml (раздел
-  # «Мониторинг» в README).
+  # отказанные соединения.
   enabled: true
   exporter:
     image:

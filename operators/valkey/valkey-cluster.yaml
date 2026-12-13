@@ -61,9 +61,7 @@ spec:
           - ru-central1-e
 
   # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
-  # отказанные соединения. Метрики забирает VMAgent из стека VictoriaMetrics:
-  # скрейпы по подам описаны в monitoring/redis-scrapes.yaml (раздел
-  # «Мониторинг» в README).
+  # отказанные соединения.
   exporter:
     enabled: true
 
