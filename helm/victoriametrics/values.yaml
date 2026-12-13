@@ -67,11 +67,12 @@ vmcluster:
     vmstorage:
       replicaCount: 3
       priorityClassName: vmks-critical
-      # Тот же флаг, что у vmselect: документация советует одинаковое значение
-      # на обоих уровнях, иначе результаты запроса и данные в хранилище
-      # расходятся, пока идёт слияние.
+      # 30s = scrapeInterval из vmagent. Минимум при replicationFactor: 3 —
+      # 1ms, но у нас ещё и HA-пара VMAgent, а для неё upstream советует dedup,
+      # равный scrapeInterval. Флаг должен совпадать с vmselect, иначе
+      # результаты запроса и данные в хранилище расходятся, пока идёт слияние.
       extraArgs:
-        dedup.minScrapeInterval: 1ms
+        dedup.minScrapeInterval: 30s
       # minAvailable: 2 не даёт drain унести кворум: вытесняется одна
       # vmstorage, вторая копия данных остаётся доступной.
       podDisruptionBudget:
@@ -120,15 +121,13 @@ vmcluster:
             matchLabels:
               app.kubernetes.io/name: vmselect
       # Репликация хранит одинаковые точки на разных vmstorage, и без
-      # дедупликации vmselect отдаёт их дважды: графики двоятся.
-      # Документация по репликации предписывает именно 1ms: метки времени
-      # хранятся с точностью до миллисекунды, и этого достаточно, чтобы
-      # схлопнуть одинаковые точки, пришедшие с разных vmstorage. Значение
-      # вроде 30s (scrape interval) нужно, только когда дубли пишет пара
-      # одинаково настроенных vmagent: здесь vmagent один, а слишком широкое
-      # окно склеивало бы соседние точки.
+      # дедупликации vmselect отдаёт их дважды: графики двоятся. Минимум при
+      # rf > 1 — 1ms, но у нас HA-пара VMAgent, а для неё upstream рекомендует
+      # dedup, равный scrapeInterval: 30s оставляет одну точку на серию за
+      # интервал и не склеивает соседние скрейпы, потому что они разнесены
+      # ровно на те же 30s.
       extraArgs:
-        dedup.minScrapeInterval: 1ms
+        dedup.minScrapeInterval: 30s
       # Кэш запросов на отдельном диске: у чарта по умолчанию 2 ГиБ без класса,
       # то есть HDD. Для кэша хватает 1 ГиБ на SSD, как у остальных PVC.
       storage:
@@ -174,6 +173,23 @@ vmagent:
     # 30s вместо дефолтных 20s: метрики Redis меняются медленно, а лишние
     # скрейпы на трёх узлах 2 vCPU только мешают замерам производительности.
     scrapeInterval: 30s
+    # HA-пара: оба пода скрейпят одни и те же цели, а дубли схлопывает
+    # dedup.minScrapeInterval: 30s в VMCluster. Один под означал бы, что отказ
+    # зоны с ним молча останавливает весь сбор, и дырка совпадает с событием,
+    # которое стенд и меряет.
+    replicaCount: 2
+    # minAvailable: 1 не даёт drain унести обе реплики сразу.
+    podDisruptionBudget:
+      minAvailable: 1
+    # Жёсткий зональный spread, как у vmstorage: при отказе зоны вторая
+    # реплика остаётся в другой зоне. Цена — под Pending, если зон меньше двух.
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: vmagent
     externalLabels:
       cluster: redis-valkey-lab
     priorityClassName: vmks-critical
@@ -233,6 +249,25 @@ grafana:
     hosts: []
 
 kube-state-metrics:
+  # Две полные реплики, без шардинга: обе отдают весь набор kube_*, поэтому
+  # потеря пода или зоны не уносит часть метрик. Цена — каждый kube_* приходит
+  # двумя сериями с разным instance (pod IP), dedup их не схлопывает, так что
+  # sum()/count() по kube_* считают объекты дважды. Self-метрики KSM
+  # (kube_state_metrics_*_total) у двух подов ещё и разные по значению, поэтому
+  # rate() по ним может дёргаться. Для Grafana по Redis это неважно, но в
+  # запросах по kube-метрикам это надо помнить.
+  replicas: 2
+  # minAvailable: 1 не даёт drain унести обе реплики сразу.
+  podDisruptionBudget:
+    minAvailable: 1
+  # Жёсткий зональный spread: реплики в разных зонах.
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: kube-state-metrics
   priorityClassName: vmks-critical
   resources:
     requests:
