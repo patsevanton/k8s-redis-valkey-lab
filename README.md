@@ -680,7 +680,20 @@ kubectl exec -n redis-valkey-lab \
 | узел | `kubectl drain`, e2e `test_drain` с `E2E_ALLOW_DESTRUCTIVE=1` | PDB, кворум и слоты на время обслуживания, возврат после `uncordon` | длительный отказ зоны |
 | зона, железо | остановка ВМ узла: `yc compute instance stop --name <узел>`; instance group пересоздаёт ВМ | уход узла, kubelet и диска зоны, `Pending` у пода с PVC, возврат зоны | потеря самого диска; отказ зоны control plane |
 | зона, сеть | не воспроизводится | — | потеря связи между зонами без остановки узлов: задержки, потери пакетов, разделение сети |
+| зона, внешний трафик | `scripts/test-zone-failure.sh --zone <зона> --method nlb-disable`: `yc load-balancer nlb disable-zones` | доступность Grafana через NLB, состояние узлов и подов зоны, возврат зоны в балансировку | внутрикластерную связь и Redis: Sentinel, кворум, слоты, потеря подтверждённых записей |
 | регион и control plane | не воспроизводится | — | отказ `ru-central1-d`, где живёт API server; нужны региональный мастер и бэкапы |
+
+Метод `nlb-disable` — штатный способ учений Yandex Cloud: скрипт находит
+балансировщик Traefik по адресу `grafana.<IP>.sslip.io` (или по `--nlb <id>`),
+выключает зону на `--nlb-hold` секунд (по умолчанию 180) и проверяет, что
+узлы и поды зоны остались `Ready`/`Running`, а Grafana отвечает снаружи.
+Узлы и внутрикластерный трафик при этом живы, поэтому Redis и кворум метод не
+проверяет: для сетевого разделения зоны нужен `drop`/`netem`, которого в
+стенде нет. YC меняет зоны NLB не чаще раза в две минуты: `--duration`
+округляется вверх до минут, а `enable-zones` повторяется с паузой 130 с, если
+зона ещё в `disable_zone_statuses`. Зону возвращает `trap` на
+`EXIT`/`INT`/`TERM`. Отчёт складывается в `artifacts/nlb-disable-<время>/`
+(`report.md`, `report.json`, `snapshot.log`, `checks.tsv`).
 
 Control plane Kubernetes зональный в `ru-central1-d`: падение этой зоны уносит
 API server, и автоматического повышения не будет ни у одного варианта. Отказ
