@@ -8,9 +8,8 @@ image:
 
 persistence:
   enabled: true
-  # 40 ГиБ — два блока network-ssd по 32 ГиБ, 15 МБ/с на запись каждый.
-  # На 10 ГиБ (один блок) AOF не успевал за записью, здесь `dd oflag=direct`
-  # даёт 30,9 МБ/с.
+  # 40 ГиБ — два блока network-ssd: на 10 ГиБ AOF не успевал за записью,
+  # здесь `dd oflag=direct` даёт 30,9 МБ/с.
   size: 40Gi
   storageClass: yc-network-ssd
 
