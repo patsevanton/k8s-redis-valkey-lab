@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 from .cluster import run_command
@@ -63,20 +64,63 @@ def assert_dns_matrix_allowed() -> None:
     )
 
 
+def _folder_args() -> list[str]:
+    """`--folder-id` из `YC_FOLDER_ID`, если переменная задана.
+
+    Профиль `yc` может указывать на другой каталог, и тогда команды по имени
+    инстанса не находят узел стенда (так и упал прогон 2026-12-13).
+    """
+
+    folder_id = os.environ.get("YC_FOLDER_ID", "").strip()
+    return ["--folder-id", folder_id] if folder_id else []
+
+
+def instance_id_and_status(name: str) -> tuple[str, str]:
+    payload = json.loads(
+        run_command(
+            ["yc", "compute", "instance", "get", "--name", name, "--format", "json"]
+            + _folder_args()
+        )
+    )
+    return payload["id"], payload.get("status", "")
+
+
 def stop_node(name: str) -> None:
     """Погасить узел через `yc compute instance stop`.
 
     Имя узла Kubernetes в managed-кластере совпадает с именем инстанса;
     если оно не совпало, `yc` вернёт ошибку и сценарий упадёт, а не измерит
-    чужой узел. Каталог берётся из профиля `yc`.
+    чужой узел. Каталог берётся из `YC_FOLDER_ID`, если переменная задана:
+    профиль `yc` может указывать на другой каталог, и тогда `--name` не
+    находит инстанс стенда (так и упал прогон 2026-12-13).
+
+    Остановить узел Managed K8s через Instance Group нельзя: API отвечает
+    «entity management is only allowed to managed-kubernetes.nodeGroup».
+    Поэтому инстанс гасится напрямую, а группа через несколько минут сама
+    возвращает его в RUNNING — это и есть поведение платформы, которое
+    сценарий измеряет.
     """
 
+    instance_id, status = instance_id_and_status(name)
+    if status == "STOPPED":
+        return
     run_command(
-        ["yc", "compute", "instance", "stop", "--name", name], timeout=NODE_COMMAND_TIMEOUT_S
+        ["yc", "compute", "instance", "stop", "--id", instance_id],
+        timeout=NODE_COMMAND_TIMEOUT_S,
     )
 
 
 def start_node(name: str) -> None:
+    """Поднять узел обратно, если он всё ещё выключен.
+
+    Уже работающий инстанс — не ошибка: у Managed K8s группа возвращает узел
+    в RUNNING сама, и к моменту восстановления он может быть уже поднят.
+    """
+
+    instance_id, status = instance_id_and_status(name)
+    if status == "RUNNING":
+        return
     run_command(
-        ["yc", "compute", "instance", "start", "--name", name], timeout=NODE_COMMAND_TIMEOUT_S
+        ["yc", "compute", "instance", "start", "--id", instance_id],
+        timeout=NODE_COMMAND_TIMEOUT_S,
     )

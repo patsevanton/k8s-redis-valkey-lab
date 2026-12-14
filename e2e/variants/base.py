@@ -336,14 +336,22 @@ class Variant:
 
 
 class SentinelVariant(Variant):
-    def sentinel_targets(self) -> list[SentinelTarget]:
+    def sentinel_pods(self) -> list[Pod]:
+        """Поды, в которых живёт Sentinel.
+
+        У groundhog2k и CloudPirates это те же поды, что и с данными, а у
+        официального чарта Valkey — отдельный StatefulSet. Пробам DNS нужен
+        именно под с Sentinel: `data_pods()` у официального чарта вернул бы
+        поды без Sentinel, и пересечение с `sentinel_targets()` пустое.
+        """
+
         if self.spec.sentinel_selector:
-            return [
-                SentinelTarget(p.name, self.spec.sentinel_container)
-                for p in self.kube.get_pods(self.spec.sentinel_selector)
-            ]
+            return self.kube.get_pods(self.spec.sentinel_selector)
+        return self.data_pods()
+
+    def sentinel_targets(self) -> list[SentinelTarget]:
         return [
-            SentinelTarget(p.name, self.spec.sentinel_container) for p in self.data_pods()
+            SentinelTarget(p.name, self.spec.sentinel_container) for p in self.sentinel_pods()
         ]
 
     def sentinel_command(self, *args: str) -> list[str]:

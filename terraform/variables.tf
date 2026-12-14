@@ -16,26 +16,26 @@ variable "cluster_name" {
 }
 
 variable "zone" {
-  description = "Зона доступности мастер-узла. rc1b в стенде не используется, rc1c выведена из эксплуатации; допустимы ru-central1-a, -d, -e и -f."
+  description = "Зона доступности мастер-узла. Допустимы только рабочие зоны ru-central1-a, -d и -e; rc1b и rc1k недоступны, rc1f без квоты."
   type        = string
   default     = "ru-central1-d"
 
   validation {
-    condition     = contains(["ru-central1-a", "ru-central1-d", "ru-central1-e", "ru-central1-f"], var.zone)
-    error_message = "Допустимы только ru-central1-a, ru-central1-d, ru-central1-e и ru-central1-f."
+    condition     = contains(["ru-central1-a", "ru-central1-d", "ru-central1-e"], var.zone)
+    error_message = "Допустимы только ru-central1-a, ru-central1-d и ru-central1-e."
   }
 }
 
 # Порядок зон задаёт и CIDR подсетей (index + 1), поэтому ru-central1-d и
 # ru-central1-a оставлены на своих местах: иначе подсети пересоздадутся.
 variable "node_zones" {
-  description = "Зоны доступности для групп узлов. Три зоны дают по узлу в каждой и проверку отказа любой зоны. ru-central1-f открывается поэтапно: пока в каталоге нет квоты, она не поднимется, поэтому по умолчанию стоит ru-central1-e."
+  description = "Зоны доступности для групп узлов. Три зоны дают по узлу в каждой и проверку отказа любой зоны. Стенд создаётся только в рабочих зонах a, d и e: b и k недоступны, f без квоты."
   type        = list(string)
   default     = ["ru-central1-d", "ru-central1-a", "ru-central1-e"]
 
   validation {
-    condition     = length(var.node_zones) > 0 && alltrue([for z in var.node_zones : contains(["ru-central1-a", "ru-central1-d", "ru-central1-e", "ru-central1-f"], z)])
-    error_message = "Перечислите зоны из набора ru-central1-a, -d, -e, -f."
+    condition     = length(var.node_zones) > 0 && alltrue([for z in var.node_zones : contains(["ru-central1-a", "ru-central1-d", "ru-central1-e"], z)])
+    error_message = "Перечислите зоны из набора ru-central1-a, -d, -e."
   }
 }
 
