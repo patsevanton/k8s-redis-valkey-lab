@@ -2,7 +2,7 @@
 
 В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание.
 
-Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.4](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.3](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
+Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.4](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.6](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
 
 Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты живого прогона: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
 
@@ -158,8 +158,8 @@ podDisruptionBudget:
 ```yaml
 # Redis 8.12.2 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
 #
-# Чарт 0.42.3 несёт appVersion 8.10.5, но образ задан явно: 8.12.2 с digest.
-# Тег без digest может переехать, поэтому фиксируем оба.
+# Чарт 0.42.6 несёт appVersion 8.12.2, но образ всё равно задан явно:
+# тег без digest может переехать, поэтому фиксируем оба.
 
 architecture: replication
 replicaCount: 3
@@ -502,7 +502,7 @@ spec:
 
 ## Мониторинг: VictoriaMetrics, Grafana и Traefik
 
-`redis_exporter` включён у всех четырёх вариантов, но сам по себе метрики не сохраняет: нужен скрейпер и хранилище. В стенде эту роль выполняет [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.100.2: оператор VictoriaMetrics, VMCluster, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics и node-exporter. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`, а не VMSingle: диск `yc-network-ssd` зональный, и единственная копия метрик умирала бы вместе со своей зоной ровно в том сценарии, который стенд и меряет. Grafana открыта через [Traefik](https://github.com/traefik/traefik-helm-chart) 43.2.0 по адресу `grafana.<IP>.sslip.io`, где `IP` — публичный адрес балансировщика Traefik, а `sslip.io` резолвит любое имя с IP внутри в этот IP без делегирования зоны.
+`redis_exporter` включён у всех четырёх вариантов, но сам по себе метрики не сохраняет: нужен скрейпер и хранилище. В стенде эту роль выполняет [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.100.2: оператор VictoriaMetrics, VMCluster, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics и node-exporter. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`, а не VMSingle: диск `yc-network-ssd` зональный, и единственная копия метрик умирала бы вместе со своей зоной ровно в том сценарии, который стенд и меряет. Grafana открыта через [Traefik](https://github.com/traefik/traefik-helm-chart) 43.3.0 по адресу `grafana.<IP>.sslip.io`, где `IP` — публичный адрес балансировщика Traefik, а `sslip.io` резолвит любое имя с IP внутри в этот IP без делегирования зоны.
 
 Стек не входит в сравнение четырёх вариантов и на их конфигурацию не влияет: он только снимает метрики. Постоянных подов добавляется двадцать два: две реплики оператора, три vmstorage, три vmselect, две vminsert, две реплики VMAgent, VMAlert, Alertmanager, Grafana, две реплики kube-state-metrics, node-exporter на каждом узле (3) и две реплики Traefik. VMAgent и kube-state-metrics стоят в двух репликах с зональным spread (`DoNotSchedule`) и PDB `minAvailable: 1`: отказ зоны уносит одну копию, вторая продолжает сбор. Дубли двух VMAgent схлопывает `dedup.minScrapeInterval: 30s` на vmselect и vmstorage — это значение upstream советует для HA-пары, и оно же покрывает `replicationFactor: 3`. У kube-state-metrics шардинга нет: обе реплики отдают весь набор `kube_*`, поэтому отказ зоны не уносит часть метрик. Дублей при этом нет: при скрейпе снимаются лейблы, которые добавляет скрейпер и которые у реплик разные, — `instance` (адрес пода) и `pod` (имя пода KSM), после чего `dedup.minScrapeInterval: 30s` оставляет одну точку на интервал. Собственные лейблы метрик целы: `pod` у `kube_pod_info` — имя объекта из самого KSM, а `relabelConfigs` правят таргет до чтения метрик. Проверено на стенде: `count by (node) (kube_node_info)` даёт по одной серии на узел, `count(kube_node_info)` = 3, `count(kube_pod_info)` = 147 — столько же подов в кластере; в окне отказа узла `kube_node_info` продолжает приходить по две точки в минуту. В requests это около 1 vCPU и 2,4 ГиБ, а дисков — 34 ГиБ: vmstorage по 10 ГиБ на зону, по 1 ГиБ на кэш vmselect и 1 ГиБ у Grafana. На замерах производительности фоновые скрейпы, Grafana и VMAlert дают дополнительную нагрузку — для чистых замеров стек лучше снять. CRD для Prometheus-совместимых объектов ставит отдельный чарт `prometheus-operator-crds`: оператор VictoriaMetrics по умолчанию конвертирует `ServiceMonitor`, `PodMonitor` и `PrometheusRule` из `monitoring.coreos.com` и без этих CRD пишет ошибки discovery в лог.
 
@@ -526,7 +526,7 @@ helm upgrade --install prometheus-operator-crds prometheus-community/prometheus-
   -n vmks
 
 helm upgrade --install traefik oci://ghcr.io/traefik/helm/traefik \
-  --version 43.2.0 \
+  --version 43.3.0 \
   -n traefik \
   --create-namespace \
   -f helm/traefik/values.yaml \
@@ -571,7 +571,7 @@ echo "http://grafana.$IP.sslip.io"
 Полный текст `helm/traefik/values.yaml`:
 
 ```yaml
-# Traefik 43.2.0 — ingress-контроллер для Grafana.
+# Traefik 43.3.0 — ingress-контроллер для Grafana.
 #
 # Две реплики в разных зонах: с одной репликой отказ её зоны роняет внешний
 # доступ к Grafana, пока под не переедет на живой узел.
@@ -774,9 +774,10 @@ Kubernetes 1.35) — `20261204T050248Z-bdfc03`: четыре установки,
 | `valkey-official` | pass | 3,0 с | 10,8 с | 0 |
 | `valkey-operator` | pass | 7,9 с | 22,8 с | 0 |
 
-В прогоне те же версии, что и в разделе «Актуальность версий»: Redis 8.12.2,
-Valkey 9.2.2, чарты groundhog2k 2.5.4, CloudPirates 0.42.3, официальный Valkey
-1.1.1, оператор 0.10.1. Подтверждённых записей не потерял ни один вариант.
+В прогоне 2026-12-13: Redis 8.12.2, Valkey 9.2.2, чарты groundhog2k 2.5.4,
+CloudPirates 0.42.3, официальный Valkey 1.1.1, оператор 0.10.1. Подтверждённых
+записей не потерял ни один вариант; с тех пор CloudPirates обновлён до 0.42.6
+с тем же Redis 8.12.2.
 
 ### Плановое обслуживание: drain узла
 
@@ -958,14 +959,14 @@ StatefulSet неизменяемы, и `helm upgrade` после правки va
 | [Redis](https://github.com/redis/redis) | 8.12.2 | 8.12.2 | релиз 2026-12-08; образ задан явно в обоих Redis-чартах |
 | [Valkey](https://github.com/valkey-io/valkey) | 9.2.2 | 9.2.2 | релиз 2026-12-09; поднят в официальном чарте и в операторе |
 | [`groundhog2k/redis`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) | 2.5.4 | 2.5.4 | appVersion чарта 8.12.2, образ закреплён тегом и digest |
-| [CloudPirates `redis`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) | 0.42.3 | 0.42.3 | appVersion чарта 8.10.5, образ переопределён на 8.12.2 тегом и digest |
+| [CloudPirates `redis`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) | 0.42.6 | 0.42.6 | appVersion чарта 8.12.2, образ закреплён тегом и digest |
 | [`valkey/valkey`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) | 1.1.1 | 1.1.1 | appVersion 9.2.2, образ закреплён тегом и digest |
 | [`valkey-operator`](https://github.com/valkey-io/valkey-operator) | 0.10.1 / оператор v0.10.0 | 0.10.1 / v0.10.0 | `defaultImages.valkey` поднят до 9.2.2 |
 | [`redis_exporter`](https://github.com/oliver006/redis_exporter) | v1.100.0 | v1.100.0 | образ закреплён тегом и digest у всех четырёх вариантов |
 
-Стенд обновлён до Redis 8.12.2 и Valkey 9.2.2: образы закреплены явно в values; у CloudPirates и оператора версия по умолчанию старше апстрима, у groundhog2k 2.5.4 и официального Valkey 1.1.1 appVersion уже совпадает с апстримом. `redis_exporter` у всех четырёх вариантов поднят до v1.100.0 и закреплён digest. После обновления сняты версии из `INFO server`, проверены все функциональные сценарии, failover мастера и отказ зоны (раздел «Отказ зоны на жёстком spread»).
+Стенд обновлён до Redis 8.12.2 и Valkey 9.2.2: образы закреплены явно в values; у CloudPirates 0.42.6, groundhog2k 2.5.4 и официального Valkey 1.1.1 appVersion уже совпадает с апстримом, у оператора версия по умолчанию старше. `redis_exporter` у всех четырёх вариантов поднят до v1.100.0 и закреплён digest. После обновления сняты версии из `INFO server`, проверены все функциональные сценарии, failover мастера и отказ зоны (раздел «Отказ зоны на жёстком spread»).
 
-Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.2 через две недели после 9.2.1, и официальный чарт 1.1.1 уже несёт эту версию; оператор по умолчанию всё ещё отдаёт 9.0.0 — в стенде `defaultImages.valkey` поднят вручную. Чарт [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) по умолчанию всё ещё отдаёт 8.10.5 при апстриме 8.12.2 — в стенде образ поднят вручную; [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) 2.5.4 уже несёт appVersion 8.12.2. Быстрее всех обновляется сам [Redis](https://github.com/redis/redis) — но в Kubernetes его некому раздавать: официального чарта нет.
+Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.2 через две недели после 9.2.1, и официальный чарт 1.1.1 уже несёт эту версию; оператор по умолчанию всё ещё отдаёт 9.0.0 — в стенде `defaultImages.valkey` поднят вручную. Чарт [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) 0.42.6 подтянул appVersion до 8.12.2 — в стенде образ дополнительно закреплён digest; [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) 2.5.4 уже несёт appVersion 8.12.2. Быстрее всех обновляется сам [Redis](https://github.com/redis/redis) — но в Kubernetes его некому раздавать: официального чарта нет.
 
 ## Какие проекты не тестируются и почему
 
@@ -996,7 +997,7 @@ cd terraform
 terraform destroy
 ```
 
-PVC, созданные из `volumeClaimTemplates`, переживают и удаление StatefulSet, и `helm uninstall`: при пустом `persistentVolumeClaimRetentionPolicy` Kubernetes оставляет их (по умолчанию `Retain`). Так ведут себя все три Helm-варианта: у CloudPirates 0.42.3 ключа `persistence.keepPvc` нет вообще, а `storage.keepPvc` у groundhog2k действует только в non-HA режиме. Поэтому после `helm uninstall` остаются PVC и диски CSI; удаляет их `kubectl delete namespace redis-valkey-lab` или явный `kubectl delete pvc -n redis-valkey-lab --all`. С VMCluster (три vmstorage по 10 ГиБ и три vmselect по 1 ГиБ) и Grafana (1 ГиБ) то же самое — их PVC удаляет `kubectl delete namespace vmks`. Проверьте `kubectl get pv` и `yc compute disk list` перед `terraform destroy`, иначе сеть и кластер не удалятся из-за оставшихся дисков.
+PVC, созданные из `volumeClaimTemplates`, переживают и удаление StatefulSet, и `helm uninstall`: при пустом `persistentVolumeClaimRetentionPolicy` Kubernetes оставляет их (по умолчанию `Retain`). Так ведут себя все три Helm-варианта: у CloudPirates 0.42.6 ключа `persistence.keepPvc` нет вообще, а `storage.keepPvc` у groundhog2k действует только в non-HA режиме. Поэтому после `helm uninstall` остаются PVC и диски CSI; удаляет их `kubectl delete namespace redis-valkey-lab` или явный `kubectl delete pvc -n redis-valkey-lab --all`. С VMCluster (три vmstorage по 10 ГиБ и три vmselect по 1 ГиБ) и Grafana (1 ГиБ) то же самое — их PVC удаляет `kubectl delete namespace vmks`. Проверьте `kubectl get pv` и `yc compute disk list` перед `terraform destroy`, иначе сеть и кластер не удалятся из-за оставшихся дисков.
 
 CRD из `prometheus-operator-crds` и VictoriaMetrics Helm при `uninstall` не удаляет: объекты из каталога `crds/` остаются в кластере. При `terraform destroy` они уходят вместе с кластером, поэтому отдельных команд не нужно.
 
@@ -1021,7 +1022,7 @@ Yandex Cloud вместе с сетью создаёт группу безопа
 
 **CloudPirates-io/helm-charts**
 
-- [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.3.
+- [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.6.
 
 **patsevanton/k8s-redis-valkey-lab**
 
