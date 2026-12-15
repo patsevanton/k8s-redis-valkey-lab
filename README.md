@@ -1,8 +1,6 @@
 # k8s-redis-valkey-lab
 
-В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание.
-
-Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.4](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.6](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
+В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.4](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.6](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме.  Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
 
 Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты живого прогона: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
 
@@ -65,11 +63,6 @@ kubectl create namespace redis-valkey-lab
 Полный текст `helm/redis-groundhog2k/values.yaml`:
 
 ```yaml
-# Redis 8.12.2 через community-чарт groundhog2k: репликация + Sentinel-сайдкар.
-#
-# appVersion чарта — 8.12.2; тег задан явно, чтобы фиксировать образ.
-# Плавающих latest здесь нет.
-
 image:
   tag: "8.12.2@sha256:ff2d5c1a874e9405c678240a9ba675906e78947d50cd564d34bcf6ba4c6125da"
 
@@ -83,8 +76,6 @@ haMode:
   failoverTimeout: 60000
 
 storage:
-  # 40 ГиБ — два блока network-ssd: на 10 ГиБ AOF не успевал за записью,
-  # здесь `dd oflag=direct` даёт 30,9 МБ/с.
   requestedSize: 40Gi
   className: yc-network-ssd
 
@@ -124,10 +115,7 @@ sentinelResources:
     cpu: 200m
     memory: 128Mi
 
-# DoNotSchedule: три пода в трёх зонах — 1/1/1, отказ зоны оставляет кворум
-# 2 из 3; цена — Pending вместо переезда в чужую зону.
-# instance в селекторе обязателен: `app.kubernetes.io/name: redis` общий у обоих
-# чартов, иначе 1/1/1 держится для суммы релизов (замер: 2/1/0 и 0/1/2).
+# DoNotSchedule: три пода в трёх зонах — 1/1/1
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
@@ -156,11 +144,6 @@ podDisruptionBudget:
 Полный текст `helm/redis-cloudpirates/values.yaml`:
 
 ```yaml
-# Redis 8.12.2 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
-#
-# Чарт 0.42.6 несёт appVersion 8.12.2, но образ всё равно задан явно:
-# тег без digest может переехать, поэтому фиксируем оба.
-
 architecture: replication
 replicaCount: 3
 
@@ -188,8 +171,6 @@ sentinel:
   failoverTimeout: 60000
 
 persistence:
-  # 40 ГиБ — два блока network-ssd: на 10 ГиБ AOF не успевал за записью,
-  # здесь `dd oflag=direct` даёт 30,9 МБ/с.
   size: 40Gi
   storageClass: yc-network-ssd
 
@@ -238,9 +219,7 @@ dnsConfig:
       value: "2"
 
 # Sentinel здесь сайдкар в поде с данными, поэтому DoNotSchedule на зону и узел
-# даёт 1/1/1; цена — Pending вместо переезда.
-# instance в селекторе обязателен: `app.kubernetes.io/name: redis` общий у обоих
-# Redis-чартов, иначе 1/1/1 держится для суммы релизов (замер: 0/1/2 и 2/1/0).
+# даёт 1/1/1
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
@@ -259,8 +238,6 @@ topologySpreadConstraints:
 
 pdb:
   enabled: true
-  # С 0.40.0 maxUnavailable приоритетнее minAvailable: PDB рендерится только
-  # с maxUnavailable, обнулять minAvailable больше не нужно.
   maxUnavailable: 1
 ```
 
@@ -281,8 +258,6 @@ image:
 
 persistence:
   enabled: true
-  # 40 ГиБ — два блока network-ssd: на 10 ГиБ AOF не успевал за записью,
-  # здесь `dd oflag=direct` даёт 30,9 МБ/с.
   size: 40Gi
   storageClass: yc-network-ssd
 
@@ -322,9 +297,7 @@ sentinel:
       cpu: 200m
       memory: 128Mi
 
-  # Жёстко разносим Sentinel по зонам и узлам — по одному в каждой зоне. Если
-  # зона недоступна, третий Sentinel остаётся Pending, и кворум держится на 2 из
-  # 3, а не восстанавливается переездом.
+  # DoNotSchedule: разносим Sentinel по зонам и узлам — по одному в каждой зоне.
   topologySpreadConstraints:
     - maxSkew: 1
       topologyKey: topology.kubernetes.io/zone
@@ -347,10 +320,7 @@ sentinel:
     enabled: true
     maxUnavailable: 1
 
-# Жёстко разносим поды данных по зонам и узлам: три пода в трёх зонах дают
-# 1/1/1 — мастер и обе реплики в разных зонах при любых ролях, а ScheduleAnyway
-# при нехватке памяти сажает два пода в одну зону. Цена — под с зональным PVC,
-# которому не хватило места, остаётся Pending.
+# DoNotSchedule: разносим поды данных по зонам и узлам
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
@@ -367,15 +337,11 @@ topologySpreadConstraints:
         app.kubernetes.io/name: valkey
         app.kubernetes.io/component: valkey
 
-# В чарте PDB выключен по умолчанию. Включаем, чтобы drain узла вёл себя
-# так же, как в Redis-чартах, и замеры были сопоставимы.
 podDisruptionBudget:
   enabled: true
   maxUnavailable: 1
 
 metrics:
-  # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
-  # отказанные соединения.
   enabled: true
   exporter:
     image:
@@ -398,15 +364,12 @@ kubectl apply -f operators/valkey/valkey-cluster.yaml
 Полный текст `helm/valkey-operator/values.yaml`:
 
 ```yaml
-# Официальный Valkey Operator (valkey-io). Версия 0.10.1 (оператор v0.10.0), CRD v1alpha1.
-#
 # Оператор умеет только кластерный режим (шарды + реплики), standalone и
 # Sentinel не поддерживаются. API молодой, для production не заявлен.
 
-replicaCount: 1
+replicaCount: 2
 
 manager:
-  # Образы по умолчанию для ValkeyCluster без spec.image.
   defaultImages:
     valkey: docker.io/valkey/valkey:9.2.2
     exporter: docker.io/oliver006/redis_exporter:v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9
@@ -445,12 +408,8 @@ spec:
   image: docker.io/valkey/valkey:9.2.2
 
   persistence:
-    # 40 ГиБ — два блока размещения network-ssd, как у Helm-вариантов.
-    # Один блок (до 32 ГиБ) даёт 15 МБ/с на запись, два — 30 МБ/с.
     size: 40Gi
-    # Класс задаём явно: StorageClass по умолчанию в кластере — yc-network-hdd.
     storageClassName: yc-network-ssd
-    reclaimPolicy: Delete
 
   config:
     appendonly: "yes"
@@ -571,16 +530,10 @@ echo "http://grafana.$IP.sslip.io"
 Полный текст `helm/traefik/values.yaml`:
 
 ```yaml
-# Traefik 43.3.0 — ingress-контроллер для Grafana.
-#
-# Две реплики в разных зонах: с одной репликой отказ её зоны роняет внешний
-# доступ к Grafana, пока под не переедет на живой узел.
-
 deployment:
   replicas: 2
 
-# Жёстко разносим реплики по зонам. На трёх узлах в трёх зонах обе реплики
-# попадают в разные зоны; при отказе одной зоны вторая продолжает отвечать.
+# DoNotSchedule: разносим реплики по зонам.
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
@@ -590,14 +543,10 @@ topologySpreadConstraints:
         app.kubernetes.io/name: traefik
         app.kubernetes.io/instance: traefik-traefik
 
-# При drain узла не вытесняем обе реплики сразу.
 podDisruptionBudget:
   enabled: true
   minAvailable: 1
 
-# Публичный IP балансировщика выдаёт Yandex Cloud. Адрес эфемерный: после
-# пересоздания Service он меняется. Хост Grafana строится из него
-# через sslip.io (см. раздел «Мониторинг» в README).
 service:
   spec:
     type: LoadBalancer

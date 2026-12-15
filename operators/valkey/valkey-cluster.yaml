@@ -25,7 +25,6 @@ spec:
     size: 40Gi
     # Класс задаём явно: StorageClass по умолчанию в кластере — yc-network-hdd.
     storageClassName: yc-network-ssd
-    reclaimPolicy: Delete
 
   config:
     appendonly: "yes"
