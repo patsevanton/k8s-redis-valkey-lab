@@ -60,7 +60,7 @@ CORE_DNS_REPLICAS = env_int("E2E_DNS_COREDNS_REPLICAS", 3)
 DNS_OUTAGE_S = env_float("E2E_DNS_OUTAGE_S", 180.0)
 PROBE_INTERVAL_S = env_float("E2E_DNS_PROBE_INTERVAL_S", 0.2)
 # `kubectl exec` до пода идёт через API-сервер и на стенде занимает около
-# секунды (замер 2026-12-13: 0,96–1,12 с). Таймаут 1 с превращал пробу в
+# секунды (0,96–1,12 с). Таймаут 1 с превращал пробу в
 # измерение задержки exec: у cloudpirates и valkey-official каждый вызов
 # «падал», и окно DNS получалось null без единого отказа DNS. Запас — на
 # очередь API-сервера при отказе узла.
@@ -91,9 +91,9 @@ def _restart_data_pods(variant: Variant) -> None:
     for name in sorted(names):
         variant.restart_pod(name)
         # Ждём вариант после каждого пода: одновременный рестарт всех Sentinel
-        # оставлял их с разными мастерами (прогон 2026-12-13, valkey-official:
-        # один считал мастером valkey-official-1, два других — 0), и
-        # `master_agreement` не сходился за 300 с.
+        # оставляет их с разными мастерами (valkey-official: один считает
+        # мастером valkey-official-1, два других — 0), и `master_agreement`
+        # не сходится за 300 с.
         variant.wait_ready(timeout_s=RECOVERY_TIMEOUT_S)
 
 
@@ -229,8 +229,8 @@ def _probe_pods(
 
     Под мастера исключается, потому что своё полное имя он разрешает из
     `/etc/hosts`, и `getent hosts` не идёт в CoreDNS. Проба из него давала
-    нулевое окно при выключенном CoreDNS (прогон 2026-12-13: cloudpirates
-    показал 0,0 с, а valkey-official с отдельными подами Sentinel — 211 с).
+    нулевое окно при выключенном CoreDNS: cloudpirates показывает 0,0 с, а
+    valkey-official с отдельными подами Sentinel — 211 с.
     Если живых подов кроме мастера нет, мастер остаётся: лучше измерить
     хотя бы доступность Sentinel.
     """

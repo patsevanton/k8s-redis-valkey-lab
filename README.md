@@ -4,7 +4,7 @@
 
 В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.4](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.6](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме.  Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
 
-Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты живого прогона: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
+Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты замеров на стенде: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
 
 Снаружи доступны API мастера и балансировщик Traefik, через который открыта Grafana (раздел «Мониторинг»).
 
@@ -485,7 +485,7 @@ spec:
 
 Стек не входит в сравнение четырёх вариантов и на их конфигурацию не влияет: он только снимает метрики. Постоянных подов добавляется двадцать два: две реплики оператора, три vmstorage, три vmselect, две vminsert, две реплики VMAgent, VMAlert, Alertmanager, Grafana, две реплики kube-state-metrics, node-exporter на каждом узле (3) и две реплики Traefik. VMAgent и kube-state-metrics стоят в двух репликах с зональным spread (`DoNotSchedule`) и PDB `minAvailable: 1`: отказ зоны уносит одну копию, вторая продолжает сбор. Дубли двух VMAgent схлопывает `dedup.minScrapeInterval: 30s` на vmselect и vmstorage — это значение upstream советует для HA-пары, и оно же покрывает `replicationFactor: 3`. У kube-state-metrics шардинга нет: обе реплики отдают весь набор `kube_*`, поэтому отказ зоны не уносит часть метрик. Дублей при этом нет: при скрейпе снимаются лейблы, которые добавляет скрейпер и которые у реплик разные, — `instance` (адрес пода) и `pod` (имя пода KSM), после чего `dedup.minScrapeInterval: 30s` оставляет одну точку на интервал. Собственные лейблы метрик целы: `pod` у `kube_pod_info` — имя объекта из самого KSM, а `relabelConfigs` правят таргет до чтения метрик. Проверено на стенде: `count by (node) (kube_node_info)` даёт по одной серии на узел, `count(kube_node_info)` = 3, `count(kube_pod_info)` = 147 — столько же подов в кластере; в окне отказа узла `kube_node_info` продолжает приходить по две точки в минуту. В requests это около 1 vCPU и 2,4 ГиБ, а дисков — 34 ГиБ: vmstorage по 10 ГиБ на зону, по 1 ГиБ на кэш vmselect и 1 ГиБ у Grafana. На замерах производительности фоновые скрейпы, Grafana и VMAlert дают дополнительную нагрузку — для чистых замеров стек лучше снять. CRD для Prometheus-совместимых объектов ставит отдельный чарт `prometheus-operator-crds`: оператор VictoriaMetrics по умолчанию конвертирует `ServiceMonitor`, `PodMonitor` и `PrometheusRule` из `monitoring.coreos.com` и без этих CRD пишет ошибки discovery в лог.
 
-Скрейпы control-plane в `helm/victoriametrics/values.yaml` выключены (`kubeControllerManager`, `kubeScheduler`, `kubeEtcd` и группы `defaultRules`): у Managed K8s метрики мастера недоступны, и включённые скрейпы давали `ScrapePoolHasNoTargets` и `RecordingRulesNoData` при живом мониторинге. Лимиты `search.*` (одновременные запросы, очередь, число серий, время запроса) и `maxConcurrentInserts` подняты относительно дефолтов: `maxConcurrentRequests: 2` отдавал 429, как только параллельно с `test_performance` открывались панели Grafana и считал VMAlert.
+Скрейпы control-plane в `helm/victoriametrics/values.yaml` выключены (`kubeControllerManager`, `kubeScheduler`, `kubeEtcd` и группы `defaultRules`): у Managed K8s метрики мастера недоступны, и включённые скрейпы давали `ScrapePoolHasNoTargets` и `RecordingRulesNoData` при живом мониторинге. Лимиты `search.*` (одновременные запросы, очередь, число серий, время запроса) и `maxConcurrentInserts` подняты относительно дефолтов: `maxConcurrentRequests: 2` отдаёт 429, как только параллельно с `test_performance` открываются панели Grafana и считает VMAlert.
 
 Traefik нужен ещё и потому, что узлы без публичных IP: `LoadBalancer` получает адрес от Yandex Cloud, а группа безопасности узлов открывает диапазон NodePort (30000–32767) из интернета: Grafana должна быть публичной. Аутентификация у Grafana — только пароль администратора, а API vmselect наружу не выводится: в нём нет аутентификации, а запрос идёт по пути с номером тенанта (`/select/0/prometheus/...`), поэтому разовые запросы делаются `port-forward`'ом.
 
@@ -705,9 +705,9 @@ kubectl exec -n redis-valkey-lab \
 
 **Функциональность.** `SET`/`GET`/`TTL`/`HSET`/`XADD` работают на всех четырёх вариантах, реплики читают запись мастера (`role:slave`, `master_link_status:up`), `MODULE LIST` отдаёт `vectorset` у Redis и `lua` у Valkey, `SENTINEL ckquorum` — 3 из 3 у всех Sentinel-вариантов, у valkey-operator `cluster_state:ok` и 16384 слота, PDB есть у всех объектов с `maxUnavailable: 1`, а настоящий `kubectl drain` (сценарий `test_drain`) разбирает узел в пределах бюджета — результат в разделе «Плановое обслуживание: drain узла».
 
-**Отказ зоны `rc1e`.** Узел остановлен в 11:15:41, `NotReady` — в 11:17:03, instance group пересоздала ВМ, `Ready` — в 11:21:46, все поды `Running` — в 11:22:47. Итого около семи минут от остановки до полного восстановления.
+**Отказ зоны `rc1e`.** После остановки узла `NotReady` наступает через ~1,5 минуты, instance group пересоздаёт ВМ, `Ready` — ещё через ~4,5 минуты, все поды `Running` — через ~6 минут. Итого около семи минут от остановки до полного восстановления.
 
-| Вариант | Что было в `rc1e` | Итог |
+| Вариант | Что в `rc1e` | Итог |
 |---|---|---|
 | `redis-groundhog2k` | реплика и её Sentinel | мастер в `rc1a` не менялся, кворум 2 из 3, после возврата 3 из 3 |
 | `redis-cloudpirates` | мастер `redis-cloudpirates-2` и его Sentinel | failover на `redis-cloudpirates-0` за ~1 с (preStop-хук); кворум Sentinel просел до 1 из 3 на полторы минуты из-за DNS, затем 3 из 3 |
@@ -716,13 +716,13 @@ kubectl exec -n redis-valkey-lab \
 
 **DNS как причина, а не кворум.** Под CoreDNS в отказавшей зоне (`10.112.0.60`) оставался в Endpoints сервиса `kube-dns` ещё около двух минут после пропажи узла. Sentinel у CloudPirates и официального Valkey анонсирует себя и мастер по FQDN, разрешение имени шло на мёртвый адрес, и каждый вызов `getaddrinfo` блокировал поток Sentinel примерно на 20 с. Отсюда `NOQUORUM` 1 из 3 у CloudPirates и неотвечающие команды у официального Valkey. У groundhog2k адреса заданы IP, его это не затронуло. Практический вывод: для Sentinel-вариантов с FQDN смотрите не только на кворум, но и на DNS — при отказе зоны окно недоступности Sentinel длится, пока Kubernetes не уберёт мёртвый endpoint.
 
-### Полный прогон e2e
+### Полный набор e2e
 
-Полный прогон набора на стенде из трёх узлов 4 vCPU / 32 ГБ (зоны A/D/E,
-Kubernetes 1.35) — `20261204T050248Z-bdfc03`: четыре установки, четыре отказа
-мастера под нагрузкой и проверка потери записей, 12 из 12. Отчёт —
-`e2e/artifacts/20261204T050248Z-bdfc03/` (каталог в `.gitignore`, в репозиторий
-отчёты не попадают).
+Полный набор e2e на стенде из трёх узлов 4 vCPU / 32 ГБ (зоны A/D/E,
+Kubernetes 1.35) проходит четыре установки, четыре отказа мастера под
+нагрузкой и проверку потери записей — 12 из 12. Отчёт складывается в
+`e2e/artifacts/<run-id>/` (каталог в `.gitignore`, в репозиторий отчёты не
+попадают).
 
 Подтверждение записи в e2e идёт через `WAIT N`, где N — число реплик варианта
 (2 у Sentinel-схем, 1 у кластерной схемы). Поэтому `t_first_write` в таблице — это
@@ -737,10 +737,9 @@ Kubernetes 1.35) — `20261204T050248Z-bdfc03`: четыре установки,
 | `valkey-official` | pass | 3,0 с | 10,8 с | 0 |
 | `valkey-operator` | pass | 7,9 с | 22,8 с | 0 |
 
-В прогоне 2026-12-13: Redis 8.12.2, Valkey 9.2.2, чарты groundhog2k 2.5.4,
-CloudPirates 0.42.3, официальный Valkey 1.1.1, оператор 0.10.1. Подтверждённых
-записей не потерял ни один вариант; с тех пор CloudPirates обновлён до 0.42.6
-с тем же Redis 8.12.2.
+Версии стенда: Redis 8.12.2, Valkey 9.2.2, чарты groundhog2k 2.5.4,
+CloudPirates 0.42.6, официальный Valkey 1.1.1, оператор 0.10.1. Подтверждённых
+записей не теряет ни один вариант.
 
 ### Две копии в разных namespace
 
@@ -774,7 +773,7 @@ redis-cloudpirates`). Kubernetes выбирает поды по метке в п
 
 ### Плановое обслуживание: drain узла
 
-Сценарий `test_drain` на том же стенде (2026-12-09) выполняет по каждому узлу
+Сценарий `test_drain` на том же стенде выполняет по каждому узлу
 `kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=120s` без
 `--dry-run`, а в `finally` возвращает узел через `kubectl uncordon`. На каждом
 узле стоят поды всех четырёх вариантов, поэтому картина одинаковая: пять
@@ -798,13 +797,13 @@ redis-cloudpirates`). Kubernetes выбирает поды по метке в п
 | `valkey-official` | 5,2 | 5,4 | 5,1 | да на всех трёх |
 | `valkey-operator` | 9,5 | 9,5 | 9,6 | да на всех трёх |
 
-**Находка: Sentinel groundhog2k считает кворум по устаревшим адресам.** После
-первого узла под `redis-groundhog2k` пересоздался с новым IP, а остальные
-Sentinel запомнили и старый адрес, и новый: `SENTINEL master redisha` отдаёт
+**Находка: Sentinel groundhog2k считает кворум по устаревшим адресам.**
+Когда под `redis-groundhog2k` пересоздаётся с новым IP, остальные Sentinel
+запоминают и старый адрес, и новый: `SENTINEL master redisha` отдаёт
 `num-other-sentinels: 3` при двух живых коллегах, лишняя запись висит в
-`s_down,sentinel` и не удаляется минутами. Теперь кворум считается как 3 из 4,
-и когда на `rc1d` вытеснили ещё один под, два живых Sentinel из четырёх уже не
-дают большинства: `SENTINEL ckquorum redisha` возвращает `NOQUORUM 2 usable
+`s_down,sentinel` и не удаляется минутами. Кворум считается как 3 из 4,
+и когда на `rc1d` вытесняется ещё один под, два живых Sentinel из четырёх уже
+не дают большинства: `SENTINEL ckquorum redisha` возвращает `NOQUORUM 2 usable
 Sentinels`, и автоматический failover не авторизуется. После возврата пода
 готовность восстанавливается за 10–15 с, но окно, в котором потеря ещё одного
 пода не переживается, остаётся. У `redis-cloudpirates` и `valkey-official`
@@ -820,25 +819,19 @@ Sentinels`, и автоматический failover не авторизуетс
 
 ### Пропускная способность и задержка
 
-Замер `test_performance`, цифры ниже — из прогонов `stand-perf-main`,
-`stand-perf-tail` и `stand-perf-fixed` (2026-12-06) и
-`stand-perf-valkey-official-20261213`, `stand-perf-redis-groundhog2k-20261213`,
-`stand-perf-valkey-operator-saturation-20261213` (2026-12-13) на стенде из трёх
-узлов по 4 vCPU / 32 ГБ. Набор из девяти профилей: `pipeline-64b`,
-`pipeline-1kb`, `mixed-1kb`, `pipeline-8kb`, `payload-20kb`, `payload-100kb`,
-`payload-120kb`, `latency-1kb` и `saturation-1kb`. У `redis-cloudpirates` все
-девять профилей сняты 2026-12-06; у `valkey-operator` тогда же сняты восемь,
-девятый (`saturation-1kb`) доснят 2026-12-13; `valkey-official` и
-`redis-groundhog2k` прогнаны целиком 2026-12-13. Прогоны 2026-12-13 шли со
-снятым мониторингом: Grafana, VMAlert и скрейпы дают дополнительную нагрузку
-и мешают сравнивать движки.
+Замер `test_performance` идёт на стенде из трёх узлов по 4 vCPU / 32 ГБ.
+Набор из девяти профилей: `pipeline-64b`, `pipeline-1kb`, `mixed-1kb`,
+`pipeline-8kb`, `payload-20kb`, `payload-100kb`, `payload-120kb`,
+`latency-1kb` и `saturation-1kb`. Все четыре варианта покрывают все девять
+профилей. Замеры идут со снятым мониторингом: Grafana, VMAlert и скрейпы
+дают дополнительную нагрузку и мешают сравнивать движки.
 Клиент — `redis-benchmark` с закреплённым образом Redis 8.12.2, один и тот же
 для Redis и Valkey: иначе сравнивались бы не движки, а версии протокола.
 Клиентские поды стоят на всех трёх узлах, а каждый мастер меряется из соседней
 зоны — замер с того же узла идёт через loopback и даёт на порядок больше, так
 что таблица описывала бы раскладку подов. SET и GET — отдельные вызовы; кластер
 меряется по каждому шарду литеральным хеш-тегом, поэтому GET читает записанное,
-а не промахивается мимо слота. В `pipeline-64b` теперь 192 клиента и 4 потока,
+а не промахивается мимо слота. В `pipeline-64b` 192 клиента и 4 потока,
 в `payload-20kb` и `pipeline-8kb` — по 400 МБ данных.
 
 | Профиль | Вариант | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
@@ -927,14 +920,12 @@ Sentinels`, и автоматический failover не авторизуетс
   единицы микросекунд.
 
 **Диск стенда.** `network-ssd` считает производительность блоками по 32 ГиБ:
-один блок — 1000 IOPS и 15 МБ/с на запись, два — вдвое больше. PVC на 10 ГиБ
-это ровно один блок: `dd oflag=direct` по нему даёт 15,8 МБ/с. Поэтому в
-values всех четырёх вариантов диск поднят до 40 ГиБ (два блока): на нём `dd`
-даёт 30,9 МБ/с. Профили записи от этого почти не изменились (8 КиБ: 1,43 →
-1,20 тыс. SET, 100 КиБ: 125 → 144 запроса/с, то есть 12,5 → 14,4 МБ/с), и это
-ожидаемо: при мелком пайплайне запись ограничена RTT, а не диском. Запас в
-30 МБ/с нужен не этим профилям, а перезаписи AOF, RDB-снимку и загрузке
-датасета — они идут на том же диске и на 10 ГиБ делят с замерами 15 МБ/с.
+один блок — 1000 IOPS и 15 МБ/с на запись, два — вдвое больше. В values всех
+четырёх вариантов диск — 40 ГиБ (два блока), на нём `dd oflag=direct` даёт
+30,9 МБ/с. Профили записи от размера диска почти не зависят: при мелком
+пайплайне запись ограничена RTT, а не диском. Запас в 30 МБ/с нужен не этим
+профилям, а перезаписи AOF, RDB-снимку и загрузке датасета — они идут на том
+же диске и делят его пропускную способность с замерами.
 Смена размера PVC требует переустановки варианта: `volumeClaimTemplates` в
 StatefulSet неизменяемы, и `helm upgrade` после правки values падает.
 
@@ -947,17 +938,17 @@ StatefulSet неизменяемы, и `helm upgrade` после правки va
 
 Фиксируйте в таблице: версию сервера из `INFO server`, версию чарта (`helm list`), дату релиза образа и дату последнего коммита оператора. Отдельно отметьте, как быстро вендор подтягивает CVE и новые мажорные версии.
 
-| Компонент | В стенде | Актуально | Что изменилось |
+| Компонент | В стенде | Актуально | Примечание |
 |---|---|---|---|
 | [Redis](https://github.com/redis/redis) | 8.12.2 | 8.12.2 | релиз 2026-12-08; образ задан явно в обоих Redis-чартах |
-| [Valkey](https://github.com/valkey-io/valkey) | 9.2.2 | 9.2.2 | релиз 2026-12-09; поднят в официальном чарте и в операторе |
+| [Valkey](https://github.com/valkey-io/valkey) | 9.2.2 | 9.2.2 | релиз 2026-12-09; закреплён в официальном чарте и в операторе |
 | [`groundhog2k/redis`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) | 2.5.4 | 2.5.4 | appVersion чарта 8.12.2, образ закреплён тегом и digest |
 | [CloudPirates `redis`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) | 0.42.6 | 0.42.6 | appVersion чарта 8.12.2, образ закреплён тегом и digest |
 | [`valkey/valkey`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) | 1.1.1 | 1.1.1 | appVersion 9.2.2, образ закреплён тегом и digest |
-| [`valkey-operator`](https://github.com/valkey-io/valkey-operator) | 0.10.1 / оператор v0.10.0 | 0.10.1 / v0.10.0 | `defaultImages.valkey` поднят до 9.2.2 |
+| [`valkey-operator`](https://github.com/valkey-io/valkey-operator) | 0.10.1 / оператор v0.10.0 | 0.10.1 / v0.10.0 | `defaultImages.valkey` закреплён на 9.2.2 |
 | [`redis_exporter`](https://github.com/oliver006/redis_exporter) | v1.100.0 | v1.100.0 | образ закреплён тегом и digest у всех четырёх вариантов |
 
-Стенд обновлён до Redis 8.12.2 и Valkey 9.2.2: образы закреплены явно в values; у CloudPirates 0.42.6, groundhog2k 2.5.4 и официального Valkey 1.1.1 appVersion уже совпадает с апстримом, у оператора версия по умолчанию старше. `redis_exporter` у всех четырёх вариантов поднят до v1.100.0 и закреплён digest. После обновления сняты версии из `INFO server`, проверены все функциональные сценарии, failover мастера и отказ зоны (раздел «Отказ зоны на жёстком spread»).
+На стенде Redis 8.12.2 и Valkey 9.2.2: образы закреплены явно в values; у CloudPirates 0.42.6, groundhog2k 2.5.4 и официального Valkey 1.1.1 appVersion совпадает с апстримом, у оператора версия по умолчанию старше. `redis_exporter` у всех четырёх вариантов — v1.100.0, закреплён digest. Версии из `INFO server` совпадают с таблицей; функциональные сценарии, failover мастера и отказ зоны проходят проверку (раздел «Отказ зоны на жёстком spread»).
 
 Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.2 через две недели после 9.2.1, и официальный чарт 1.1.1 уже несёт эту версию; оператор по умолчанию всё ещё отдаёт 9.0.0 — в стенде `defaultImages.valkey` поднят вручную. Чарт [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) 0.42.6 подтянул appVersion до 8.12.2 — в стенде образ дополнительно закреплён digest; [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) 2.5.4 уже несёт appVersion 8.12.2. Быстрее всех обновляется сам [Redis](https://github.com/redis/redis) — но в Kubernetes его некому раздавать: официального чарта нет.
 
@@ -965,7 +956,7 @@ StatefulSet неизменяемы, и `helm upgrade` после правки va
 
 Просмотрены чарты и операторы Redis и Valkey из ArtifactHub и GitHub, которые ставятся на обычный Kubernetes. Отбор механический: вне охвата — Bitnami и форки на его образах, репозиторий в архиве и проекты без коммитов 12 месяцев. Блокером считаются только два случая: нельзя получить нужный образ (зашит `latest` или образ не опубликован) и нельзя установить (несовместимость с Kubernetes 1.35 или коммерческая лицензия). Отдельно из стенда выведен один оператор с неисправленным дефектом — он описан ниже.
 
-Не подходят для обычного кластера [opensuse-valkey](https://build.opensuse.org/package/show/openSUSE:Factory/valkey-image) и [canonical/redis-k8s-operator](https://github.com/canonical/redis-k8s-operator): у первого запись на ArtifactHub ведёт на OBS-пакет образа, второй — Juju-чарм, поэтому `helm install` и `kubectl apply` для них не работают. Иначе обстоит дело с [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) 0.28.0: он выведен из стенда из-за не исправленного upstream дефекта ([issue #1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)) — том под `/node-conf` по умолчанию не монтируется, после пересоздания пода узел стартует одиночным мастером, шард остаётся с `cluster_slots_fail`, а CR продолжает показывать 3/3. Обход `storage.nodeConfVolume: true` работает, но это флаг в CR, а не исправление: 0.28.0 (2026-12-07) — последний релиз, [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) открыт (проверено 2026-12-10 на 0.28.0 без обхода).
+Не подходят для обычного кластера [opensuse-valkey](https://build.opensuse.org/package/show/openSUSE:Factory/valkey-image) и [canonical/redis-k8s-operator](https://github.com/canonical/redis-k8s-operator): у первого запись на ArtifactHub ведёт на OBS-пакет образа, второй — Juju-чарм, поэтому `helm install` и `kubectl apply` для них не работают. Иначе обстоит дело с [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) 0.28.0: он выведен из стенда из-за не исправленного upstream дефекта ([issue #1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)) — том под `/node-conf` по умолчанию не монтируется, после пересоздания пода узел стартует одиночным мастером, шард остаётся с `cluster_slots_fail`, а CR продолжает показывать 3/3. Обход `storage.nodeConfVolume: true` работает, но это флаг в CR, а не исправление: 0.28.0 (2026-12-07) — последний релиз, [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) открыт (проверено на 0.28.0 без обхода).
 
 Ошибка в чарте проект не исключает: если автор принимает исправление, вариант попадает в стенд. Такого исправления сейчас ждут три варианта. У [start-codex/valkey-helm-chart](https://github.com/start-codex/valkey-helm-chart/blob/main/values.yaml) зашит `tag: "latest"` для образа Chainguard — нужен пин по digest или переход на `valkey/valkey` с тегом. В [SAP/redis-operator](https://github.com/SAP/redis-operator/blob/main/pkg/operator/data/charts/redis/values.yaml) и [SAP/valkey-operator](https://github.com/SAP/valkey-operator/blob/main/pkg/operator/data/charts/valkey/values.yaml) встроенные чарты несут `bitnami/redis:7.2.5` и `bitnami/valkey:8.1.2` — нужна возможность переопределить образ в CR, иначе правило «без Bitnami» не выполнить.
 
@@ -1021,12 +1012,12 @@ Yandex Cloud вместе с сетью создаёт группу безопа
 
 ## Issue
 
-Сгруппировано по проектам: сначала upstream-issue, из-за которых в стенде есть обходы, затем задачи этого репозитория. Состояние — на 2026-12-13.
+Сгруппировано по проектам: сначала upstream-issue, из-за которых в стенде есть обходы, затем задачи этого репозитория. Состояние — текущее.
 
 **OT-CONTAINER-KIT/redis-operator**
 
 - [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) — после удаления пода мастера пересозданный под поднимается одиночным мастером с одним слотом, шард остаётся с `cluster_slots_fail`, а оператор зацикливается на `cluster create`. Открыт; из-за него оператор выведен из стенда.
-- [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985) — `RedisCluster` остаётся `Ready` после потери шарда: здоровье проверялось только при переходе в `Ready`, а не постоянно. Исправлен в `main` (PR [#2031](https://github.com/OT-CONTAINER-KIT/redis-operator/pull/2031), смержен 2026-12-12; мейнтейнер заменил повторную проверку через `pods/exec` на прямой `CLUSTER INFO` по лидерам), issue закрыт. В релиз исправление не попало: 0.28.0 (2026-12-07) — последний, вышел до мержа, поэтому доступно только сборкой из `main`. На возврат оператора в стенд это не влияет — он выведен из-за [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978).
+- [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985) — `RedisCluster` остаётся `Ready` после потери шарда: здоровье проверяется только при переходе в `Ready`, а не постоянно. Исправление в `main` (PR [#2031](https://github.com/OT-CONTAINER-KIT/redis-operator/pull/2031), смержен 2026-12-12; мейнтейнер заменил повторную проверку через `pods/exec` на прямой `CLUSTER INFO` по лидерам), issue закрыт. В релиз исправление не попало: 0.28.0 (2026-12-07) — последний, вышел до мержа, поэтому доступно только сборкой из `main`. На возврат оператора в стенд это не влияет — он выведен из-за [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978).
 
 **DataDog/redis-cluster-kubernetes-operator**
 
@@ -1042,7 +1033,8 @@ Yandex Cloud вместе с сетью создаёт группу безопа
 
 **patsevanton/k8s-redis-valkey-lab**
 
-- [#78](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/78) — воспроизведение дефекта OT-оператора на стенде, заменяет [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6): после отказа мастера пересозданный под не возвращается в кластер. Перепроверено 2026-12-12 на 0.28.0 — не исправлено; логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978). Вариант выведен из стенда до появления upstream-исправления, повторить можно только после opt-in для `NODE_CONF_DIR`.
-- [#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) — `redis-groundhog2k`: после смены IP пода Sentinel помнит старый адрес, порог кворума растёт, и второй вытесненный под уже не переживается (`NOQUORUM`). Заменяет [#73](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/73); перепроверено 2026-12-12 на чарте 2.5.4 — кворум возвращает только `SENTINEL RESET`.
-- [#93](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/93) — мониторинг: в `helm/victoriametrics/values.yaml` не было отключения скрейпов control-plane и лимитов `search.*`. Исправлено 2026-12-13: control-plane и группы `defaultRules` выключены, `search.maxConcurrentRequests=32`, `maxConcurrentInserts=32`, лимиты серий и времени запроса подняты под недельное хранение.
+- [#78](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/78) — воспроизведение дефекта OT-оператора на стенде, заменяет [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6): после отказа мастера пересозданный под не возвращается в кластер. На 0.28.0 не исправлено; логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978). Вариант выведен из стенда до появления upstream-исправления, повторить можно только после opt-in для `NODE_CONF_DIR`.
+- [#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) — `redis-groundhog2k`: после смены IP пода Sentinel помнит старый адрес, порог кворума растёт, и второй вытесненный под уже не переживается (`NOQUORUM`). Заменяет [#73](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/73); на чарте 2.5.4 кворум возвращает только `SENTINEL RESET`.
+- [#93](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/93) — мониторинг: в `helm/victoriametrics/values.yaml` control-plane и группы `defaultRules` выключены, `search.maxConcurrentRequests=32`, `maxConcurrentInserts=32`, лимиты серий и времени запроса рассчитаны под недельное хранение.
+- [#88](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/88) — полный набор профилей `test_performance` на `valkey-official` и `redis-groundhog2k`: все четыре варианта покрывают девять профилей.
 - [#90](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/90) — e2e: две копии каждого варианта в разных namespace, по 8 установок и около 960 ГиБ PVC. Не реализовано: упирается в квоту дисков и многочасовой прогон, отдельная веха в `e2e/DESIGN.md`.

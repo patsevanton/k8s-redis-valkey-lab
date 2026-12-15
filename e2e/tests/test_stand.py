@@ -20,8 +20,8 @@ from lab.stand import (
 def test_stop_node_uses_yc_folder_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Профиль `yc` может указывать на другой каталог, чем стенд.
 
-    Прогон 2026-12-13 упал на `yc compute instance stop --name rc1a-...`:
-    в профиле был чужой каталог. Каталог стенда задаётся `YC_FOLDER_ID`.
+    `yc compute instance stop --name rc1a-...` падает, если в профиле
+    чужой каталог. Каталог стенда задаётся `YC_FOLDER_ID`.
     """
 
     calls: list[list[str]] = []
@@ -77,7 +77,7 @@ def test_stop_node_uses_instance_id(monkeypatch: pytest.MonkeyPatch) -> None:
 
     API отвечает «entity management is only allowed to
     managed-kubernetes.nodeGroup», поэтому узел гасится напрямую, а группа
-    возвращает его в RUNNING сама (прогон 2026-12-13).
+    сама возвращает его в RUNNING.
     """
 
     yc = FakeYc()
