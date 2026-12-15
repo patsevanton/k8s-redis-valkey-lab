@@ -22,6 +22,9 @@ class Pod:
     phase: str
     ready: bool
     labels: dict[str, str] = field(default_factory=dict)
+    # Namespace нужен копиям одного варианта: имена подов у них совпадают,
+    # а drain и отчёт должны различать `...-a/redis-0` и `...-b/redis-0`.
+    namespace: str = ""
 
 
 @dataclass(frozen=True)

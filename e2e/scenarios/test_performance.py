@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from lab.cluster import Kube
 from lab.models import LabError
 from lab.perf import (
     BENCH_PREFIX,
@@ -47,6 +48,7 @@ from lab.perf import (
     wait_server_ready,
 )
 from lab.report import Report, ScenarioResult
+from variants import create
 from variants.base import Variant
 
 from .helpers import dump_artifact
@@ -56,7 +58,63 @@ pytestmark = [pytest.mark.cluster, pytest.mark.performance]
 # Сколько ждать восстановления варианта после обрыва на замере.
 RECOVERY_TIMEOUT_S = 300.0
 
+# Какую копию меряем, когда стоят обе: вторая нужна контролем, что замер не
+# задел её.
+MEASURED_COPY = "a"
+# Ключи профилей нагрузки: по ним видно, получила ли простаивающая копия хоть
+# одну запись.
+IDLE_KEY_MATCH = "perf:key*"
+
 Target = tuple[str, str, int, str | None]
+
+
+def _count_keys(variant: Variant, match: str) -> int:
+    """Сколько ключей по маске лежит на узлах варианта."""
+
+    import redis as redis_py
+
+    total = 0
+    for node in variant.read_nodes():
+        with variant.kube.port_forward(node.pod, node.port) as local_port:
+            client = redis_py.Redis(
+                host="127.0.0.1", port=local_port, socket_timeout=10, decode_responses=True
+            )
+            try:
+                total += sum(1 for _ in client.scan_iter(match=match, count=1000))
+            finally:
+                client.close()
+    return total
+
+
+def _idle_snapshot(variant: Variant) -> dict[str, Any]:
+    """Состояние простаивающей копии: мастер, ключи замера, evictions, AOF."""
+
+    stats = server_stats(variant.read_nodes(), variant.kube)
+    return {
+        "master": variant.master().pod,
+        "bench_keys": _count_keys(variant, IDLE_KEY_MATCH),
+        "keys": int(stats.get("keys", 0)),
+        "evicted_keys": int(stats.get("evicted_keys", 0)),
+        "aof_rewrite_in_progress": int(stats.get("aof_rewrite_in_progress", 0)),
+    }
+
+
+def _idle_untouched(before: dict[str, Any] | None, after: dict[str, Any] | None) -> bool:
+    """Простаивающая копия не получила ни записи, ни failover.
+
+    Проверяется ровно то, что замер мог испортить: мастер `b` остался тем же,
+    ключей профиля в `b` нет, evictions не появились, AOF не переписывается.
+    Ключи других сценариев (`{lab}:k:`, маркеры сосуществования) не в счёт.
+    """
+
+    if before is None or after is None:
+        return True
+    return (
+        after["master"] == before["master"]
+        and after["bench_keys"] == 0
+        and after["evicted_keys"] == 0
+        and not after["aof_rewrite_in_progress"]
+    )
 
 
 def _selected_profiles() -> list[Profile]:
@@ -180,20 +238,43 @@ def _bench_prefix() -> str:
 
 
 @pytest.fixture(scope="session")
-def bench_pods(kube, artifacts_dir: Path) -> dict[str, str]:
+def bench_pods(variant: Variant, artifacts_dir: Path) -> dict[str, str]:
+    """Клиенты стоят в namespace измеряемой копии.
+
+    Имена подов клиента закреплены за индексом зоны, а копии варианта живут в
+    разных namespace: клиент вне namespace копии измерял бы мастер через
+    чужой namespace и мешал бы клиентам соседней копии.
+    """
+
     prefix = _bench_prefix()
-    pods = ensure_bench_pods(kube, artifacts_dir, kube.node_zones(), prefix=prefix)
+    pods = ensure_bench_pods(variant.kube, artifacts_dir, variant.kube.node_zones(), prefix=prefix)
     yield pods
-    remove_bench_pods(kube, pods)
+    remove_bench_pods(variant.kube, pods)
 
 
 def test_performance(
-    installed: Variant, report: Report, artifacts_dir: Path, bench_pods: dict[str, str]
+    installed: Variant,
+    report: Report,
+    artifacts_dir: Path,
+    bench_pods: dict[str, str],
+    copies: tuple[str | None, ...],
+    kube: Kube,
 ) -> None:
     variant = installed
+    if variant.spec.copy and variant.spec.copy != MEASURED_COPY and MEASURED_COPY in copies:
+        pytest.skip(
+            f"замер идёт на копии {MEASURED_COPY}: копия {variant.spec.copy} "
+            f"стоит контролем и трафика не получает"
+        )
+    # Вторая копия нужна контролем: обе стоят весь прогон, а замер идёт только
+    # по одной, и отчёт подтверждает, что простаивающая не получила записей.
+    idle: Variant | None = None
+    if variant.spec.copy != "b" and "b" in copies:
+        idle = create(variant.name, kube, copy="b")
+    idle_before = _idle_snapshot(idle) if idle else None
     profiles = _selected_profiles()
     latency_requests = _latency_requests()
-    artifact: dict[str, Any] = {"variant": variant.name, "profiles": {}}
+    artifact: dict[str, Any] = {"variant": variant.label, "profiles": {}}
 
     recorded = 0
     for profile in profiles:
@@ -224,6 +305,8 @@ def test_performance(
         aof_kept_up = all(
             bool(detail.get("aof_idle_after_write", True)) for detail in details
         )
+        idle_after = _idle_snapshot(idle) if idle else None
+        idle_untouched = _idle_untouched(idle_before, idle_after)
         artifact["profiles"][profile.name] = {
             "targets": [
                 {"pod": pod, "host": host, "port": port, "tag": tag}
@@ -232,10 +315,11 @@ def test_performance(
             "runs": details,
             "usage": usage,
             "retry": retry,
+            "idle_copy": {"before": idle_before, "after": idle_after} if idle else None,
         }
         # Снимок после каждого профиля: если следующий упрётся в таймаут,
         # уже снятые цифры останутся в артефакте, а не пропадут вместе с тестом.
-        dump_artifact(artifacts_dir, f"{variant.name}-performance", artifact)
+        dump_artifact(artifacts_dir, f"{variant.label}-performance", artifact)
 
         notes = (
             f"{profile.data_size} Б, {profile.requests} запросов; "
@@ -249,21 +333,34 @@ def test_performance(
             notes += f"; первый прогон прервался: {retry}"
         if not aof_kept_up:
             notes += "; AOF не успел за диском — замер записи ограничен стендом"
+        if idle:
+            notes += f"; копия {idle.spec.copy} стояла рядом и трафика не получала"
+            if not idle_untouched:
+                notes += f": {idle_after}"
+        invariants = {
+            "benchmark_completed": True,
+            "no_failover_during_benchmark": retry is None,
+            "aof_kept_up": aof_kept_up,
+        }
+        if idle:
+            invariants["idle_copy_untouched"] = idle_untouched
         report.record(
-            variant.name,
+            variant.label,
             f"performance_{profile.name.replace('-', '_')}",
             ScenarioResult(
                 status="pass",
                 metrics=metrics,
-                invariants={
-                    "benchmark_completed": True,
-                    "no_failover_during_benchmark": retry is None,
-                    "aof_kept_up": aof_kept_up,
-                },
-                artifacts=[f"{variant.name}-performance.json"],
+                invariants=invariants,
+                artifacts=[f"{variant.label}-performance.json"],
                 notes=notes,
             ),
         )
         recorded += 1
 
     assert recorded == len(profiles), "не все профили попали в отчёт"
+    if idle:
+        final = _idle_snapshot(idle)
+        assert _idle_untouched(idle_before, final), (
+            f"копия {idle.label} стояла рядом, но получила записи или failover: "
+            f"{idle_before} → {final}"
+        )

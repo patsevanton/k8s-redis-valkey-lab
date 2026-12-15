@@ -21,6 +21,18 @@ from typing import Any, Protocol
 KEY_PREFIX = "{lab}:k:"
 
 
+def key_prefix_for(copy: str | None) -> str:
+    """Префикс ключей копии: разные хеш-теги у `a` и `b`.
+
+    Копии одного варианта стоят в разных namespace и не видят ключи друг
+    друга и так, но тег в ключе нужен сценарию сосуществования: он проверяет,
+    что запись в `a` не появилась в `b` и что кластер разложил ключи копий по
+    своим слотам.
+    """
+
+    return f"{{lab-{copy}}}:k:" if copy else KEY_PREFIX
+
+
 class RedisLike(Protocol):
     def set(self, name: str, value: str) -> Any: ...
 

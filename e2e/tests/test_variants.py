@@ -160,6 +160,88 @@ def test_unknown_variant_message() -> None:
         create("redis-bitnami", FakeKube([], {}))
 
 
+class NamespaceKube(FakeKube):
+    """Фейковый kubectl, который различает namespace.
+
+    Копии одного варианта различаются только namespace: поды у них называются
+    одинаково. Поэтому `get_pods` обязан вернуть поды того namespace, который
+    попросили, — иначе копия `b` видит поды `a`.
+    """
+
+    def __init__(self, pods: dict[str, list[Pod]]) -> None:
+        super().__init__([], {})
+        self.by_namespace = pods
+        self.asked: list[str] = []
+        self.namespace = ""
+
+    def with_namespace(self, namespace: str) -> NamespaceKube:
+        clone = NamespaceKube(self.by_namespace)
+        clone.asked = self.asked
+        clone.namespace = namespace
+        return clone
+
+    def get_pods(self, selector: str, *, namespace: str | None = None) -> list[Pod]:
+        namespace = self.namespace if namespace is None else namespace
+        self.asked.append(namespace)
+        return list(self.by_namespace.get(namespace, []))
+
+
+def test_copy_reads_only_its_namespace() -> None:
+    """Копия `b` не должна выбрать поды копии `a`."""
+
+    def pod(namespace: str, ip: str) -> Pod:
+        return Pod(
+            name="redis-cloudpirates-0",
+            ip=ip,
+            node="node-a",
+            phase="Running",
+            ready=True,
+            namespace=namespace,
+        )
+
+    kube = NamespaceKube(
+        {
+            "redis-valkey-lab-a": [pod("redis-valkey-lab-a", "10.112.0.10")],
+            "redis-valkey-lab-b": [pod("redis-valkey-lab-b", "10.112.0.11")],
+        }
+    )
+    variant_b = create("redis-cloudpirates", kube, copy="b")
+    assert variant_b.namespace == "redis-valkey-lab-b"
+    assert variant_b.label == "redis-cloudpirates-b"
+    pods = variant_b.pods()
+    assert [item.namespace for item in pods] == ["redis-valkey-lab-b"]
+    assert [item.ip for item in pods] == ["10.112.0.11"]
+    assert set(kube.asked) == {"redis-valkey-lab-b"}
+
+
+def test_copy_keeps_release_and_values() -> None:
+    """Копии различаются только namespace: release и values те же."""
+
+    kube = NamespaceKube({})
+    first = create("redis-cloudpirates", kube, copy="a")
+    second = create("redis-cloudpirates", kube, copy="b")
+    assert first.spec.release == second.spec.release == SPECS["redis-cloudpirates"].release
+    assert first.spec.values_file == second.spec.values_file
+    assert first.namespace == "redis-valkey-lab-a"
+    assert second.namespace == "redis-valkey-lab-b"
+    assert create("redis-cloudpirates", kube).label == "redis-cloudpirates"
+
+
+def test_unknown_copy_rejected() -> None:
+    with pytest.raises(ValueError, match="неизвестная копия"):
+        create("redis-cloudpirates", NamespaceKube({}), copy="c")
+
+
+def test_operator_cr_gets_copy_namespace() -> None:
+    """CR оператора применяется в namespace копии, а не в базовом."""
+
+    kube = NamespaceKube({})
+    variant = create("valkey-operator", kube, copy="b")
+    manifest = variant.cr_manifest()
+    assert "namespace: redis-valkey-lab-b" in manifest
+    assert "namespace: redis-valkey-lab\n" not in manifest
+
+
 def test_spec_requires_selector_and_group() -> None:
     with pytest.raises(ValueError, match="master_group"):
         Spec(name="broken", kind="sentinel", mode="replication", release="broken", pod_selector="a=b")

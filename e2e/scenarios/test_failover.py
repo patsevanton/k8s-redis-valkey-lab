@@ -19,7 +19,7 @@ import pytest
 
 from lab.report import Report, ScenarioResult
 from lab.rpo import loss_window_s, measure
-from lab.workload import Writer, read_present
+from lab.workload import Writer, key_prefix_for, read_present
 from variants.base import RedisFactory, Variant
 
 from .helpers import ScenarioTimeout, dump_artifact, env_float, env_int, wait_for
@@ -45,8 +45,14 @@ def test_failover_and_data_loss(
     installed: Variant,
     report: Report,
     artifacts_dir: Path,
+    copies: tuple[str | None, ...],
 ) -> None:
     variant = installed
+    # Отказ идёт на копии `a`: копия `b` стоит контролем и не должна терять
+    # мастер под тем же вариантом. Если запрошена только `b`, она и становится
+    # измеряемой.
+    if variant.spec.copy == "b" and "a" in copies:
+        pytest.skip("отказ измеряется на копии a, копия b стоит контролем")
     # Любой замер имеет смысл только при валидной раскладке: иначе отчёт
     # описывает не вариант, а то, куда случайно сели поды.
     placement_errors = variant.placement_errors()
@@ -56,12 +62,14 @@ def test_failover_and_data_loss(
     # Для кластера — мастер шарда, в котором живут ключи writer-клиента (хеш-тег
     # KEY_PREFIX), а не всегда шард со слотом 0.
     master_before = variant.write_node()
+    prefix = key_prefix_for(variant.spec.copy)
     factory = RedisFactory(variant)
     writer = Writer(
         factory,
         threads=WRITER_THREADS,
         payload_bytes=PAYLOAD_BYTES,
         wait_replicas=variant.wait_replicas(),
+        key_prefix=prefix,
     )
     worker = threading.Thread(target=lambda: writer.run(3600), name="writer", daemon=True)
     worker.start()
@@ -131,7 +139,7 @@ def test_failover_and_data_loss(
     else:
         invariants["slots_ok"] = health.slots_assigned == 16384 and health.slots_fail == 0
 
-    present = read_present(variant.kube, variant.read_nodes())
+    present = read_present(variant.kube, variant.read_nodes(), prefix=prefix)
     loss = measure(stats.confirmed, present)
     limit = max(1, int(stats.rate_per_s * RPO_WINDOW_S))
     invariants["rpo_ok"] = loss.within(limit)
@@ -149,7 +157,7 @@ def test_failover_and_data_loss(
 
     artifact = dump_artifact(
         artifacts_dir,
-        f"{variant.name}-failover",
+        f"{variant.label}-failover",
         {
             "master_before": master_before.__dict__,
             "master_after": master_after,
@@ -161,7 +169,7 @@ def test_failover_and_data_loss(
     )
     status = "pass" if all(invariants.values()) else "fail"
     report.record(
-        variant.name,
+        variant.label,
         "failover",
         ScenarioResult(
             status=status,
@@ -182,7 +190,7 @@ def test_failover_and_data_loss(
         ),
     )
     report.record(
-        variant.name,
+        variant.label,
         "data_loss",
         ScenarioResult(
             status="pass" if invariants["rpo_ok"] else "fail",
@@ -207,4 +215,4 @@ def test_failover_and_data_loss(
         ),
     )
 
-    assert all(invariants.values()), f"{variant.name}: {invariants}"
+    assert all(invariants.values()), f"{variant.label}: {invariants}"

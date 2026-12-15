@@ -73,6 +73,7 @@ e2e/
     test_zone_failure.py    # план
     test_dns_matrix.py      # план
     test_drain.py           # настоящий kubectl drain, за E2E_ALLOW_DESTRUCTIVE=1
+    test_coexistence.py     # две копии каждого варианта в разных namespace
     test_pod_return.py      # план
   tests/                    # юнит-тесты парсеров, отчёта и нагрузки
   artifacts/                # .gitignore
