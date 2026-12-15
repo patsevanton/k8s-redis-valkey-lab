@@ -37,7 +37,7 @@ python3 -m checks.render
   `CRDs-catalog`;
 - `yamllint` по `helm/` и `operators/`;
 - политика стенда: SSD-класс, AOF (`appendonly yes` + `everysec`) и
-  `redis_exporter` включены по умолчанию, PDB `maxUnavailable: 1`, строгое
+  `redis_exporter` включены явно, PDB `maxUnavailable: 1`, строгое
   разложение по зонам (`DoNotSchedule` / `Required` / `pinning`), закреплённые
   образы;
 - раскладка перед замером: поды Sentinel-схемы и мастера кластера стоят в

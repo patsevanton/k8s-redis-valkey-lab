@@ -104,7 +104,7 @@ def test_valkey_operator_cr_pins_zone_per_shard() -> None:
 
 
 @pytest.mark.parametrize("name", list(HELM_VARIANTS))
-def test_aof_is_enabled_by_default(name: str) -> None:
+def test_aof_is_enabled(name: str) -> None:
     _, values = _values(name)
     config = f"{values.get('redisConfig', '')}{values.get('extraConfig', '')}"
     assert "appendonly yes" in config, f"{name}: AOF выключен"
