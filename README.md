@@ -14,7 +14,7 @@
 
 2. Теряются ли записи, которые клиент получил подтверждёнными?
 
-3. Что происходит при отказе зоны на жёстком spread — с кворумом, слотами и подами на зональных дисках?
+3. Что происходит при отказе зоны при строгом spread — с кворумом, слотами и подами на зональных дисках?
 
 4. Что даёт плановое обслуживание узла: укладывается ли `kubectl drain` в бюджет PDB и возвращается ли вариант в норму?
 
@@ -684,9 +684,9 @@ kubectl exec -n redis-valkey-lab \
 
 3. **Отказ узла.** Остановить ВМ узла (`yc compute instance stop --name <узел>`, instance group пересоздаст её), затем проверить, что поды вернулись, а кворум Sentinel (2 из 3) сохранился. При `node_count = 3` в каждой зоне по одному узлу, поэтому отказ узла совпадает с отказом зоны; при `node_count = 6` в зоне два узла, и для отказа зоны останавливать нужно оба.
 
-4. **Отказ зоны.** Остановить все узлы одной зоны (например, `ru-central1-a`; при `node_count = 6` это два узла) и убедиться, что вариант пережил потерю зоны. Разложение по зонам задают `topologySpreadConstraints`: в values стоит `whenUnsatisfiable: DoNotSchedule` по `topology.kubernetes.io/zone` и по `kubernetes.io/hostname`, у `valkey-operator` — `scheduling.zone.pinning.zones` и `node.spread.shard.mode: Required`. У Helm-вариантов это даёт 1/1/1: под, которому не хватило места, остаётся `Pending`, а не садится рядом с парой. У `valkey-operator` pinning раздаёт зоны по кругу `zones[(shard + node) % 3]`: при трёх шардах мастера оказываются в разных зонах, а реплика каждого шарда — в соседней. Результат отказа зоны на жёстких ограничениях — в разделе «Отказ зоны на жёстком spread».
+4. **Отказ зоны.** Остановить все узлы одной зоны (например, `ru-central1-a`; при `node_count = 6` это два узла) и убедиться, что вариант пережил потерю зоны. Разложение по зонам задают `topologySpreadConstraints`: в values стоит `whenUnsatisfiable: DoNotSchedule` по `topology.kubernetes.io/zone` и по `kubernetes.io/hostname`, у `valkey-operator` — `scheduling.zone.pinning.zones` и `node.spread.shard.mode: Required`. У Helm-вариантов это даёт 1/1/1: под, которому не хватило места, остаётся `Pending`, а не садится рядом с парой. У `valkey-operator` pinning раздаёт зоны по кругу `zones[(shard + node) % 3]`: при трёх шардах мастера оказываются в разных зонах, а реплика каждого шарда — в соседней. Результат отказа зоны при строгих ограничениях — в разделе «Отказ зоны при строгом spread».
 
-5. **Плановое обслуживание.** `kubectl drain` узла: проверьте PDB, время переезда и потерю данных. Бюджет `maxUnavailable: 1` задан у всех четырёх вариантов: в чартах [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) он включается в values (по умолчанию его там нет), [официальный чарт Valkey](https://github.com/valkey-io/valkey-helm/tree/main/valkey) тоже требует явного включения, а [valkey-operator](https://github.com/valkey-io/valkey-operator) создаёт PDB сам в режиме `Cluster`. С жёстким spread по зонам вытесненному поду на трёх узлах (по одному в зоне) некуда встать, пока узел в `cordon`, поэтому drain упирается в бюджет и заканчивается таймаутом — в e2e это метрика `drain_completed`, а не провал сценария. На шести узлах в зоне есть второй узел, и под переезжает туда, не нарушая pinning.
+5. **Плановое обслуживание.** `kubectl drain` узла: проверьте PDB, время переезда и потерю данных. Бюджет `maxUnavailable: 1` задан у всех четырёх вариантов: в чартах [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) он включается в values (по умолчанию его там нет), [официальный чарт Valkey](https://github.com/valkey-io/valkey-helm/tree/main/valkey) тоже требует явного включения, а [valkey-operator](https://github.com/valkey-io/valkey-operator) создаёт PDB сам в режиме `Cluster`. Со строгим spread по зонам вытесненному поду на трёх узлах (по одному в зоне) некуда встать, пока узел в `cordon`, поэтому drain упирается в бюджет и заканчивается таймаутом — в e2e это метрика `drain_completed`, а не провал сценария. На шести узлах в зоне есть второй узел, и под переезжает туда, не нарушая pinning.
 
 Ожидаемое поведение при отказе:
 
@@ -697,7 +697,7 @@ kubectl exec -n redis-valkey-lab \
 | `valkey-official` | отдельные поды Sentinel | новая реплика становится мастером; команды Sentinel висят, пока резолвится мёртвый FQDN | то же | то же, PDB у данных и у Sentinel отдельно |
 | `valkey-operator` | сам кластер | реплика шарда подхватывает слоты, `slots_fail: 0` | `cluster_state:ok`, пока у каждого шарда жива реплика | PDB создаёт оператор; под шарда ждёт возврата узла |
 
-### Отказ зоны на жёстком spread
+### Отказ зоны при строгом spread
 
 Все четыре варианта поставлены по командам из README, без ручных правок.
 
@@ -778,7 +778,7 @@ redis-cloudpirates`). Kubernetes выбирает поды по метке в п
 `--dry-run`, а в `finally` возвращает узел через `kubectl uncordon`. На каждом
 узле стоят поды всех четырёх вариантов, поэтому картина одинаковая: пять
 подов из шести вытесняются, на шестом вытеснение останавливает API eviction —
-замена под жёстким spread остаётся `Pending`, бюджет PDB `maxUnavailable: 1`
+замена пода при строгом spread остаётся `Pending`, бюджет PDB `maxUnavailable: 1`
 израсходован. `kubectl drain` заканчивается таймаутом, это метрика
 `drain_completed`, а не провал: кворум, слоты и `Health` проверяются отдельно.
 
@@ -948,7 +948,7 @@ StatefulSet неизменяемы, и `helm upgrade` после правки va
 | [`valkey-operator`](https://github.com/valkey-io/valkey-operator) | 0.10.1 / оператор v0.10.0 | 0.10.1 / v0.10.0 | `defaultImages.valkey` закреплён на 9.2.2 |
 | [`redis_exporter`](https://github.com/oliver006/redis_exporter) | v1.100.0 | v1.100.0 | образ закреплён тегом и digest у всех четырёх вариантов |
 
-На стенде Redis 8.12.2 и Valkey 9.2.2: образы закреплены явно в values; у CloudPirates 0.42.6, groundhog2k 2.5.4 и официального Valkey 1.1.1 appVersion совпадает с апстримом, у оператора версия по умолчанию старше. `redis_exporter` у всех четырёх вариантов — v1.100.0, закреплён digest. Версии из `INFO server` совпадают с таблицей; функциональные сценарии, failover мастера и отказ зоны проходят проверку (раздел «Отказ зоны на жёстком spread»).
+На стенде Redis 8.12.2 и Valkey 9.2.2: образы закреплены явно в values; у CloudPirates 0.42.6, groundhog2k 2.5.4 и официального Valkey 1.1.1 appVersion совпадает с апстримом, у оператора версия по умолчанию старше. `redis_exporter` у всех четырёх вариантов — v1.100.0, закреплён digest. Версии из `INFO server` совпадают с таблицей; функциональные сценарии, failover мастера и отказ зоны проходят проверку (раздел «Отказ зоны при строгом spread»).
 
 Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.2 через две недели после 9.2.1, и официальный чарт 1.1.1 уже несёт эту версию; оператор по умолчанию всё ещё отдаёт 9.0.0 — в стенде `defaultImages.valkey` поднят вручную. Чарт [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) 0.42.6 подтянул appVersion до 8.12.2 — в стенде образ дополнительно закреплён digest; [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) 2.5.4 уже несёт appVersion 8.12.2. Быстрее всех обновляется сам [Redis](https://github.com/redis/redis) — но в Kubernetes его некому раздавать: официального чарта нет.
 
@@ -974,11 +974,11 @@ StatefulSet неизменяемы, и `helm upgrade` после правки va
 **2. Теряются ли записи, которые клиент получил подтверждёнными?**  
 Нет. В прогоне e2e ни один вариант не потерял подтверждённых записей — 0 у всех четырёх. AOF включён везде (`appendonly yes`, `appendfsync everysec`), поэтому при отказе диска или всех копий граница потери — около секунды записей, а не всё с последнего RDB-снимка.
 
-**3. Что происходит при отказе зоны на жёстком spread?**  
+**3. Что происходит при отказе зоны при строгом spread?**  
 Отказ `rc1e`: узел остановлен в 11:15:41, `NotReady` в 11:17:03, instance group пересоздала ВМ, `Ready` в 11:21:46, все поды `Running` в 11:22:47 — около семи минут. Кворум и слоты пережили отказ у всех: у `redis-groundhog2k` мастер в `rc1a` не менялся, кворум 2 из 3; у `redis-cloudpirates` failover на `redis-cloudpirates-0` за ~1 с; у `valkey-official` failover на `valkey-official-2` за ~1 с; у `valkey-operator` реплика в `rc1a` подхватила шард 2 (`slots_fail: 0`, CR `Ready`). Под с зональным PVC на другой узел не переезжает: диск привязан к зоне, замена висит `Pending`, пока узел не вернётся.
 
 **4. Что даёт плановое обслуживание узла?**  
-Drain упирается в бюджет PDB, а не в потерю данных. На каждом узле 6 подов, 5 вытесняются, на шестом API eviction останавливается: замена под жёстким spread остаётся `Pending`, `maxUnavailable: 1` израсходован, `kubectl drain` завершается таймаутом 120 с — это метрика `drain_completed`, а не провал. После `uncordon` варианты восстанавливаются за 4,9–15,2 с. Здоровье под `cordon` сохраняют `redis-cloudpirates`, `valkey-official` и `valkey-operator`, а `redis-groundhog2k` — нет на `rc1d` и `rc1e`: его Sentinel помнит старый IP пересозданного пода, считает кворум как 3 из 4 и уходит в `NOQUORUM` после второго вытеснения.
+Drain упирается в бюджет PDB, а не в потерю данных. На каждом узле 6 подов, 5 вытесняются, на шестом API eviction останавливается: замена пода при строгом spread остаётся `Pending`, `maxUnavailable: 1` израсходован, `kubectl drain` завершается таймаутом 120 с — это метрика `drain_completed`, а не провал. После `uncordon` варианты восстанавливаются за 4,9–15,2 с. Здоровье под `cordon` сохраняют `redis-cloudpirates`, `valkey-official` и `valkey-operator`, а `redis-groundhog2k` — нет на `rc1d` и `rc1e`: его Sentinel помнит старый IP пересозданного пода, считает кворум как 3 из 4 и уходит в `NOQUORUM` после второго вытеснения.
 
 **5. Когда Sentinel теряет кворум при отказе зоны — виноват кворум или DNS?**  
 DNS. Под CoreDNS в отказавшей зоне ещё около двух минут оставался в Endpoints сервиса `kube-dns`, а Sentinel у CloudPirates и официального Valkey анонсирует себя и мастер по FQDN: `getaddrinfo` на мёртвый адрес блокировал поток Sentinel примерно на 20 с. Отсюда `NOQUORUM` у CloudPirates и неотвечающие команды у официального Valkey. У `redis-groundhog2k` адреса заданы IP, его это не затронуло. В values CloudPirates задан `dnsConfig` (`timeout: 1`, `attempts: 2`, `ndots: 2`), он сокращает худший случай одного запроса до ~2 с, но общий вывод — смотреть и на DNS, а не только на кворум.
