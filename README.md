@@ -112,8 +112,6 @@ redisConfig: |
   appendonly yes
   appendfsync everysec
 
-# redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
-# отказанные соединения нужны, чтобы разбирать потери и деградацию.
 metrics:
   enabled: true
   exporter:
@@ -150,7 +148,7 @@ topologySpreadConstraints:
         app.kubernetes.io/name: redis
         app.kubernetes.io/instance: redis-groundhog2k
 
-# В чарте PDB выключен, пока не задан бюджет. Включаем для сопоставимого drain.
+# Включаем для сопоставимого drain.
 podDisruptionBudget:
   maxUnavailable: 1
 ```
@@ -207,8 +205,6 @@ extraConfig: |
   appendonly yes
   appendfsync everysec
 
-# redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
-# отказанные соединения нужны, чтобы разбирать потери и деградацию.
 metrics:
   enabled: true
   image:
@@ -219,8 +215,14 @@ metrics:
 # Имена резолвятся при каждом подключении — к мастеру и между Sentinel, — то
 # есть постоянно, а не один раз при старте. С настройками кластера по
 # умолчанию (timeout: 5, attempts: 2) один вызов getaddrinfo на мёртвый адрес
-# CoreDNS блокировал поток Sentinel примерно на 20 с — при отказе зоны это
-# давало NOQUORUM на минуты.
+# CoreDNS блокировал поток Sentinel примерно на 20 с. Так бывает, когда запрос
+# DNS попадает на реплику CoreDNS, которая не отвечает — IP мёртв или пакеты
+# не доходят, — но ещё числится в Endpoints сервиса kube-dns. Основной
+# наблюдавшийся случай — отказ зоны: реплика CoreDNS из остановленной зоны
+# оставалась в Endpoints около двух минут, и Sentinel уходил в NOQUORUM на
+# минуты. Короткое окно того же рода возможно при падении, перезапуске или
+# сетевой недоступности пода CoreDNS, пока старый IP не убран из Endpoints.
+# Если DNS отвечает ошибкой, а не молчит, getaddrinfo не ждёт.
 # timeout: 1 и attempts: 2 сокращают худший случай одного запроса до ~2 с.
 # ndots: 2 убирает перебор search-доменов для коротких имён из скриптов чарта
 # (pod, headless-сервис): с ndots: 5 по умолчанию каждое такое имя даёт до пяти
@@ -283,8 +285,6 @@ replica:
   enabled: true
   replicas: 3
 
-# Ресурсы подов данных. Чарт читает только корневой resources;
-# вложенный replica.resources он игнорирует, и поды остаются BestEffort.
 resources:
   requests:
     cpu: 100m

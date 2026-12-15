@@ -17,8 +17,6 @@ replica:
   enabled: true
   replicas: 3
 
-# Ресурсы подов данных. Чарт читает только корневой resources;
-# вложенный replica.resources он игнорирует, и поды остаются BestEffort.
 resources:
   requests:
     cpu: 100m
