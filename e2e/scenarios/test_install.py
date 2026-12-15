@@ -33,7 +33,7 @@ def test_install(installed: Variant, report: Report) -> None:
         "zone_spread": not placement_errors,
     }
     report.record(
-        installed.name,
+        installed.label,
         "install",
         ScenarioResult(
             status="pass" if all(invariants.values()) else "fail",

@@ -13,6 +13,7 @@ from lab.workload import (
     build_value,
     classify_error,
     collect_present,
+    key_prefix_for,
     parse_seq,
 )
 
@@ -133,3 +134,19 @@ def test_key_prefix_keeps_every_key_in_one_slot() -> None:
 
     slots = {key_slot(f"{KEY_PREFIX}{seq}".encode()) for seq in range(1, 101)}
     assert len(slots) == 1, slots
+
+
+def test_copy_key_prefix_keeps_copies_in_different_slots() -> None:
+    """У копий разные хеш-теги: ключи `a` и `b` не смешиваются в одном слоте."""
+
+    from redis.crc import key_slot
+
+    first = key_prefix_for("a")
+    second = key_prefix_for("b")
+    assert first == "{lab-a}:k:"
+    assert second == "{lab-b}:k:"
+    assert key_slot(first.encode()) != key_slot(second.encode())
+    # Без копии префикс прежний: старые прогоны и README остаются валидными.
+    assert key_prefix_for(None) == KEY_PREFIX
+    for prefix in (first, second):
+        assert len({key_slot(f"{prefix}{seq}".encode()) for seq in range(1, 101)}) == 1

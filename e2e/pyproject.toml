@@ -33,6 +33,7 @@ markers = [
   "performance: замер пропускной способности и задержек, нужен стенд",
   "destructive: роняет узлы и зоны, только эфемерный стенд",
   "dns_matrix: матрица CoreDNS/NodeLocal DNSCache, только эфемерный стенд",
+  "coexistence: две копии каждого варианта в разных namespace одного кластера",
   "render: helm template и kubeconform, нужны helm и сеть",
 ]
 

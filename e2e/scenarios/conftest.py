@@ -14,7 +14,7 @@ from .helpers import dump_artifact
 # Что уже поставлено в этом прогоне. Параметризация `variant_name` задаётся
 # в каждом модуле отдельно, поэтому pytest создаёт сессионную фикстуру заново
 # на каждый файл сценариев; без этой метки установка повторялась бы трижды.
-_INSTALLED = pytest.StashKey[set[str]]()
+_INSTALLED = pytest.StashKey[set[tuple[str, str]]]()
 
 
 @pytest.fixture(scope="session")
@@ -24,16 +24,19 @@ def installed(
     """Поставить вариант и записать его в отчёт — до сценариев отказа."""
 
     done = pytestconfig.stash.setdefault(_INSTALLED, set())
-    if variant.name in done:
+    # Копии одного варианта живут в разных namespace и ставятся отдельно:
+    # ключ по имени варианта оставил бы вторую копию неустановленной.
+    key = (variant.name, variant.namespace)
+    if key in done:
         return variant
     variant.install()
     variant.wait_ready(timeout_s=900)
     described = variant.describe()
-    report.add_variant(variant.name, **described)
+    report.add_variant(variant.label, **described)
     dump_artifact(
         artifacts_dir,
-        f"{variant.name}-install",
+        f"{variant.label}-install",
         {"describe": described, "pods": [pod.__dict__ for pod in variant.pods()]},
     )
-    done.add(variant.name)
+    done.add(key)
     return variant

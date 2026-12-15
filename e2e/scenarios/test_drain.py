@@ -34,16 +34,29 @@ RECOVERY_TIMEOUT_S = env_float("E2E_RECOVERY_TIMEOUT_S", 300.0)
 HEALTH_SETTLE_S = env_float("E2E_DRAIN_HEALTH_SETTLE_S", 60.0)
 
 
-def _installed_variants(kube: Kube) -> list[Variant]:
-    """Варианты, которые сейчас стоят: drain не должен требовать все четыре."""
+def _installed_variants(kube: Kube, copies: tuple[str | None, ...]) -> list[Variant]:
+    """Варианты и их копии, которые сейчас стоят.
 
-    return [variant for variant in (create(name, kube) for name in SPECS) if variant.pods()]
+    Drain не должен требовать все четыре варианта и обе копии: он идёт по
+    тому, что реально установлено в этой сессии.
+    """
+
+    variants = (create(name, kube, copy=copy) for name in SPECS for copy in copies)
+    return [variant for variant in variants if variant.pods()]
 
 
 def _pods_on_node(kube: Kube, node: str) -> dict[str, str]:
-    """Имя пода → IP. Имя у StatefulSet после пересоздания то же, IP — новый."""
+    """`namespace/имя` → IP. У копий имена подов совпадают, namespace — нет.
 
-    return {pod.name: pod.ip for pod in kube.get_pods("") if pod.node == node}
+    Имя у StatefulSet после пересоздания то же, IP — новый, поэтому вытеснение
+    считается по паре «namespace/имя».
+    """
+
+    return {
+        f"{pod.namespace}/{pod.name}": pod.ip
+        for pod in kube.get_pods_all_namespaces()
+        if pod.node == node
+    }
 
 
 def _healthy(variant: Variant) -> bool:
@@ -77,13 +90,14 @@ def test_drain(
     kube: Kube,
     report: Report,
     artifacts_dir: Path,
+    copies: tuple[str | None, ...],
 ) -> None:
     try:
         assert_destructive_allowed("drain")
     except StandError as exc:
         pytest.skip(str(exc))
 
-    variants = _installed_variants(kube)
+    variants = _installed_variants(kube, copies)
     if not variants:
         pytest.skip("в namespace нет подов вариантов: drain нечего проверять")
 
@@ -94,7 +108,7 @@ def test_drain(
     # Baseline до drain: сценарий идёт после failover, и поды могли уже
     # пересоздаваться. Если вариант был нездоров до обслуживания, drain за это
     # не отвечает — такая запись идёт в заметки, а не в провал инварианта.
-    healthy_before = {variant.name: _healthy(variant) for variant in variants}
+    healthy_before = {variant.label: _healthy(variant) for variant in variants}
 
     nodes: dict[str, dict[str, object]] = {}
     health_by_node: dict[str, dict[str, bool]] = {}
@@ -116,7 +130,7 @@ def test_drain(
             # Здоровье снимаем, пока узел ещё в cordon: именно в этом
             # состоянии вариант остаётся, если drain не смог переехать.
             for variant in variants:
-                health[variant.name], recovered[variant.name] = _healthy_within(
+                health[variant.label], recovered[variant.label] = _healthy_within(
                     variant, HEALTH_SETTLE_S
                 )
         finally:
@@ -144,16 +158,16 @@ def test_drain(
         restore: dict[str, float | None] = {}
         for variant in variants:
             try:
-                restore[variant.name] = round(
+                restore[variant.label] = round(
                     wait_for(
                         lambda variant=variant: variant.health().ready,
                         timeout_s=RECOVERY_TIMEOUT_S,
-                        message=f"{variant.name} не восстановился после drain",
+                        message=f"{variant.label} не восстановился после drain",
                     ),
                     1,
                 )
             except ScenarioTimeout as exc:
-                restore[variant.name] = None
+                restore[variant.label] = None
                 notes.append(str(exc))
 
         health_by_node[node] = health
@@ -177,27 +191,27 @@ def test_drain(
     artifact = dump_artifact(artifacts_dir, "drain", {"nodes": nodes})
     drain_completed = all(bool(item["drain_completed"]) for item in nodes.values())
     restore_times = {
-        variant.name: [
-            restore_by_node[node].get(variant.name)
+        variant.label: [
+            restore_by_node[node].get(variant.label)
             for node in nodes
-            if restore_by_node[node].get(variant.name) is not None
+            if restore_by_node[node].get(variant.label) is not None
         ]
         for variant in variants
     }
 
     failed: list[str] = []
     for variant in variants:
-        unhealthy = [node for node in nodes if not health_by_node[node].get(variant.name, False)]
+        unhealthy = [node for node in nodes if not health_by_node[node].get(variant.label, False)]
         baseline_note = ""
-        if not healthy_before.get(variant.name, False):
+        if not healthy_before.get(variant.label, False):
             baseline_note = (
-                f"{variant.name} был нездоров ещё до drain: "
+                f"{variant.label} был нездоров ещё до drain: "
                 f"проверка после обслуживания его не оценивает"
             )
             unhealthy = []
         invariants = {
             "healthy_after_drain": not unhealthy,
-            "restored": len(restore_times[variant.name]) == len(nodes),
+            "restored": len(restore_times[variant.label]) == len(nodes),
         }
         note_parts = [
             f"нездоров после drain: {', '.join(unhealthy)}" if unhealthy else "",
@@ -212,15 +226,15 @@ def test_drain(
                 # пока узел в cordon. Это метрика, а не инвариант.
                 "drain_completed": drain_completed,
                 "t_restore_max_s": (
-                    max(restore_times[variant.name]) if restore_times[variant.name] else None
+                    max(restore_times[variant.label]) if restore_times[variant.label] else None
                 ),
             },
             invariants=invariants,
             artifacts=[artifact],
             notes="; ".join(part for part in note_parts if part) or None,
         )
-        report.record(variant.name, "drain", result)
+        report.record(variant.label, "drain", result)
         if not all(invariants.values()):
-            failed.append(f"{variant.name}: {invariants}")
+            failed.append(f"{variant.label}: {invariants}")
 
     assert not failed, "; ".join(failed)

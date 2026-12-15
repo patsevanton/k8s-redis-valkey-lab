@@ -158,3 +158,128 @@ def test_manifests_are_multi_document(renders: dict[str, str]) -> None:
         docs = _docs(manifests)
         assert len(docs) > 1, f"{name}: ожидался многодокументный вывод"
 
+
+# Ресурсы, которые не делятся по namespace: если чарт создаёт такой объект,
+# две копии в одном кластере столкнутся именами.
+CLUSTER_SCOPED_KINDS = frozenset(
+    {
+        "APIService",
+        "ClusterRole",
+        "ClusterRoleBinding",
+        "CustomResourceDefinition",
+        "MutatingWebhookConfiguration",
+        "Namespace",
+        "PersistentVolume",
+        "PriorityClass",
+        "StorageClass",
+        "ValidatingWebhookConfiguration",
+    }
+)
+
+
+def _names(docs: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    return sorted(
+        (str(doc.get("kind")), str((doc.get("metadata") or {}).get("name"))) for doc in docs
+    )
+
+
+def _explicit_namespaces(docs: list[dict[str, Any]]) -> set[str]:
+    return {
+        str(namespace)
+        for doc in docs
+        if (namespace := (doc.get("metadata") or {}).get("namespace")) is not None
+    }
+
+
+def _pod_template_labels(docs: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
+    """Метки pod template: у копий они должны совпадать один в один."""
+
+    import json
+
+    labels: list[tuple[str, str, str]] = []
+    for doc in docs:
+        template = ((doc.get("spec") or {}).get("template") or {}).get("metadata") or {}
+        if template.get("labels"):
+            labels.append(
+                (
+                    str(doc.get("kind")),
+                    str((doc.get("metadata") or {}).get("name")),
+                    json.dumps(template["labels"], sort_keys=True, ensure_ascii=False),
+                )
+            )
+    return sorted(labels)
+
+
+@pytest.mark.parametrize("name", list(HELM_VARIANTS))
+def test_two_copies_render_into_different_namespaces(name: str) -> None:
+    """Две копии одного чарта: те же имена и метки, разные namespace.
+
+    Это pr-проверка сценария `coexistence`: два приложения ставят один чарт с
+    одинаковым release name и values в разные namespace. Кластерных ресурсов у
+    трёх чартов нет, поэтому копии не сталкиваются.
+    """
+
+    if not helm_bin():
+        pytest.skip("helm не найден")
+    spec = SPECS[name]
+    chart = spec.chart
+    assert chart is not None
+    namespace = spec.namespace
+    first_ns = f"{namespace}-a"
+    second_ns = f"{namespace}-b"
+    first = _docs(render_chart(chart, spec.release, first_ns, spec.values_file))
+    second = _docs(render_chart(chart, spec.release, second_ns, spec.values_file))
+
+    cluster_scoped = [doc for doc in first + second if doc.get("kind") in CLUSTER_SCOPED_KINDS]
+    assert cluster_scoped == [], (
+        f"{name}: чарт создаёт cluster-scoped ресурсы, две копии столкнутся: "
+        f"{[doc.get('kind') for doc in cluster_scoped]}"
+    )
+
+    names_first = _names(first)
+    names_second = _names(second)
+    assert names_first, f"{name}: чарт ничего не отрендерил"
+    assert names_first == names_second, f"{name}: имена копий разошлись"
+    # Часть чартов не пишет metadata.namespace вовсе (groundhog2k): helm
+    # подставляет namespace только там, где шаблон его выводит. Явно заданный
+    # namespace обязан совпасть с namespace копии.
+    assert _explicit_namespaces(first) <= {first_ns}, (
+        f"{name}: namespace копии a не совпал: {_explicit_namespaces(first)}"
+    )
+    assert _explicit_namespaces(second) <= {second_ns}, (
+        f"{name}: namespace копии b не совпал: {_explicit_namespaces(second)}"
+    )
+    assert _pod_template_labels(first) == _pod_template_labels(second), (
+        f"{name}: метки pod template у копий разошлись"
+    )
+
+
+
+
+@pytest.mark.parametrize("name", list(OPERATOR_VARIANTS))
+def test_operator_cr_renders_in_two_namespaces(name: str) -> None:
+    """У оператора копии — это два CR в разных namespace, а не два релиза.
+
+    Чарт оператора создаёт CRD и ClusterRole: их ставит один релиз в
+    `valkey-operator`. Копии различаются только namespace CR `ValkeyCluster`,
+    у которого при этом одинаковое имя.
+    """
+
+    spec = SPECS[name]
+    assert spec.cr_file is not None
+    docs = _docs(spec.cr_file.read_text(encoding="utf-8"))
+    assert docs
+    cluster_scoped = [doc for doc in docs if doc.get("kind") in CLUSTER_SCOPED_KINDS]
+    assert cluster_scoped == [], f"{name}: CR не должен быть cluster-scoped"
+
+    names: list[list[tuple[str, str]]] = []
+    for copy in ("a", "b"):
+        namespace = f"{spec.namespace}-{copy}"
+        copied = []
+        for doc in docs:
+            item = yaml.safe_load(yaml.safe_dump(doc))
+            item.setdefault("metadata", {})["namespace"] = namespace
+            copied.append(item)
+        assert _explicit_namespaces(copied) == {namespace}
+        names.append(_names(copied))
+    assert names[0] == names[1], f"{name}: имена CR копий разошлись"

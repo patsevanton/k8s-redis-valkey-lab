@@ -7,6 +7,7 @@ Sentinel, CLUSTER NODES и покрытие слотов разбираются 
 
 from __future__ import annotations
 
+import tempfile
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -26,7 +27,7 @@ from lab.parsing import (
     parse_sentinel_master,
     parse_sentinel_replicas,
 )
-from lab.workload import KEY_PREFIX
+from lab.workload import key_prefix_for
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_NAMESPACE = "redis-valkey-lab"
@@ -54,6 +55,10 @@ class Spec:
     mode: str
     release: str
     namespace: str = DEFAULT_NAMESPACE
+    # Копия варианта: `a` или `b`. Release name и values у копий одинаковые
+    # (метки намеренно совпадают, как у двух приложений в одном кластере),
+    # различается только namespace. `None` — обычный прогон в одном namespace.
+    copy: str | None = None
     chart: Chart | None = None
     values_file: Path | None = None
     operator_chart: Chart | None = None
@@ -124,12 +129,21 @@ class Variant:
 
     spec: Spec
 
-    def __init__(self, kube: Kube) -> None:
+    def __init__(self, kube: Kube, *, spec: Spec | None = None) -> None:
+        # Копия живёт в своём namespace, поэтому ей нужен и свой spec: имя
+        # релиза и values те же, namespace другой.
         self.kube = kube
+        self.spec = spec if spec is not None else type(self).spec
 
     @property
     def name(self) -> str:
         return self.spec.name
+
+    @property
+    def label(self) -> str:
+        """Имя варианта для отчёта и артефактов: `name` или `name-a`."""
+
+        return f"{self.name}-{self.spec.copy}" if self.spec.copy else self.name
 
     @property
     def namespace(self) -> str:
@@ -170,12 +184,12 @@ class Variant:
                 )
             )
         if spec.cr_file:
-            self.kube.apply(str(spec.cr_file))
+            self.kube.apply(str(self._cr_path()))
 
     def uninstall(self) -> None:
         spec = self.spec
         if spec.cr_file:
-            self.kube.delete_file(str(spec.cr_file))
+            self.kube.delete_file(str(self._cr_path()))
         if spec.chart:
             self.kube.helm("uninstall", spec.release, "-n", spec.namespace, "--ignore-not-found")
         if spec.operator_chart:
@@ -189,6 +203,31 @@ class Variant:
 
     def pods(self) -> list[Pod]:
         return self.kube.get_pods(self.spec.pod_selector)
+
+    def cr_manifest(self) -> str:
+        """CR варианта с namespace копии.
+
+        `kubectl apply -n` не переписывает namespace из манифеста, а падает на
+        расхождении, поэтому namespace подставляется в манифест: у двух копий
+        CR называются одинаково (`valkey-cluster`) и различаются только
+        namespace.
+        """
+
+        if self.spec.cr_file is None:
+            raise VariantError(f"{self.name}: у варианта нет CR")
+        text = self.spec.cr_file.read_text(encoding="utf-8")
+        docs = [doc for doc in yaml.safe_load_all(text) if isinstance(doc, dict)]
+        for doc in docs:
+            doc.setdefault("metadata", {})["namespace"] = self.namespace
+        return yaml.safe_dump_all(docs, allow_unicode=True, sort_keys=False)
+
+    def _cr_path(self) -> Path:
+        """Временный файл с CR: `kubectl apply` берёт файл, а не текст."""
+
+        directory = Path(tempfile.mkdtemp(prefix="e2e-cr-"))
+        path = directory / f"{self.label}.yaml"
+        path.write_text(self.cr_manifest(), encoding="utf-8")
+        return path
 
     def data_pods(self) -> list[Pod]:
         """Поды с данными: у Sentinel-вариантов это они же, у кластера — тоже."""
@@ -229,7 +268,7 @@ class Variant:
         """Узел, в который пишет сценарий: у Sentinel это мастер.
 
         У кластера мастеров несколько, и ключи writer-клиента живут в одном слоте
-        (хеш-тег KEY_PREFIX), поэтому писать надо в шард, которому этот слот
+        (хеш-тег `key_prefix_for(copy)`), поэтому писать надо в шард, которому этот слот
         принадлежит, иначе каждый SET получает MOVED.
         """
 
@@ -499,7 +538,9 @@ class ClusterVariant(Variant):
         return self.cluster_view().master()
 
     def write_node(self) -> Node:
-        return self.cluster_view().master_for_slot(key_slot(KEY_PREFIX.encode()))
+        return self.cluster_view().master_for_slot(
+            key_slot(key_prefix_for(self.spec.copy).encode())
+        )
 
     def masters(self) -> list[Node]:
         return [node for node, _ in self.cluster_view().primaries()]

@@ -17,7 +17,7 @@ import pytest
 
 from lab.cluster import Kube
 from lab.report import Report
-from variants import SPECS, create
+from variants import COPY_LABELS, SPECS, create
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -32,6 +32,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--artifacts-dir", default=None, help="куда писать report.json/report.md")
     parser.addoption("--context", default=None, help="kubectl --context")
     parser.addoption("--namespace", default="redis-valkey-lab", help="namespace вариантов")
+    parser.addoption(
+        "--copy",
+        action="append",
+        default=[],
+        metavar="LABEL",
+        help=(
+            "копия варианта в своём namespace (<namespace>-LABEL), можно несколько; "
+            "по умолчанию вариант ставится один раз в --namespace"
+        ),
+    )
 
 
 # Порядок сценариев, а не алфавит файлов. `install` проверяет раскладку по
@@ -40,7 +50,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 # разных зонах» законно перестаёт выполняться — тогда установка измеряет
 # последствия предыдущего сценария, а не свежую установку. `drain` — последним:
 # он вытесняет поды всех четырёх вариантов сразу.
-SCENARIO_ORDER = {"install": 0, "failover": 1, "performance": 2, "drain": 9}
+SCENARIO_ORDER = {"install": 0, "failover": 1, "performance": 2, "coexistence": 3, "drain": 9}
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -88,6 +98,36 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
             [pytest.param(name, marks=pytest.mark.xdist_group(name)) for name in names],
             scope="session",
         )
+
+    # `variant` тянет за собой `copy_name`, поэтому `--copy` попадает в
+    # параметризацию каждого кластерного сценария: две копии — два теста на
+    # вариант. Без флага копия одна (None) — поведение прежнее.
+    if "copy_name" in metafunc.fixturenames:
+        requested = metafunc.config.getoption("--copy") or []
+        unknown = [label for label in requested if label not in COPY_LABELS]
+        if unknown:
+            raise pytest.UsageError(
+                f"неизвестные копии: {', '.join(unknown)}; есть: {', '.join(COPY_LABELS)}"
+            )
+        copies: list[str | None] = list(dict.fromkeys(requested)) or [None]
+        # Отказ мастера и замер идут только по копии `a`: копия `b` стоит
+        # контролем и трафика не получает. Пропускаем её на сборке, чтобы
+        # фикстуры (клиенты замера) не создавались в её namespace.
+        measured_only = getattr(metafunc.module, "__name__", "").rsplit(".", 1)[-1] in {
+            "test_failover",
+            "test_performance",
+        }
+        params = []
+        for label in copies:
+            marks = []
+            if measured_only and label == "b" and "a" in copies:
+                marks.append(
+                    pytest.mark.skip(
+                        reason="сценарий измеряется на копии a, копия b стоит контролем"
+                    )
+                )
+            params.append(pytest.param(label, id=f"copy-{label or 'none'}", marks=marks))
+        metafunc.parametrize("copy_name", params, scope="session")
 
 
 def _default_run_id() -> str:
@@ -194,8 +234,23 @@ def report(artifacts_dir: Path, run_id: str) -> Report:
 
 
 @pytest.fixture(scope="session")
-def variant(variant_name: str, kube: Kube) -> object:
-    return create(variant_name, kube)
+def variant(variant_name: str, copy_name: str | None, kube: Kube) -> object:
+    return create(variant_name, kube, copy=copy_name)
+
+
+@pytest.fixture(scope="session")
+def copy_name() -> str | None:
+    """Копия варианта: значение подставляет параметризация из `--copy`."""
+
+    return None
+
+
+@pytest.fixture(scope="session")
+def copies(pytestconfig: pytest.Config) -> tuple[str | None, ...]:
+    """Все запрошенные копии: сценарии, которые не привязаны к варианту (drain)."""
+
+    requested = pytestconfig.getoption("--copy") or []
+    return tuple(dict.fromkeys(requested)) or (None,)
 
 
 def _git_sha() -> str | None:

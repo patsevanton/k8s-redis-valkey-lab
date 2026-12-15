@@ -93,6 +93,7 @@ def pod_json_to_pod(item: dict) -> Pod:
         phase=status.get("phase", ""),
         ready=ready,
         labels=dict(metadata.get("labels") or {}),
+        namespace=metadata.get("namespace", ""),
     )
 
 
@@ -138,6 +139,23 @@ class Kube:
             lambda args, timeout=None: run_command(args, timeout=timeout or self.timeout)
         )
 
+    def with_namespace(self, namespace: str) -> Kube:
+        """Тот же кластер и runner, другой namespace.
+
+        Копии варианта различаются только namespace, поэтому вариант получает
+        `Kube` со своим namespace и не передаёт его в каждый вызов: `pods()`,
+        `exec`, `port-forward` и `wait_pods_ready` берут namespace из обёртки.
+        """
+
+        return Kube(
+            namespace,
+            context=self.context,
+            kubectl=self.kubectl,
+            helm=self.helm_bin,
+            runner=self._runner,
+            timeout=self.timeout,
+        )
+
     def _run(self, args: Sequence[str], *, timeout: float | None = None) -> str:
         return self._runner(args, timeout)
 
@@ -178,6 +196,22 @@ class Kube:
 
     def get_pods(self, selector: str, *, namespace: str | None = None) -> list[Pod]:
         args = self.base(namespace) + ["get", "pods", "-l", selector, "-o", "json"]
+        payload = json.loads(self._run(args) or '{"items": []}')
+        return [pod_json_to_pod(item) for item in payload.get("items", [])]
+
+    def get_pods_all_namespaces(self, selector: str = "") -> list[Pod]:
+        """Поды всех namespace: drain и раскладка считают копии вместе.
+
+        `-n` здесь не годится: копии варианта живут в разных namespace, а
+        поды с одинаковым именем у них совпадают.
+        """
+
+        args = [self.kubectl]
+        if self.context:
+            args += ["--context", self.context]
+        args += ["get", "pods", "-A", "-o", "json"]
+        if selector:
+            args += ["-l", selector]
         payload = json.loads(self._run(args) or '{"items": []}')
         return [pod_json_to_pod(item) for item in payload.get("items", [])]
 
