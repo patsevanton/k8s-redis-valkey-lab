@@ -1,7 +1,7 @@
 """Политика стенда в values и CR — без сети и без кластера.
 
 Эти проверки не про Kubernetes, а про наши решения: SSD-класс диска, PDB,
-жёсткое разложение по зонам, закреплённые образы. Они ловят откат правки,
+строгое разложение по зонам, закреплённые образы. Они ловят откат правки,
 из-за которого замеры перестанут быть сопоставимыми.
 """
 
@@ -63,7 +63,7 @@ def test_helm_values_keep_storage_and_spread(name: str) -> None:
     assert "yc-network-ssd" in text
     starts = _walk(values, "whenUnsatisfiable")
     assert starts and set(starts) == {"DoNotSchedule"}, (
-        f"{name}: разложение по зонам должно быть жёстким, получено {starts}"
+        f"{name}: разложение по зонам должно быть строгим, получено {starts}"
     )
 
 

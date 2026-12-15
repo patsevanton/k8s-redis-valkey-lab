@@ -243,7 +243,7 @@ def test_coexistence(
         isolated = not (ids_first & ids_second) and first.namespace != second.namespace
         zones_ok = len(spread_first["zones"]) == 3 and len(spread_second["zones"]) == 3
         # У Sentinel-схемы подов данных ровно три, и каждый должен стоять на
-        # своём узле. У кластера подов шесть, и жёсткого spread по hostname у
+        # своём узле. У кластера подов шесть, и строгого spread по hostname у
         # оператора нет: проверяем матеров и их зоны.
         hosts_ok = (
             len(spread_first["hostnames"]) == expected

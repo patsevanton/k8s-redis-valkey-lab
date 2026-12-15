@@ -37,7 +37,7 @@ python3 -m checks.render
   `CRDs-catalog`;
 - `yamllint` по `helm/` и `operators/`;
 - политика стенда: SSD-класс, AOF (`appendonly yes` + `everysec`) и
-  `redis_exporter` включены по умолчанию, PDB `maxUnavailable: 1`, жёсткое
+  `redis_exporter` включены по умолчанию, PDB `maxUnavailable: 1`, строгое
   разложение по зонам (`DoNotSchedule` / `Required` / `pinning`), закреплённые
   образы;
 - раскладка перед замером: поды Sentinel-схемы и мастера кластера стоят в
@@ -114,7 +114,7 @@ Performance в параллельный прогон не входит: заме
 здоровье вариантов, пока узел ещё в `cordon`, и в `finally` делает `uncordon`.
 После этого ждёт `Ready` узла и готовности вариантов.
 
-С жёстким spread по зонам поду некуда встать, пока узел в `cordon`: drain
+Со строгим spread по зонам поду некуда встать, пока узел в `cordon`: drain
 останавливается на втором поде и заканчивается таймаутом. Поэтому
 `drain_completed` — метрика, а инварианты — `healthy_after_drain` (кворум или
 слоты сохранились, пока узел разбирали) и `restored` (узел и варианты вернулись

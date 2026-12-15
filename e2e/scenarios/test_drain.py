@@ -222,7 +222,7 @@ def test_drain(
             status="pass" if all(invariants.values()) else "fail",
             metrics={
                 "nodes": len(nodes),
-                # Ожидаемо False при жёстком spread: поду некуда встать,
+                # Ожидаемо False при строгом spread: поду некуда встать,
                 # пока узел в cordon. Это метрика, а не инвариант.
                 "drain_completed": drain_completed,
                 "t_restore_max_s": (
