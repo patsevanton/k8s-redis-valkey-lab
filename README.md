@@ -800,44 +800,86 @@ CloudPirates 0.42.7, официальный чарт Valkey 1.1.1, операт�
 в `payload-20kb` и `pipeline-8kb` — по 400 МБ данных.
 
 
-| Профиль                   | Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
-| ------------------------- | -------------------- | ---------- | ---------- | ----------- | ----------- |
-| `pipeline-64b` (64 Б)     | `redis-cloudpirates` | 113,1      | 748,5      | 13,7        | 33          |
-| `pipeline-64b` (64 Б)     | `valkey-official`    | 124,8      | 544,0      | 16,7        | 41          |
-| `pipeline-64b` (64 Б)     | `redis-groundhog2k`  | 128,9      | 704,4      | 12,5        | 48          |
-| `pipeline-64b` (64 Б)     | `valkey-operator`    | 308,3      | 1476,8     | 19,2        | 33          |
-| `pipeline-1kb` (1 КиБ)    | `redis-cloudpirates` | 4,73       | 230,2      | 28,7        | 16          |
-| `pipeline-1kb` (1 КиБ)    | `valkey-official`    | 4,61       | 181,4      | 37,7        | 25          |
-| `pipeline-1kb` (1 КиБ)    | `redis-groundhog2k`  | 4,16       | 229,8      | 33,6        | 46          |
-| `pipeline-1kb` (1 КиБ)    | `valkey-operator`    | 13,3       | 641,3      | 41,4        | 34          |
-| `mixed-1kb` (1 КиБ)       | `redis-cloudpirates` | 4,73       | 190,2      | 12,8        | 22          |
-| `mixed-1kb` (1 КиБ)       | `valkey-official`    | 4,59       | 159,6      | 15,3        | 27          |
-| `mixed-1kb` (1 КиБ)       | `redis-groundhog2k`  | 4,19       | 181,4      | 13,0        | 35          |
-| `mixed-1kb` (1 КиБ)       | `valkey-operator`    | 13,1       | 580,0      | 12,7        | 28          |
-| `pipeline-8kb` (8 КиБ)    | `redis-cloudpirates` | 1,43       | 33,3       | 18,8        | 23          |
-| `pipeline-8kb` (8 КиБ)    | `valkey-official`    | 1,44       | 26,6       | 21,0        | 33          |
-| `pipeline-8kb` (8 КиБ)    | `redis-groundhog2k`  | 1,35       | 34,2       | 20,3        | 29          |
-| `pipeline-8kb` (8 КиБ)    | `valkey-operator`    | 4,06       | 101,5      | 23,4        | 39          |
-| `payload-20kb` (20 КиБ)   | `redis-cloudpirates` | 0,18       | 5,2        | 6,8         | 19          |
-| `payload-20kb` (20 КиБ)   | `valkey-official`    | 0,18       | 5,1        | 7,5         | 20          |
-| `payload-20kb` (20 КиБ)   | `redis-groundhog2k`  | 0,17       | 5,3        | 7,5         | 25          |
-| `payload-20kb` (20 КиБ)   | `valkey-operator`    | 0,52       | 15,1       | 8,2         | 17          |
-| `payload-100kb` (100 КиБ) | `redis-cloudpirates` | 0,12       | 1,1        | 7,2         | 16          |
-| `payload-100kb` (100 КиБ) | `valkey-official`    | 0,15       | 1,2        | 7,2         | 22          |
-| `payload-100kb` (100 КиБ) | `redis-groundhog2k`  | 0,14       | 1,1        | 7,8         | 19          |
-| `payload-100kb` (100 КиБ) | `valkey-operator`    | 0,38       | 3,3        | 8,3         | 16          |
-| `payload-120kb` (120 КиБ) | `redis-cloudpirates` | 0,11       | 1,2        | 7,1         | 14          |
-| `payload-120kb` (120 КиБ) | `valkey-official`    | 0,13       | 1,1        | 8,0         | 21          |
-| `payload-120kb` (120 КиБ) | `redis-groundhog2k`  | 0,13       | 1,1        | 7,8         | 17          |
-| `payload-120kb` (120 КиБ) | `valkey-operator`    | 0,34       | 3,3        | 8,2         | 31          |
-| `latency-1kb` (1 КиБ)     | `redis-cloudpirates` | 0,20       | 0,19       | 6,1         | 6           |
-| `latency-1kb` (1 КиБ)     | `valkey-official`    | 0,20       | 0,20       | 5,8         | 7           |
-| `latency-1kb` (1 КиБ)     | `redis-groundhog2k`  | 0,19       | 0,19       | 6,0         | 8           |
-| `latency-1kb` (1 КиБ)     | `valkey-operator`    | 0,56       | 0,61       | 5,9         | 14          |
-| `saturation-1kb` (1 КиБ)  | `redis-cloudpirates` | 1,49       | 199,9      | 17,6        | 11          |
-| `saturation-1kb` (1 КиБ)  | `valkey-official`    | 1,55       | 159,9      | 18,2        | 13          |
-| `saturation-1kb` (1 КиБ)  | `redis-groundhog2k`  | 1,47       | 199,9      | 15,6        | 14          |
-| `saturation-1kb` (1 КиБ)  | `valkey-operator`    | 4,70       | 537,5      | 18,9        | 17          |
+#### `pipeline-64b` (64 Б)
+
+| Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
+| -------------------- | ---------- | ---------- | ----------- | ----------- |
+| `redis-cloudpirates` | 113,1      | 748,5      | 13,7        | 33          |
+| `valkey-official`    | 124,8      | 544,0      | 16,7        | 41          |
+| `redis-groundhog2k`  | 128,9      | 704,4      | 12,5        | 48          |
+| `valkey-operator`    | 308,3      | 1476,8     | 19,2        | 33          |
+
+#### `pipeline-1kb` (1 КиБ)
+
+| Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
+| -------------------- | ---------- | ---------- | ----------- | ----------- |
+| `redis-cloudpirates` | 4,73       | 230,2      | 28,7        | 16          |
+| `valkey-official`    | 4,61       | 181,4      | 37,7        | 25          |
+| `redis-groundhog2k`  | 4,16       | 229,8      | 33,6        | 46          |
+| `valkey-operator`    | 13,3       | 641,3      | 41,4        | 34          |
+
+#### `mixed-1kb` (1 КиБ)
+
+| Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
+| -------------------- | ---------- | ---------- | ----------- | ----------- |
+| `redis-cloudpirates` | 4,73       | 190,2      | 12,8        | 22          |
+| `valkey-official`    | 4,59       | 159,6      | 15,3        | 27          |
+| `redis-groundhog2k`  | 4,19       | 181,4      | 13,0        | 35          |
+| `valkey-operator`    | 13,1       | 580,0      | 12,7        | 28          |
+
+#### `pipeline-8kb` (8 КиБ)
+
+| Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
+| -------------------- | ---------- | ---------- | ----------- | ----------- |
+| `redis-cloudpirates` | 1,43       | 33,3       | 18,8        | 23          |
+| `valkey-official`    | 1,44       | 26,6       | 21,0        | 33          |
+| `redis-groundhog2k`  | 1,35       | 34,2       | 20,3        | 29          |
+| `valkey-operator`    | 4,06       | 101,5      | 23,4        | 39          |
+
+#### `payload-20kb` (20 КиБ)
+
+| Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
+| -------------------- | ---------- | ---------- | ----------- | ----------- |
+| `redis-cloudpirates` | 0,18       | 5,2        | 6,8         | 19          |
+| `valkey-official`    | 0,18       | 5,1        | 7,5         | 20          |
+| `redis-groundhog2k`  | 0,17       | 5,3        | 7,5         | 25          |
+| `valkey-operator`    | 0,52       | 15,1       | 8,2         | 17          |
+
+#### `payload-100kb` (100 КиБ)
+
+| Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
+| -------------------- | ---------- | ---------- | ----------- | ----------- |
+| `redis-cloudpirates` | 0,12       | 1,1        | 7,2         | 16          |
+| `valkey-official`    | 0,15       | 1,2        | 7,2         | 22          |
+| `redis-groundhog2k`  | 0,14       | 1,1        | 7,8         | 19          |
+| `valkey-operator`    | 0,38       | 3,3        | 8,3         | 16          |
+
+#### `payload-120kb` (120 КиБ)
+
+| Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
+| -------------------- | ---------- | ---------- | ----------- | ----------- |
+| `redis-cloudpirates` | 0,11       | 1,2        | 7,1         | 14          |
+| `valkey-official`    | 0,13       | 1,1        | 8,0         | 21          |
+| `redis-groundhog2k`  | 0,13       | 1,1        | 7,8         | 17          |
+| `valkey-operator`    | 0,34       | 3,3        | 8,2         | 31          |
+
+#### `latency-1kb` (1 КиБ)
+
+| Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
+| -------------------- | ---------- | ---------- | ----------- | ----------- |
+| `redis-cloudpirates` | 0,20       | 0,19       | 6,1         | 6           |
+| `valkey-official`    | 0,20       | 0,20       | 5,8         | 7           |
+| `redis-groundhog2k`  | 0,19       | 0,19       | 6,0         | 8           |
+| `valkey-operator`    | 0,56       | 0,61       | 5,9         | 14          |
+
+#### `saturation-1kb` (1 КиБ)
+
+| Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
+| -------------------- | ---------- | ---------- | ----------- | ----------- |
+| `redis-cloudpirates` | 1,49       | 199,9      | 17,6        | 11          |
+| `valkey-official`    | 1,55       | 159,9      | 18,2        | 13          |
+| `redis-groundhog2k`  | 1,47       | 199,9      | 15,6        | 14          |
+| `valkey-operator`    | 4,70       | 537,5      | 18,9        | 17          |
 
 
 Что видно:
@@ -902,17 +944,17 @@ write-профиля rps ≈ (клиенты × пайплайн) / RTT: 48×16 
 
 ## Какие проекты не тестируются и почему
 
-Просмотрены чарты и операторы Redis и Valkey из ArtifactHub и GitHub, которые ставятся на обычный Kubernetes. Отбор механический: вне охвата — Bitnami и форки на его образах, репозиторий в архиве и проекты без коммитов 12 месяцев. Блокером считаются только два случая: нельзя получить нужный образ (зашит `latest` или образ не опубликован) и нельзя установить (несовместимость с Kubernetes 1.35 или коммерческая лицензия). Отдельно из стенда выведен один оператор с неисправленным дефектом — он описан ниже.
+Просмотрены чарты и операторы Redis и Valkey из ArtifactHub и GitHub для обычного Kubernetes. Отбор механический: вне охвата — Bitnami и форки на его образах, архивные репозитории и проекты без коммитов 12 месяцев. Блокером считаются только неполучение образа (зашит `latest` или образ не опубликован) и невозможность установки (несовместимость с Kubernetes 1.35 или коммерческая лицензия).
 
-Не подходят для обычного кластера [opensuse-valkey](https://build.opensuse.org/package/show/openSUSE:Factory/valkey-image) и [canonical/redis-k8s-operator](https://github.com/canonical/redis-k8s-operator): у первого запись на ArtifactHub ведёт на OBS-пакет образа, второй — Juju-чарм, поэтому `helm install` и `kubectl apply` для них не работают. Иначе обстоит дело с [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) 0.28.0: он выведен из стенда из-за не исправленного upstream дефекта ([issue #1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)) — том под `/node-conf` по умолчанию не монтируется, после пересоздания пода узел стартует одиночным мастером, шард остаётся с `cluster_slots_fail`, а CR продолжает показывать 3/3. Обход `storage.nodeConfVolume: true` работает, но это флаг в CR, а не исправление: 0.28.0 (2026-12-07) — последний релиз, [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) открыт.
+Не подходят для обычного кластера [opensuse-valkey](https://build.opensuse.org/package/show/openSUSE:Factory/valkey-image) (OBS-пакет образа вместо чарта) и [canonical/redis-k8s-operator](https://github.com/canonical/redis-k8s-operator) (Juju-чарм): `helm install` и `kubectl apply` для них не работают. [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) 0.28.0 выведен из-за неисправленного upstream-дефекта ([#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)): том под `/node-conf` не монтируется, после пересоздания пода узел стартует одиночным мастером, шард остаётся с `cluster_slots_fail`, а CR показывает 3/3. Обход `storage.nodeConfVolume: true` — флаг в CR, а не исправление; 0.28.0 (2026-12-07) — последний релиз, #1978 открыт.
 
-Ошибка в чарте проект не исключает: если автор принимает исправление, вариант попадает в стенд. Такого исправления сейчас ждут три варианта. У [start-codex/valkey-helm-chart](https://github.com/start-codex/valkey-helm-chart/blob/main/values.yaml) зашит `tag: "latest"` для образа Chainguard — нужен пин по digest или переход на `valkey/valkey` с тегом. В [SAP/redis-operator](https://github.com/SAP/redis-operator/blob/main/pkg/operator/data/charts/redis/values.yaml) и [SAP/valkey-operator](https://github.com/SAP/valkey-operator/blob/main/pkg/operator/data/charts/valkey/values.yaml) встроенные чарты несут `bitnami/redis:7.2.5` и `bitnami/valkey:8.1.2` — нужна возможность переопределить образ в CR, иначе правило «без Bitnami» не выполнить.
+Ошибка в чарте проект не исключает: три варианта ждут исправления. У [start-codex/valkey-helm-chart](https://github.com/start-codex/valkey-helm-chart/blob/main/values.yaml) зашит `tag: "latest"` для образа Chainguard — нужен пин по digest или `valkey/valkey` с тегом. Встроенные чарты [SAP/redis-operator](https://github.com/SAP/redis-operator/blob/main/pkg/operator/data/charts/redis/values.yaml) и [SAP/valkey-operator](https://github.com/SAP/valkey-operator/blob/main/pkg/operator/data/charts/valkey/values.yaml) несут `bitnami/redis:7.2.5` и `bitnami/valkey:8.1.2` — нужна возможность переопределить образ в CR.
 
-Остальные дефекты — отсутствие PDB, standalone вместо репликации, отсутствие Sentinel — к исключению не приводят. Такие варианты тестируются как есть: их поведение при `drain` и отказе и есть результат сравнения, а не причина вычеркнуть проект.
+Отсутствие PDB, standalone вместо репликации и отсутствие Sentinel к исключению не приводят: такие варианты тестируются как есть, их поведение при `drain` и отказе — результат сравнения.
 
-Граница проходит по коммитам, а не по релизам. [hyperspike/valkey-operator](https://github.com/hyperspike/valkey-operator) не выпускал релиз с 2025-10-12, но коммиты свежие (2026-04-16) — он в охвате. [magefleet/helm-chart-redis](https://github.com/magefleet/helm-chart-redis) с последним коммитом 2025-11-09 — уже нет. [alauda/redis-operator](https://github.com/alauda/redis-operator) релизов не публикует вообще, но коммиты свежие, поэтому он в охвате и ставится из репозитория.
+Граница проходит по коммитам, а не релизам: [hyperspike/valkey-operator](https://github.com/hyperspike/valkey-operator) без релиза с 2025-10-12, но с коммитами 2026-04-16, в охвате; [magefleet/helm-chart-redis](https://github.com/magefleet/helm-chart-redis) с последним коммитом 2025-11-09 — нет; [alauda/redis-operator](https://github.com/alauda/redis-operator) без релизов, но со свежими коммитами, в охвате и ставится из репозитория.
 
-Из 32 вариантов отбора (20 чартов и 12 операторов) 28 тестируются сразу, 3 ждут исправления, 1 выведен из-за дефекта оператора. В репозитории пока собраны четыре варианта: остальные добавляются по мере подготовки манифестов, по одному-два за прогон.
+Из 32 вариантов (20 чартов и 12 операторов) 28 тестируются сразу, 3 ждут исправления, 1 выведен из-за дефекта оператора. В репозитории собраны четыре варианта, остальные добавляются по одному-два за прогон.
 
 ## Заключение: ответы на вопросы
 
