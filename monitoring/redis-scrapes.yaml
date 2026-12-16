@@ -1,7 +1,11 @@
 # Скрейпы redis_exporter для VictoriaMetrics.
 #
-# VMPodScrape лежат в namespace vmks вместе со стеком, а namespaceSelector
-# указывает на redis-valkey-lab: VMAgent выбирает CR по всему кластеру.
+# VMPodScrape лежат в namespace vmks вместе со стеком, а VMAgent выбирает CR
+# по всему кластеру. namespaceSelector берёт поды во всех namespace (any: true):
+# копии варианта в <namespace>-a и <namespace>-b — это разные поды, и каждая
+# даёт отдельные серии, различающиеся лейблами namespace и pod. Список
+# matchNames терял бы вторую копию; дублей одной и той же серии при этом нет,
+# потому что дедупликация идёт по полному набору лейблов.
 #
 # Снимаем по подам, а не по сервисам: у четырёх вариантов разные имена сервисов
 # и портов (`exporter`, `http-metrics`, `metrics`), а контейнерный порт
@@ -18,8 +22,7 @@ metadata:
   namespace: vmks
 spec:
   namespaceSelector:
-    matchNames:
-      - redis-valkey-lab
+    any: true
   selector:
     matchLabels:
       app.kubernetes.io/instance: redis-groundhog2k
@@ -39,8 +42,7 @@ metadata:
   namespace: vmks
 spec:
   namespaceSelector:
-    matchNames:
-      - redis-valkey-lab
+    any: true
   selector:
     matchLabels:
       app.kubernetes.io/instance: redis-cloudpirates
@@ -60,8 +62,7 @@ metadata:
   namespace: vmks
 spec:
   namespaceSelector:
-    matchNames:
-      - redis-valkey-lab
+    any: true
   selector:
     matchLabels:
       app.kubernetes.io/instance: valkey-official
@@ -83,8 +84,7 @@ metadata:
   namespace: vmks
 spec:
   namespaceSelector:
-    matchNames:
-      - redis-valkey-lab
+    any: true
   selector:
     matchLabels:
       valkey.io/cluster: valkey-cluster

@@ -233,6 +233,49 @@ class Kube:
         args = self.base(namespace) + ["get", kind, name, "-o", "json"]
         return json.loads(self._run(args))
 
+    def list_objects(self, kind: str, *, namespace: str | None = None) -> list[dict]:
+        """Список объектов вида `kind` в namespace или во всём кластере.
+
+        `namespace=""` снимает `-n`: так ищутся cluster-scoped объекты (PV) или
+        ресурсы всех namespace (PVC при проверке очистки копии).
+        """
+
+        args = self.base(namespace) + ["get", kind, "-o", "json"]
+        payload = json.loads(self._run(args) or '{"items": []}')
+        return list(payload.get("items") or [])
+
+    def object_exists(self, kind: str, name: str, *, namespace: str | None = None) -> bool:
+        try:
+            self.get_object(kind, name, namespace=namespace)
+        except LabError:
+            return False
+        return True
+
+    def ensure_namespace(self, name: str) -> None:
+        """Создать namespace, если его ещё нет.
+
+        Helm-варианты создают namespace сами (`--create-namespace`), а CR
+        valkey-operator применяется в namespace копии, который чарт оператора
+        не создаёт: без этого `kubectl apply -n <namespace>-a` падает.
+        """
+
+        if self.object_exists("namespace", name, namespace=""):
+            return
+        args = kubectl_base(None, self.context) + ["create", "namespace", name]
+        self._run(args)
+
+    def delete_namespace(self, name: str, *, timeout_s: float = 180) -> None:
+        """Удалить namespace и дождаться, пока он исчезнет из API."""
+
+        args = kubectl_base(None, self.context) + [
+            "delete",
+            "namespace",
+            name,
+            "--ignore-not-found",
+            f"--timeout={int(timeout_s)}s",
+        ]
+        self._run(args, timeout=timeout_s + 30)
+
     def ready(self) -> bool:
         """Отвечает ли API кластера: дешёвая проверка доступа перед сценарием."""
 

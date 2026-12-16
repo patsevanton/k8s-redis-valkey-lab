@@ -131,6 +131,17 @@ def test_pod_selector_matches_rendered_pods(renders: dict[str, str], name: str) 
     )
 
 
+@pytest.mark.parametrize("name", list(HELM_VARIANTS))
+def test_charts_do_not_render_own_monitors(renders: dict[str, str], name: str) -> None:
+    """ServiceMonitor/PodMonitor не должны давать дубли нашего VMPodScrape."""
+
+    kinds = {doc.get("kind") for doc in _docs(renders[name])}
+    assert not (kinds & {"ServiceMonitor", "PodMonitor"}), kinds & {
+        "ServiceMonitor",
+        "PodMonitor",
+    }
+
+
 @pytest.mark.parametrize("name", list(OPERATOR_VARIANTS))
 def test_operator_chart_uses_pinned_versions(renders: dict[str, str], name: str) -> None:
     images = [

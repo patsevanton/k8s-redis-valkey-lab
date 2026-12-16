@@ -184,15 +184,25 @@ class Variant:
                 )
             )
         if spec.cr_file:
+            # У valkey-operator namespace копии не создаёт ни один helm-релиз:
+            # оператор живёт в общем valkey-operator, а CR — в namespace копии.
+            self.kube.ensure_namespace(self.namespace)
             self.kube.apply(str(self._cr_path()))
 
-    def uninstall(self) -> None:
+    def uninstall(self, *, include_operator: bool = True) -> None:
+        """Снять релиз/CR варианта.
+
+        У valkey-operator оператор живёт в общем namespace один на все копии:
+        при удалении только копии `b` его нельзя снимать, иначе останется без
+        оператора копия `a` (`include_operator=False`).
+        """
+
         spec = self.spec
         if spec.cr_file:
             self.kube.delete_file(str(self._cr_path()))
         if spec.chart:
             self.kube.helm("uninstall", spec.release, "-n", spec.namespace, "--ignore-not-found")
-        if spec.operator_chart:
+        if spec.operator_chart and include_operator:
             self.kube.helm(
                 "uninstall",
                 spec.release,
