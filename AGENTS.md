@@ -35,6 +35,28 @@
 - Зона `ru-central1-f` недоступна, пока не появится квота (issue #17).
 - Terraform допускает только рабочие зоны `ru-central1-a`, `ru-central1-d` и
   `ru-central1-e`.
+- Метод `nlb-disable` (`yc load-balancer nlb disable-zones`) для стенда почти
+  бесполезен и удалён: он выключает зону только на балансировщике, узлы и
+  поды остаются живы, а Redis, Sentinel, кворум и слоты не проверяются.
+
+## Варианты
+
+- Имена подов и контейнеров: `redis-groundhog2k-0` (`redis-server`,
+  `redis-sentinel`), `redis-cloudpirates-0` (`redis`, `sentinel`),
+  `valkey-official-0` (`valkey`).
+- У valkey-operator каждый узел получает свой StatefulSet
+  `valkey-<имя>-<шард>-<номер>`, поэтому имя пода смотрите в
+  `status.podName`; контейнер называется `server`.
+- В окружение подов valkey-operator оператор кладёт `VALKEYCLI_AUTH` и
+  `PRIMARY_AUTH`. Из-за этого каждый вызов `valkey-cli` печатает
+  `AUTH failed: ERR AUTH <password> called without any password
+  configured`, хотя команда выполняется и ответ приходит. Это шум, а не
+  отказ.
+- У [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis)
+  мастер-группа Sentinel называется `redisha`, у
+  [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis)
+  и [официального чарта Valkey](https://github.com/valkey-io/valkey-helm/tree/main/valkey) —
+  `mymaster`. Это важно для клиентского дискавери.
 
 ## Правило
 

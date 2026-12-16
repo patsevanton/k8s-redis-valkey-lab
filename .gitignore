@@ -43,7 +43,7 @@ terraform.rc
 # Uncomment the line below if you want to ignore planout files.
 # planout
 
-# Артефакты прогонов: отчёты e2e и test-zone-failure.sh
+# Артефакты прогонов e2e
 e2e/artifacts/
 artifacts/
 e2e/.venv/
