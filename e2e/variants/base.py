@@ -362,7 +362,7 @@ class Variant:
     def resolve(self, address: str, port: int) -> Node:
         """Адрес из Sentinel/CLUSTER NODES → под.
 
-        Sentinel у CloudPirates и официального Valkey анонсирует FQDN, у
+        Sentinel у CloudPirates и официального чарта Valkey анонсирует FQDN, у
         groundhog2k — IP. Поэтому сначала ищем по IP, затем по первому
         лейблу имени (это имя пода) и только потом сдаёмся.
         """
