@@ -50,13 +50,14 @@ e2e/
     render.py               # pr-проверки без pytest
   lab/
     cluster.py              # обёртка над kubeconfig, exec, watch, port-forward
+    models.py               # Node, Health, LabError
     workload.py             # writer: монотонный счётчик, подтверждённые ключи
     perf.py                 # redis-benchmark: профили, хеш-теги, разбор CSV
     parsing.py              # разбор SENTINEL, CLUSTER NODES, INFO
     rpo.py                  # расчёт потери по подтверждённым записям
     report.py               # JSON + markdown
-    stand.py                # разрешение разрушительных сценариев (E2E_ALLOW_DESTRUCTIVE)
-    dns.py                  # план: CoreDNS: реплики, spread, NodeLocal DNSCache
+    stand.py                # флаги разрушительных сценариев, stop_node/start_node
+    dns.py                  # CoreDNS: реплики, NodeLocal DNSCache, проба
   variants/
     base.py                 # интерфейс Variant + общие проверки
     cloudpirates.py
@@ -71,7 +72,7 @@ e2e/
     test_performance.py
     test_node_failure.py    # план
     test_zone_failure.py    # план
-    test_dns_matrix.py      # план
+    test_dns_matrix.py      # отказ CoreDNS и узла, с NodeLocal DNSCache и без
     test_drain.py           # настоящий kubectl drain, за E2E_ALLOW_DESTRUCTIVE=1
     test_coexistence.py     # две копии каждого варианта в разных namespace
     test_pod_return.py      # план
@@ -137,28 +138,35 @@ class Variant(Protocol):
 
 ### 5.1 Отказ мастера под нагрузкой (`test_failover`)
 
-1. Заполнить вариант до целевого объёма (по умолчанию 400 МБ, как в README).
-2. Запустить writer: `SET {lab}:k:<seq> <payload>` с монотонным `seq`; общий
+1. Запустить writer: `SET {lab}:k:<seq> <payload>` с монотонным `seq`; общий
    хеш-тег держит ключи в одном слоте, чтобы у кластерных вариантов запись не
    получала `MOVED`. Запись подтверждается только после `WAIT N <ms>`, где N —
-   число реплик варианта.
-3. Дождаться устойчивой скорости (30 с без ошибок).
-4. Удалить под мастера: `restart_pod(master)`.
-5. Ждать: новый мастер (`master()` меняется), первая успешная запись.
-6. Остановить writer, собрать метрики, проверить инварианты. Смену мастера
-   проверяем по `t_master_changed`, а не по имени пода в конце: у
+   число реплик варианта. Префилл до 400 МБ не выполняется: writer пишет с
+   начала сценария, объём задаёт `E2E_PAYLOAD_BYTES`.
+2. Дождаться устойчивой записи (`E2E_STABILIZE_S`, по умолчанию 30 с).
+3. Удалить под мастера: `restart_pod(master)`.
+4. Ждать: новый мастер (`master()` меняется), первая успешная запись,
+   восстановление здоровья варианта.
+5. Остановить writer, собрать метрики, проверить инварианты. Смену мастера
+   проверяем по `t_master_changed_s`, а не по имени пода в конце: у
    `valkey-operator` роль primary закреплена за именем ValkeyNode, и оператор
    после пересоздания пода возвращает её на прежнее имя (failback), поэтому
    имя в конце зависит от того, успел ли failback до снятия метрик.
 
-Метрики: `t_master_changed`, `t_first_write`, `writes_confirmed`, `writes_lost`,
-`errors_during` (по типам: `READONLY`, `MOVED`, `CLUSTERDOWN`, таймаут).
+Метрики: `t_master_changed_s`, `t_first_write_s`, `t_recovery_s`,
+`writes_sent`, `writes_confirmed`, `write_rate_per_s`, `errors` (по типам:
+`READONLY`, `MOVED`, `CLUSTERDOWN`, таймаут и др.). В отчёт попадают два
+сценария: `failover` (RTO и инварианты) и `data_loss` (RPO).
 
 ### 5.2 Потеря подтверждённых записей (проверка RPO в `test_failover`)
 
-Тот же прогон, что 5.1, но с проверкой RPO: после стабилизации читаем
-`confirmed`-последовательность и считаем максимальный пропущенный `seq`.
-Потеря ≤ RPO (1 с при `appendfsync everysec`) — инвариант; больше — провал.
+Тот же прогон, что 5.1, с проверкой RPO: непрерывный префикс подтверждённых
+записей сравнивается с тем, что реально есть на узлах после отказа; считается
+максимальный пропущенный `seq`. Предел в записях — `max(1, скорость × окно
+RPO)` (окно по умолчанию 1 с, `E2E_RPO_WINDOW_S`); потеря в пределах предела —
+инвариант `rpo_ok`, больше — провал сценария `data_loss`. Метрики:
+`confirmed_max`, `present_max`, `writes_lost`, `max_missing_seq`,
+`loss_window_s`, `rpo_limit`.
 
 ### 5.3 Отказ узла (`test_node_failure`)
 
@@ -197,51 +205,66 @@ class Variant(Protocol):
 ([issue #1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978),
 вариант из стенда выведен).
 
-### 5.7 DNS-матрица: окно Sentinel при отказе зоны (`test_dns_matrix`)
+### 5.7 DNS-матрица: окно Sentinel при отказе CoreDNS или узла (`test_dns_matrix`)
 
 Отдельный сценарий, потому что он измеряет не вариант, а стенд: сколько
-длится окно, когда DNS не отвечает, у Sentinel-вариантов при разном числе
-реплик CoreDNS и с NodeLocal DNSCache или без него. Измеряются три варианта:
-`redis-cloudpirates` и `valkey-official` (оба анонсируют себя по FQDN),
-`redis-groundhog2k` — контроль, у него анонс по IP и окна быть не должно.
+длится окно, когда DNS не отвечает, у Sentinel-вариантов с NodeLocal DNSCache
+и без него. Измеряются установленные Sentinel-варианты: `redis-cloudpirates` и
+`valkey-official` (оба анонсируют себя по FQDN), `redis-groundhog2k` —
+контроль, у него анонс по IP и окна быть не должно.
 
-Ячейки матрицы:
+Ячейки матрицы (4 штуки):
 
 | Параметр | Значения |
 |---|---|
-| `core_dns_replicas` | 1, 2, 3 |
-| `core_dns_spread` | реплики в разных зонах (для 2 — в двух конкретных зонах, одна из них отказавшая) |
-| `node_local_dns` | включён, выключен |
+| `outage` | `dns` — погасить поды CoreDNS на `E2E_DNS_OUTAGE_S` (по умолчанию 180 с), узлы и данные живы; `zone` — остановить узел с репликой CoreDNS через `yc compute instance stop` |
+| `node_local_dns` | выключен, включён (включённый требует `E2E_NODELOCALDNS_MANIFEST` с локальной копией `nodelocaldns.yaml`, иначе ячейка пропускается) |
+
+Число реплик CoreDNS задаёт `E2E_DNS_COREDNS_REPLICAS` (по умолчанию 3);
+patch `topologySpreadConstraints`/`nodeSelector` не делается.
 
 Порядок внутри ячейки:
 
-1. Привести CoreDNS: `kubectl -n kube-system scale deploy coredns --replicas=N`,
-   затем patch с `topologySpreadConstraints` по зоне и `nodeSelector` на нужные
-   узлы, чтобы отказавшая зона гарантированно содержала реплику. Фактическое
-   число реплик и их зоны пишутся в отчёт (`core_dns_replicas`,
-   `core_dns_zones`).
+1. Если есть `kube-dns-autoscaler`, остановить его: в Managed K8s он сам
+   возвращает реплики CoreDNS через несколько секунд после `scale 0`. Затем
+   `kubectl -n kube-system scale deploy coredns --replicas=N` и дождаться
+   фактического числа реплик. Для `zone` выбрать узел, на котором стоит под
+   CoreDNS. Фактическое число реплик и их зоны пишутся в отчёт
+   (`core_dns_replicas`, `core_dns_zones`).
 2. Включить или выключить NodeLocal DNSCache: apply/delete официального
    манифеста `nodelocaldns.yaml` с подстановкой `__PILLAR__LOCAL__DNS__`
-   (`169.254.20.10`) и `__PILLAR__DNS__SERVER__`.
-3. **Пересоздать поды данных всех измеряемых вариантов.** `resolv.conf`
-   читается при старте контейнера, поэтому без пересоздания замер пойдёт по
-   старой конфигурации DNS и ячейка будет недействительной.
-4. Дождаться `wait_ready` и кворума 3/3 у Sentinel-вариантов.
-5. Запустить пробу: каждые 200 мс из отдельного пода `SENTINEL
-   get-master-addr-by-name <masterGroup>` с таймаутом 1 с; раз в секунду —
-   `SENTINEL ckquorum` на уцелевших подах. Обе пробы пишут время и результат.
-6. Остановить узел отказавшей зоны (`yc compute instance stop`).
-7. Метрики: `dns_window_s` (первый неуспешный ответ пробы → первый успешный),
-   `dns_quorum_min` (минимум по `ckquorum`), `t_switch`, `t_first_write`,
-   `t_endpoint_removed` (время до исчезновения мёртвого пода CoreDNS из
-   Endpoints `kube-dns`).
-8. Восстановить стенд: дождаться `Ready` узла и `Running` подов, вернуть
-   CoreDNS к исходному состоянию, удалить NodeLocal DNSCache, снова пересоздать
-   поды данных.
+   (`169.254.20.10`) и `__PILLAR__DNS__SERVER__` из сервиса `kube-dns`.
+   Если фактическое состояние не совпало с заданным, ячейка получает
+   `valid: false` и в отчёте помечается недействительной.
+3. Если состояние NodeLocal DNSCache менялось, **пересоздать поды данных и
+   Sentinel** всех измеряемых вариантов: `resolv.conf` читается при старте
+   контейнера, иначе замер пойдёт по старой конфигурации DNS. Если состояние
+   не менялось, рестарт не делается.
+4. Дождаться `wait_ready` и кворума.
+5. Запустить пробу: каждые 200 мс из подов Sentinel (кроме пода мастера и
+   подов на остановленном узле) `SENTINEL get-master-addr-by-name
+   <masterGroup>` с таймаутом `E2E_DNS_PROBE_TIMEOUT_S` (по умолчанию 5 с:
+   `kubectl exec` идёт через API-сервер и сам занимает около секунды). Если
+   Sentinel вернул имя, а не IP, в том же поде и контейнере оно разрешается
+   через `getent hosts` — клиент резолвит FQDN на каждом подключении. Раз в
+   секунду — `SENTINEL ckquorum` на уцелевших подах. Обе пробы пишут время и
+   результат.
+6. Отказ: для `dns` — `scale 0` на `E2E_DNS_OUTAGE_S`; для `zone` —
+   `stop_node`. Ждём, пока все пробы упадут и восстановятся, или
+   `E2E_DNS_QUIET_AFTER_S` (120 с) при живых пробах: отказ зоны не обязан
+   ломать DNS.
+7. Метрики по варианту: `dns_window_s` (первый неуспешный ответ пробы →
+   первый успешный), `t_switch_s` (смена адреса мастера), `dns_quorum_min`
+   (минимум по `ckquorum`). Поля `t_first_write_s` и `t_endpoint_removed_s`
+   есть в схеме отчёта и в markdown-таблице, но сценарий их сейчас не
+   заполняет (в отчёте `null` / «—»).
+8. Восстановить стенд: поднять узел, дождаться `Ready` и готовности
+   вариантов, вернуть CoreDNS к исходному числу реплик и автоскейлеру,
+   вернуть NodeLocal DNSCache в исходное состояние и при смене состояния снова
+   пересоздать поды.
 
-Стоимость: 6 ячеек × ~12–15 мин на три варианта; основное время — возврат узла
-после `yc compute instance stop` (auto_repair, ~7 мин). Полная матрица — около
-1,5–2 часов, поэтому идёт только в nightly с `E2E_DNS_MATRIX=1` и никогда не
+Сценарий долгий, поэтому идёт отдельным проходом с `E2E_DNS_MATRIX=1` и
+`E2E_ALLOW_DESTRUCTIVE=1`, только вручную или в nightly, и никогда не
 смешивается с другими разрушительными сценариями.
 
 Ожидаемый результат (модель, её и проверяем): без NodeLocal окно 1–4 минуты и
@@ -250,21 +273,27 @@ class Variant(Protocol):
 2+ разнесённых репликах падает до единиц секунд. У `groundhog2k` окно ~0 во
 всех ячейках.
 
-В отчёт ячейка попадает отдельным блоком:
+В отчёт ячейка попадает элементом списка `dns_matrix`:
 
 ```json
-"dns_matrix": {
-  "core_dns_replicas": 2, "core_dns_zones": ["a", "d"], "node_local_dns": false,
-  "killed_zone": "a",
-  "variants": {
-    "redis-cloudpirates": {"dns_window_s": 95, "dns_quorum_min": 1,
-                           "t_switch_s": 1.0, "t_first_write_s": 1.2},
-    "valkey-official":     {"dns_window_s": 118, "dns_quorum_min": 3,
-                            "t_switch_s": 1.0, "t_first_write_s": 1.3},
-    "redis-groundhog2k":   {"dns_window_s": 0, "dns_quorum_min": 2,
-                            "t_switch_s": null, "t_first_write_s": null}
+"dns_matrix": [
+  {
+    "core_dns_replicas": 3, "core_dns_zones": ["a", "d", "e"],
+    "node_local_dns": false, "killed_zone": "a", "outage": "zone",
+    "valid": true,
+    "variants": {
+      "redis-cloudpirates": {"dns_window_s": 95, "dns_quorum_min": 1,
+                             "t_switch_s": 1.0, "t_first_write_s": null,
+                             "t_endpoint_removed_s": null},
+      "valkey-official":     {"dns_window_s": 118, "dns_quorum_min": 3,
+                              "t_switch_s": 1.0, "t_first_write_s": null,
+                              "t_endpoint_removed_s": null},
+      "redis-groundhog2k":   {"dns_window_s": 0, "dns_quorum_min": 2,
+                              "t_switch_s": null, "t_first_write_s": null,
+                              "t_endpoint_removed_s": null}
+    }
   }
-}
+]
 ```
 
 ### 5.8 Пропускная способность и задержка (`test_performance`)
@@ -322,15 +351,15 @@ API: `metrics-server` в Managed Kubernetes нет, а summary есть у kubel
 | Инвариант | Как проверяется |
 |---|---|
 | Запись возобновилась | первый успешный `SET` после события; время — метрика |
-| Нет split-brain | у Sentinel — `get-master-addr-by-name` одинаков на всех отвечающих Sentinel; у кластера — ровно один primary на диапазон слотов, расхождения в `CLUSTER NODES` нет |
-| Кворум восстановился | `health().quorum == 3` (Sentinel), либо `cluster_state:ok` и `slots_fail == 0` |
+| Нет split-brain | у Sentinel — `get-master-addr-by-name` одинаков на всех отвечающих Sentinel (`master_agreement`); у кластера — ровно один primary на диапазон слотов, расхождений в `CLUSTER NODES` нет |
+| Кворум восстановился | `health().quorum >= health().quorum_expected` (2 из 3 у Sentinel), либо `cluster_state:ok` и `slots_fail == 0` |
 | Слоты целы | `slots_assigned == 16384`, `slots_fail == 0` |
 | Потеря ≤ RPO | `rpo.py`: максимальный пропущенный подтверждённый `seq` |
-| Вернувшийся под в строю | роль replica и `master_link_status:up` |
+| Вернувшийся под в строю | роль replica и `master_link_status:up` (план: `test_pod_return`) |
 
-Split-brain определяется не по логам, а по данным: два узла одновременно
-принимают запись в один и тот же ключ и их значения расходятся. Это проверяемо
-и не даёт ложных срабатываний на штатном `MOVED`.
+Split-brain определяется по расхождению ответов Sentinel (`master_agreement`)
+или конфликту покрытия слотов в `CLUSTER NODES`, а не по логам. Запись
+одновременно в два узла сценарий не провоцирует.
 
 ## 7. Нагрузка и подтверждённые записи
 
@@ -345,9 +374,9 @@ Writer — один процесс на вариант, N потоков (по �
 
 Из этого следуют два числа: максимальная подтверждённая запись до аварии и
 максимальная присутствующая после. Разница — потеря; она сравнивается с RPO.
-Без `WAIT` «подтверждённой» считается только запись, которую клиент получил
-ответом `OK`, и тогда RPO-инвариант слабее — это фиксируется в отчёте явным
-полем `confirmation=wait|ok`.
+`WAIT` используется всегда: у всех вариантов число реплик для подтверждения
+больше нуля (2 у Sentinel-схем, 1 у кластера), отдельного режима подтверждения
+по одному `OK` в writer нет.
 
 ## 8. Отчёт
 
@@ -355,9 +384,7 @@ Writer — один процесс на вариант, N потоков (по �
 
 ```json
 {
-  "run": {"id": "...", "started": "...", "git_sha": "...", "k8s_version": "1.35.1",
-          "node_count": 3, "zones": ["a", "d", "e"], "core_dns_replicas": 2,
-          "node_local_dns": false},
+  "run": {"id": "...", "started": "...", "git_sha": "..."},
   "variants": {
     "redis-cloudpirates": {
       "chart": "0.42.3", "image": "redis:8.12.2",
@@ -366,22 +393,31 @@ Writer — один процесс на вариант, N потоков (по �
         "failover": {
           "status": "pass",
           "metrics": {"t_master_changed_s": 3.4, "t_first_write_s": 4.4,
-                      "writes_confirmed": 120345, "writes_lost": 812,
-                      "loss_window_s": 0.9},
-          "invariants": {"no_split_brain": true, "quorum_restored": true,
-                         "slots_ok": true, "rpo_ok": true,
-                         "pod_returned": true},
-          "artifacts": ["logs/cloudpirates-sentinel-0.log"]
+                      "t_recovery_s": 5.0, "writes_sent": 121157,
+                      "writes_confirmed": 120345, "write_rate_per_s": 1250.0,
+                      "errors": {"READONLY": 12}},
+          "invariants": {"master_changed": true, "write_resumed": true,
+                         "health_ok": true, "no_split_brain": true},
+          "artifacts": ["cloudpirates-failover.json"]
+        },
+        "data_loss": {
+          "status": "pass",
+          "metrics": {"confirmed_max": 120345, "present_max": 120345,
+                      "writes_lost": 0, "max_missing_seq": null,
+                      "loss_window_s": 0.0, "rpo_limit": 1250},
+          "invariants": {"rpo_ok": true, "quorum_restored": true},
+          "artifacts": ["cloudpirates-failover.json"]
         }
       }
     }
-  }
+  },
+  "dns_matrix": [...]
 }
 ```
 
-Markdown-генератор собирает из этого те же таблицы, что сейчас в README:
-«вариант → новый мастер / первая запись», «вариант → что в отказавшей
-зоне / итог». Ручного копирования цифр в статью не остаётся.
+Markdown-генератор собирает из этого таблицы по сценариям и DNS-ячейкам
+(`variants` и `dns_matrix` раздельно). Ручного копирования цифр в статью не
+остаётся.
 
 При прогоне в несколько воркеров (`pytest -n ... --dist loadgroup`) отчёт
 собирается из частей: воркер пишет `report-<worker>.json`, контроллер сливает
@@ -395,14 +431,15 @@ Markdown-генератор собирает из этого те же табл�
 1. `pr`-проверки (без кластера) — быстро, до создания стенда.
 2. Создание стенда, установка четырёх вариантов, `wait_ready`.
 3. По вариантам: install, затем failover и data loss (порядок задан в
-   `conftest.py`, а не алфавитом файлов).
+   `conftest.py`, а не алфавитом файлов), затем coexistence и drain.
 4. Последовательно по вариантам: замер пропускной способности и задержки
    (`test_performance`), без параллельной нагрузки на узлы.
-5. Последовательно: отказ узла, затем отказ зоны (каждый — на свежем стенде
-   или с полным восстановлением между ними).
-6. DNS-матрица (5.7) — отдельный проход по шести ячейкам, каждая со своим
-   пересозданием подов; между ячейками стенд возвращается в исходное состояние.
-7. Сбор артефактов, удаление стенда, чистка дисков.
+5. Последовательно (план): отказ узла, затем отказ зоны (каждый — на свежем
+   стенде или с полным восстановлением между ними).
+6. DNS-матрица (5.7) — отдельный проход по четырём ячейкам (`dns`/`zone` ×
+   NodeLocal вкл/выкл); состояние стенда возвращается в `finally` каждой ячейки.
+7. Сбор артефактов, удаление стенда, чистка дисков (план: стенд удаляется
+   вручную или Terraform-пайплайном).
 
 Правила:
 
@@ -412,10 +449,12 @@ Markdown-генератор собирает из этого те же табл�
   узла, а не мастера после переключения);
 - сценарии 5.1 (с проверкой RPO) и 5.6 могут идти параллельно
   (`pytest -n 5 --dist loadgroup`: сценарии одного варианта в одной группе);
-  5.3 и 5.4 — только последовательно и только на эфемерном стенде, 5.5 —
-  последовательно и с флагом `E2E_ALLOW_DESTRUCTIVE=1`;
+  performance и coexistence идут отдельными маркерами, 5.3 и 5.4 — только
+  последовательно и только на эфемерном стенде, 5.5 — последовательно и с
+  флагом `E2E_ALLOW_DESTRUCTIVE=1`;
 - DNS-матрица запускается только с `E2E_DNS_MATRIX=1`, никогда не смешивается
-  с 5.4/5.5 и трогает только три Sentinel-варианта;
+  с 5.4/5.5 и трогает только установленные Sentinel-варианты (groundhog2k —
+  контроль);
 - перед разрушительной фазой проверяется, что стенд «свой»: нужен явный
   `E2E_ALLOW_DESTRUCTIVE=1`, иначе сценарий пропускается. Проверка по имени
   кластера не годится: стенд пересоздаётся с тем же именем, и суффикс в имени
@@ -426,9 +465,9 @@ Markdown-генератор собирает из этого те же табл�
 
 ## 10. Стенд и уборка
 
-`lab/stand.py` — разрушительные сценарии: сейчас там только
-`assert_destructive_allowed()`, который требует `E2E_ALLOW_DESTRUCTIVE=1`.
-Остальное — план:
+`lab/stand.py` — разрешение разрушительных сценариев: `E2E_ALLOW_DESTRUCTIVE=1`,
+`E2E_DNS_MATRIX=1`, а также `stop_node()`/`start_node()` через `yc compute
+instance stop/start` по id (`YC_FOLDER_ID`). Остальное — план:
 
 - `create()` — `terraform apply` с `-var node_count=... -var node_zones=...`,
   затем `yc managed-kubernetes cluster get-credentials --external --force`;
@@ -442,7 +481,9 @@ Markdown-генератор собирает из этого те же табл�
 State: локальный `terraform.tfstate` для ручных прогонов, remote bucket для
 nightly. Секреты: сервисный аккаунт YC в CI-переменных, `folder_id` — тоже.
 
-## 11. CI
+## 11. CI (план)
+
+Конфигурации CI в репозитории сейчас нет; ниже — что должен запускать пайплайн.
 
 `pr`:
 
@@ -460,24 +501,29 @@ nightly. Секреты: сервисный аккаунт YC в CI-переме
 
 ## 12. Риски и открытые вопросы
 
-- **Четыре варианта на трёх узлах** — на грани по памяти (16 ГБ на узел, 2,1–2,4
-  ГиБ занято). Параллельный прогон с нагрузкой 400 МБ может упереться в память;
-  предусмотрен флаг `--data-size` и последовательный режим.
+- **Четыре варианта на трёх узлах** — на грани по памяти (16 ГБ на узел,
+  2,1–2,4 ГиБ занято; на шести узлах по 8 ГБ подов на узел вдвое меньше).
+  Параллельный прогон с нагрузкой 400 МБ может упереться в память; нужен
+  отдельный флаг объёма данных (`--data-size` пока не реализован) и
+  последовательный запуск.
 - **Прерываемые узлы** искажают замеры отказа зоны: событие может прийти само.
-  Лечится фильтром по времени и меткой `invalid`.
+  Лечится фильтром по времени и меткой `invalid` (план).
 - **Сценарий возврата пода** должен различать «оператор не смог» и «наш тест
   не дождался»: у кластерного варианта имя пода берётся из статуса и при
-  пересоздании меняется — адаптер не должен кэшировать имена.
+  пересоздании меняется — адаптер не должен кэшировать имена (план).
 - **DNS-окно** при отказе зоны — не дефект варианта, а свойство стенда.
-  Отчёт фиксирует его отдельным полем, чтобы не путать с RTO переключения.
-- **CoreDNS в managed-кластере** — аддон control plane: `scale` и patch
-  `topologySpreadConstraints` могут быть откачены. Перед замером ячейки
-  фактическое число реплик и их зоны перечитываются и пишутся в отчёт; если
-  состояние не совпало с заданным, ячейка помечается `invalid`, а не считается
-  измеренной.
-- **Пересоздание подов между ячейками** — обязательный шаг: `resolv.conf`
-  читается при старте контейнера, поэтому включение/выключение NodeLocal
-  DNSCache без пересоздания подов даёт замер по старой конфигурации.
+  Отчёт фиксирует его в `dns_matrix` отдельно от RTO переключения.
+- **CoreDNS в managed-кластере** — аддон control plane: `scale` могут откатить
+  (поэтому `kube-dns-autoscaler` на время ячейки выключается), а состояние
+  аддона — вернуться к исходному. Перед замером ячейки фактическое число
+  реплик, их зоны и состояние NodeLocal DNSCache перечитываются и пишутся в
+  отчёт; если состояние не совпало с заданным, ячейка получает `valid: false`,
+  а не считается измеренной.
+- **Пересоздание подов при смене NodeLocal DNSCache** — обязательный шаг:
+  `resolv.conf` читается при старте контейнера, поэтому включение/выключение
+  NodeLocal DNSCache без пересоздания подов даёт замер по старой конфигурации.
+  Если состояние аддона в ячейке не меняется, поды не пересоздаются: лишний
+  рестарт Sentinel сам по себе может расколоть кворум.
 
 ## 13. Вехи
 
@@ -487,8 +533,8 @@ nightly. Секреты: сервисный аккаунт YC в CI-переме
    `test_pod_return`.
 3. `lab/stand.py`: создание/удаление стенда, чистка дисков, `test_node_failure`.
 4. `test_zone_failure`, поля про DNS-окно, markdown-отчёт.
-5. `lab/dns.py` + `test_dns_matrix`: шесть ячеек (1/2/3 реплики CoreDNS ×
+5. `lab/dns.py` + `test_dns_matrix`: четыре ячейки (отказ CoreDNS и узла ×
    NodeLocal DNSCache вкл/выкл), три Sentinel-варианта, отчёт с
-   `dns_window_s`/`dns_quorum_min`.
+   `dns_window_s`/`dns_quorum_min`/`t_switch_s`.
 6. CI: `pr`-проверки, ночной прогон, сравнение с прошлым запуском.
 7. README: раздел «Как воспроизвести замеры» со ссылкой на отчёт.
