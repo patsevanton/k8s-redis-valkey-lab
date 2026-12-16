@@ -2,7 +2,7 @@
 
 ## Введение
 
-В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.4](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.6](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме.  Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
+В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.4](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.7](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме.  Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
 
 Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты замеров на стенде: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
 
@@ -219,8 +219,9 @@ metrics:
 # DNS попадает на реплику CoreDNS, которая не отвечает — IP мёртв или пакеты
 # не доходят, — но ещё числится в Endpoints сервиса kube-dns. Основной
 # наблюдавшийся случай — отказ зоны: реплика CoreDNS из остановленной зоны
-# оставалась в Endpoints около двух минут, и Sentinel уходил в NOQUORUM на
-# минуты. Короткое окно того же рода возможно при падении, перезапуске или
+# оставалась в Endpoints около двух минут, и Sentinel уходил в NOQUORUM —
+# кворум падал до 1 из 3 примерно на полторы минуты (замер 2026-11-29).
+# Короткое окно того же рода возможно при падении, перезапуске или
 # сетевой недоступности пода CoreDNS, пока старый IP не убран из Endpoints.
 # Если DNS отвечает ошибкой, а не молчит, getaddrinfo не ждёт.
 # timeout: 1 и attempts: 2 сокращают худший случай одного запроса до ~2 с.
@@ -375,6 +376,8 @@ haproxy:
 
 Репозиторий оператора: <https://github.com/valkey-io/valkey-operator>.
 
+В чарте `valkey-operator` нет параметра в `values.yaml` для обновления CRD: файлы лежат в каталоге `crds/`, который Helm применяет только при установке и не обновляет при `helm upgrade`. При обновлении чарта между версиями CRD нужно явно применить двумя командами из `UPGRADE.md` upstream: `kubectl apply --server-side --force-conflicts -f .../valkey.io_valkeyclusters.yaml` и `.../valkey.io_valkeynodes.yaml`. Проверено на стенде 2026-12-16: `helm upgrade` с 0.9.0 до 0.10.1 оставляет CRD прежними.
+
 ```bash
 kubectl apply -f operators/valkey/valkey-cluster.yaml
 ```
@@ -481,7 +484,7 @@ spec:
 
 `redis_exporter` включён у всех четырёх вариантов, но сам по себе метрики не сохраняет: нужен скрейпер и хранилище. В стенде эту роль выполняет [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.100.2: оператор VictoriaMetrics, VMCluster, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics и node-exporter. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`, а не VMSingle: диск `yc-network-ssd` зональный, и единственная копия метрик умирала бы вместе со своей зоной ровно в том сценарии, который стенд и меряет. Grafana открыта через [Traefik](https://github.com/traefik/traefik-helm-chart) 43.3.0 по адресу `grafana.<IP>.sslip.io`, где `IP` — публичный адрес балансировщика Traefik, а `sslip.io` резолвит любое имя с IP внутри в этот IP без делегирования зоны.
 
-Стек не входит в сравнение четырёх вариантов и на их конфигурацию не влияет: он только снимает метрики. Постоянных подов добавляется двадцать два: две реплики оператора, три vmstorage, три vmselect, две vminsert, две реплики VMAgent, VMAlert, Alertmanager, Grafana, две реплики kube-state-metrics, node-exporter на каждом узле (3) и две реплики Traefik. VMAgent и kube-state-metrics стоят в двух репликах с зональным spread (`DoNotSchedule`) и PDB `minAvailable: 1`: отказ зоны уносит одну копию, вторая продолжает сбор. Дубли двух VMAgent схлопывает `dedup.minScrapeInterval: 30s` на vmselect и vmstorage — это значение upstream советует для HA-пары, и оно же покрывает `replicationFactor: 3`. У kube-state-metrics шардинга нет: обе реплики отдают весь набор `kube_*`, поэтому отказ зоны не уносит часть метрик. Дублей при этом нет: при скрейпе снимаются лейблы, которые добавляет скрейпер и которые у реплик разные, — `instance` (адрес пода) и `pod` (имя пода KSM), после чего `dedup.minScrapeInterval: 30s` оставляет одну точку на интервал. Собственные лейблы метрик целы: `pod` у `kube_pod_info` — имя объекта из самого KSM, а `relabelConfigs` правят таргет до чтения метрик. Проверено на стенде: `count by (node) (kube_node_info)` даёт по одной серии на узел, `count(kube_node_info)` = 3, `count(kube_pod_info)` = 147 — столько же подов в кластере; в окне отказа узла `kube_node_info` продолжает приходить по две точки в минуту. В requests это около 1 vCPU и 2,4 ГиБ, а дисков — 34 ГиБ: vmstorage по 10 ГиБ на зону, по 1 ГиБ на кэш vmselect и 1 ГиБ у Grafana. На замерах производительности фоновые скрейпы, Grafana и VMAlert дают дополнительную нагрузку — для чистых замеров стек лучше снять. CRD для Prometheus-совместимых объектов ставит отдельный чарт `prometheus-operator-crds`: оператор VictoriaMetrics по умолчанию конвертирует `ServiceMonitor`, `PodMonitor` и `PrometheusRule` из `monitoring.coreos.com` и без этих CRD пишет ошибки discovery в лог.
+Стек не входит в сравнение четырёх вариантов и на их конфигурацию не влияет: он только снимает метрики. Постоянных подов добавляется двадцать два: две реплики оператора, три vmstorage, три vmselect, две vminsert, две реплики VMAgent, VMAlert, Alertmanager, Grafana, две реплики kube-state-metrics, node-exporter на каждом узле (3) и две реплики Traefik. VMAgent и kube-state-metrics стоят в двух репликах с зональным spread (`DoNotSchedule`) и PDB `minAvailable: 1`: отказ зоны уносит одну копию, вторая продолжает сбор. Дубли двух VMAgent схлопывает `dedup.minScrapeInterval: 30s` на vmselect и vmstorage — это значение upstream советует для HA-пары, и оно же покрывает `replicationFactor: 3`. У kube-state-metrics шардинга нет: обе реплики отдают весь набор `kube_*`, поэтому отказ зоны не уносит часть метрик. Дублей при этом нет: при скрейпе снимаются лейблы, которые добавляет скрейпер и которые у реплик разные, — `instance` (адрес пода) и `pod` (имя пода KSM), после чего `dedup.minScrapeInterval: 30s` оставляет одну точку на интервал. Собственные лейблы метрик целы: `pod` у `kube_pod_info` — имя объекта из самого KSM, а `relabelConfigs` правят таргет до чтения метрик. Проверено на стенде: `count by (node) (kube_node_info)` даёт по одной серии на узел, `count(kube_node_info)` = 3, `count(kube_pod_info)` = 147 — столько же подов в кластере; в окне отказа узла `kube_node_info` продолжает приходить по две точки в минуту. В requests это около 1 vCPU и 2,4 ГиБ, а дисков — 34 ГиБ: vmstorage по 10 ГиБ на зону, по 1 ГиБ на кэш vmselect и 1 ГиБ у Grafana. На замерах производительности фоновые скрейпы, Grafana и VMAlert дают дополнительную нагрузку — для чистых замеров стек лучше снять. CRD для Prometheus-совместимых объектов ставит отдельный чарт `prometheus-operator-crds`: оператор VictoriaMetrics по умолчанию конвертирует `ServiceMonitor`, `PodMonitor` и `PrometheusRule` из `monitoring.coreos.com` и без этих CRD пишет ошибки discovery в лог. Обновление CRD самого VMKS включено в values параметром `victoria-metrics-operator.crds.upgrade.enabled: true` вместе с `forceConflicts: true`: Helm не обновляет CRD из каталога `crds/` при `helm upgrade`, а хук-джоба перед install/upgrade прогоняет `kubectl apply --server-side --force-conflicts` по всем CRD чарта. На стенде 2026-12-16 проверено переходом 0.99.1 → 0.100.2: без параметра оператор v0.76 падал с `VMEstimator is missing at Kubernetes CRDs`, с параметром джоба создала недостающий CRD и обновила остальные, после чего оператор запустился.
 
 Скрейпы control-plane в `helm/victoriametrics/values.yaml` выключены (`kubeControllerManager`, `kubeScheduler`, `kubeEtcd` и группы `defaultRules`): у Managed K8s метрики мастера недоступны, и включённые скрейпы давали `ScrapePoolHasNoTargets` и `RecordingRulesNoData` при живом мониторинге. Лимиты `search.*` (одновременные запросы, очередь, число серий, время запроса) и `maxConcurrentInserts` подняты относительно дефолтов: `maxConcurrentRequests: 2` отдаёт 429, как только параллельно с `test_performance` открываются панели Grafana и считает VMAlert.
 
@@ -499,7 +502,7 @@ kubectl apply -f monitoring/priority-class.yaml
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm repo update prometheus-community
 helm upgrade --install prometheus-operator-crds prometheus-community/prometheus-operator-crds \
-  --version 33.0.2 \
+  --version 34.0.0 \
   -n vmks
 
 helm upgrade --install traefik oci://ghcr.io/traefik/helm/traefik \
@@ -712,7 +715,7 @@ kubectl exec -n redis-valkey-lab \
 | `valkey-official` | мастер и Sentinel-0 | failover на `valkey-official-2` за ~1 с (`sentinel-prestop.sh`); команды к Sentinel висели около двух минут из-за DNS, после возврата узла кворум 3 из 3, вернувшийся под догнал как реплика |
 | `valkey-operator` | мастер шарда 2 | реплика в `rc1a` подхватила шард: `slots_fail:0`, CR `Ready` |
 
-**DNS как причина, а не кворум.** Под CoreDNS в отказавшей зоне (`10.112.0.60`) оставался в Endpoints сервиса `kube-dns` ещё около двух минут после пропажи узла. Sentinel у CloudPirates и официального Valkey анонсирует себя и мастер по FQDN, разрешение имени шло на мёртвый адрес, и каждый вызов `getaddrinfo` блокировал поток Sentinel примерно на 20 с. Отсюда `NOQUORUM` 1 из 3 у CloudPirates и неотвечающие команды у официального Valkey. У groundhog2k адреса заданы IP, его это не затронуло. Практический вывод: для Sentinel-вариантов с FQDN смотрите не только на кворум, но и на DNS — при отказе зоны окно недоступности Sentinel длится, пока Kubernetes не уберёт мёртвый endpoint.
+**DNS как причина, а не кворум.** Под CoreDNS в отказавшей зоне (`10.112.0.60`) оставался в Endpoints сервиса `kube-dns` ещё около двух минут после пропажи узла. Sentinel у CloudPirates и официального Valkey анонсирует себя и мастер по FQDN, разрешение имени шло на мёртвый адрес, и каждый вызов `getaddrinfo` блокировал поток Sentinel примерно на 20 с. Отсюда `NOQUORUM` 1 из 3 у CloudPirates примерно на полторы минуты и неотвечающие команды у официального Valkey. У groundhog2k адреса заданы IP, его это не затронуло. Практический вывод: для Sentinel-вариантов с FQDN смотрите не только на кворум, но и на DNS — при отказе зоны окно недоступности Sentinel длится, пока Kubernetes не уберёт мёртвый endpoint.
 
 ### Полный набор e2e
 
@@ -736,7 +739,7 @@ Kubernetes 1.35) проходит четыре установки, четыре 
 | `valkey-operator` | pass | 7,9 с | 22,8 с | 0 |
 
 Версии стенда: Redis 8.12.2, Valkey 9.2.2, чарты groundhog2k 2.5.4,
-CloudPirates 0.42.6, официальный Valkey 1.1.1, оператор 0.10.1. Подтверждённых
+CloudPirates 0.42.7, официальный Valkey 1.1.1, оператор 0.10.1. Подтверждённых
 записей не теряет ни один вариант.
 
 ### Две копии в разных namespace
@@ -941,14 +944,14 @@ StatefulSet неизменяемы, и `helm upgrade` после правки va
 | [Redis](https://github.com/redis/redis) | 8.12.2 | 8.12.2 | релиз 2026-12-08; образ задан явно в обоих Redis-чартах |
 | [Valkey](https://github.com/valkey-io/valkey) | 9.2.2 | 9.2.2 | релиз 2026-12-09; закреплён в официальном чарте и в операторе |
 | [`groundhog2k/redis`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) | 2.5.4 | 2.5.4 | appVersion чарта 8.12.2, образ закреплён тегом и digest |
-| [CloudPirates `redis`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) | 0.42.6 | 0.42.6 | appVersion чарта 8.12.2, образ закреплён тегом и digest |
+| [CloudPirates `redis`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) | 0.42.7 | 0.42.7 | appVersion чарта 8.12.2, образ закреплён тегом и digest |
 | [`valkey/valkey`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) | 1.1.1 | 1.1.1 | appVersion 9.2.2, образ закреплён тегом и digest |
 | [`valkey-operator`](https://github.com/valkey-io/valkey-operator) | 0.10.1 / оператор v0.10.0 | 0.10.1 / v0.10.0 | `defaultImages.valkey` закреплён на 9.2.2 |
 | [`redis_exporter`](https://github.com/oliver006/redis_exporter) | v1.100.0 | v1.100.0 | образ закреплён тегом и digest у всех четырёх вариантов |
 
-На стенде Redis 8.12.2 и Valkey 9.2.2: образы закреплены явно в values; у CloudPirates 0.42.6, groundhog2k 2.5.4 и официального Valkey 1.1.1 appVersion совпадает с апстримом, у оператора версия по умолчанию старше. `redis_exporter` у всех четырёх вариантов — v1.100.0, закреплён digest. Версии из `INFO server` совпадают с таблицей; функциональные сценарии, failover мастера и отказ зоны проходят проверку (раздел «Отказ зоны при строгом spread»).
+На стенде Redis 8.12.2 и Valkey 9.2.2: образы закреплены явно в values; у CloudPirates 0.42.7, groundhog2k 2.5.4 и официального Valkey 1.1.1 appVersion совпадает с апстримом, у оператора версия по умолчанию старше. `redis_exporter` у всех четырёх вариантов — v1.100.0, закреплён digest. Версии из `INFO server` совпадают с таблицей; функциональные сценарии, failover мастера и отказ зоны проходят проверку (раздел «Отказ зоны при строгом spread»).
 
-Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.2 через две недели после 9.2.1, и официальный чарт 1.1.1 уже несёт эту версию; оператор по умолчанию всё ещё отдаёт 9.0.0 — в стенде `defaultImages.valkey` поднят вручную. Чарт [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) 0.42.6 подтянул appVersion до 8.12.2 — в стенде образ дополнительно закреплён digest; [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) 2.5.4 уже несёт appVersion 8.12.2. Быстрее всех обновляется сам [Redis](https://github.com/redis/redis) — но в Kubernetes его некому раздавать: официального чарта нет.
+Отдельно про скорость вендоров: официальный Valkey выпустил 9.2.2 через две недели после 9.2.1, и официальный чарт 1.1.1 уже несёт эту версию; оператор по умолчанию всё ещё отдаёт 9.0.0 — в стенде `defaultImages.valkey` поднят вручную. Чарт [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) 0.42.7 несёт appVersion 8.12.2 — в стенде образ дополнительно закреплён digest; [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) 2.5.4 уже несёт appVersion 8.12.2. Быстрее всех обновляется сам [Redis](https://github.com/redis/redis) — но в Kubernetes его некому раздавать: официального чарта нет.
 
 ## Какие проекты не тестируются и почему
 
@@ -979,13 +982,13 @@ StatefulSet неизменяемы, и `helm upgrade` после правки va
 Drain упирается в бюджет PDB, а не в потерю данных. На каждом узле 6 подов, 5 вытесняются, на шестом API eviction останавливается: замена пода при строгом spread остаётся `Pending`, `maxUnavailable: 1` израсходован, `kubectl drain` завершается таймаутом 120 с — это метрика `drain_completed`, а не провал. После `uncordon` варианты восстанавливаются за 4,9–15,2 с. Здоровье под `cordon` сохраняют `redis-cloudpirates`, `valkey-official` и `valkey-operator`, а `redis-groundhog2k` — нет на `rc1d` и `rc1e`: его Sentinel помнит старый IP пересозданного пода, считает кворум как 3 из 4 и уходит в `NOQUORUM` после второго вытеснения.
 
 **5. Когда Sentinel теряет кворум при отказе зоны — виноват кворум или DNS?**  
-DNS. Под CoreDNS в отказавшей зоне ещё около двух минут оставался в Endpoints сервиса `kube-dns`, а Sentinel у CloudPirates и официального Valkey анонсирует себя и мастер по FQDN: `getaddrinfo` на мёртвый адрес блокировал поток Sentinel примерно на 20 с. Отсюда `NOQUORUM` у CloudPirates и неотвечающие команды у официального Valkey. У `redis-groundhog2k` адреса заданы IP, его это не затронуло. В values CloudPirates задан `dnsConfig` (`timeout: 1`, `attempts: 2`, `ndots: 2`), он сокращает худший случай одного запроса до ~2 с, но общий вывод — смотреть и на DNS, а не только на кворум.
+DNS. Под CoreDNS в отказавшей зоне ещё около двух минут оставался в Endpoints сервиса `kube-dns`, а Sentinel у CloudPirates и официального Valkey анонсирует себя и мастер по FQDN: `getaddrinfo` на мёртвый адрес блокировал поток Sentinel примерно на 20 с. Отсюда `NOQUORUM` 1 из 3 у CloudPirates примерно на полторы минуты и неотвечающие команды у официального Valkey. У `redis-groundhog2k` адреса заданы IP, его это не затронуло. В values CloudPirates задан `dnsConfig` (`timeout: 1`, `attempts: 2`, `ndots: 2`), он сокращает худший случай одного запроса до ~2 с, но общий вывод — смотреть и на DNS, а не только на кворум.
 
 **6. Даёт ли Valkey выигрыш в производительности, и что важнее — движок или топология?**  
 Сам по себе движок выигрыша не даёт. При одинаковой топологии Valkey пишет на 10 % быстрее на 64 Б (124,8 против 113,1 тыс. SET), но читает на 27 % медленнее (544,0 против 748,5 тыс. GET); на 1 КиБ запись одинаковая, чтение ниже на 21 %. Выигрыш даёт топология: кластер из трёх шардов выдал 308,3 тыс. SET и 1,48 млн GET на 64 Б против 128,9 тыс. и 704,4 тыс. у лучшего Sentinel-варианта — 2,4× и 2,1×, но на шард меньше, чем один мастер Sentinel. Упаковка чарта меняет накладные расходы: groundhog2k и CloudPirates на одном движке и одной топологии различаются по CPU узла (48 % против 33 %). Процессор не предел ни в одном профиле.
 
 **7. Какие версии актуальны и какие проекты не попали в стенд?**  
-В стенде Redis 8.12.2 и Valkey 9.2.2, и это же актуально у вендоров; чарты groundhog2k 2.5.4, CloudPirates 0.42.6 и официальный Valkey 1.1.1 несут те же версии, `redis_exporter` — v1.100.0. У `valkey-operator` 0.10.1 версия образа по умолчанию старше (9.0.0), в стенде `defaultImages.valkey` поднят вручную. Вне стенда остались проекты, которые нельзя поставить на обычный Kubernetes (opensuse-valkey, Juju-чарт canonical, DataDog с `kubeVersion` без 1.34 и 1.35), выведенный из-за неисправленного дефекта OT-CONTAINER-KIT/redis-operator и три варианта, ждущих исправления в чарте (start-codex с `latest`, SAP с образами Bitnami). Остальные дефекты — отсутствие PDB, standalone, отсутствие Sentinel — проект не исключают: такое поведение и есть результат сравнения.
+В стенде Redis 8.12.2 и Valkey 9.2.2, и это же актуально у вендоров; чарты groundhog2k 2.5.4, CloudPirates 0.42.7 и официальный Valkey 1.1.1 несут те же версии, `redis_exporter` — v1.100.0. У `valkey-operator` 0.10.1 версия образа по умолчанию старше (9.0.0), в стенде `defaultImages.valkey` поднят вручную. Вне стенда остались проекты, которые нельзя поставить на обычный Kubernetes (opensuse-valkey, Juju-чарт canonical, DataDog с `kubeVersion` без 1.34 и 1.35), выведенный из-за неисправленного дефекта OT-CONTAINER-KIT/redis-operator и три варианта, ждущих исправления в чарте (start-codex с `latest`, SAP с образами Bitnami). Остальные дефекты — отсутствие PDB, standalone, отсутствие Sentinel — проект не исключают: такое поведение и есть результат сравнения.
 
 ## Удаление
 
@@ -1002,9 +1005,9 @@ cd terraform
 terraform destroy
 ```
 
-PVC, созданные из `volumeClaimTemplates`, переживают и удаление StatefulSet, и `helm uninstall`: при пустом `persistentVolumeClaimRetentionPolicy` Kubernetes оставляет их (по умолчанию `Retain`). Так ведут себя все три Helm-варианта: у CloudPirates 0.42.6 ключа `persistence.keepPvc` нет вообще, а `storage.keepPvc` у groundhog2k действует только в non-HA режиме. Поэтому после `helm uninstall` остаются PVC и диски CSI; удаляет их `kubectl delete namespace redis-valkey-lab` или явный `kubectl delete pvc -n redis-valkey-lab --all`. С VMCluster (три vmstorage по 10 ГиБ и три vmselect по 1 ГиБ) и Grafana (1 ГиБ) то же самое — их PVC удаляет `kubectl delete namespace vmks`. Проверьте `kubectl get pv` и `yc compute disk list` перед `terraform destroy`, иначе сеть и кластер не удалятся из-за оставшихся дисков.
+PVC, созданные из `volumeClaimTemplates`, переживают и удаление StatefulSet, и `helm uninstall`: при пустом `persistentVolumeClaimRetentionPolicy` Kubernetes оставляет их (по умолчанию `Retain`). Так ведут себя все три Helm-варианта: у CloudPirates 0.42.7 ключа `persistence.keepPvc` нет вообще, а `storage.keepPvc` у groundhog2k действует только в non-HA режиме. Поэтому после `helm uninstall` остаются PVC и диски CSI; удаляет их `kubectl delete namespace redis-valkey-lab` или явный `kubectl delete pvc -n redis-valkey-lab --all`. С VMCluster (три vmstorage по 10 ГиБ и три vmselect по 1 ГиБ) и Grafana (1 ГиБ) то же самое — их PVC удаляет `kubectl delete namespace vmks`. Проверьте `kubectl get pv` и `yc compute disk list` перед `terraform destroy`, иначе сеть и кластер не удалятся из-за оставшихся дисков.
 
-CRD из `prometheus-operator-crds` и VictoriaMetrics Helm при `uninstall` не удаляет: объекты из каталога `crds/` остаются в кластере. При `terraform destroy` они уходят вместе с кластером, поэтому отдельных команд не нужно.
+CRD из VictoriaMetrics Helm при `uninstall` не удаляет: объекты из каталога `crds/` остаются в кластере. У `prometheus-operator-crds` CRD рендерятся шаблонами, поэтому `helm uninstall prometheus-operator-crds` их удаляет. При `terraform destroy` оставшиеся CRD уходят вместе с кластером, поэтому отдельных команд не нужно.
 
 Yandex Cloud вместе с сетью создаёт группу безопасности по умолчанию (`default-sg-<network_id>`, флаг `default_for_network: true`) с открытым в обе стороны доступом. В state её нет, но отдельно удалять её не нужно: API отказывает в ручном удалении («Can't delete default security group ... manually»), а `terraform destroy` удаляет сеть вместе с этой группой. После destroy проверяйте только диски: `yc compute disk list`.
 
@@ -1027,7 +1030,7 @@ Yandex Cloud вместе с сетью создаёт группу безопа
 
 **CloudPirates-io/helm-charts**
 
-- [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.6.
+- [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.7.
 
 **patsevanton/k8s-redis-valkey-lab**
 

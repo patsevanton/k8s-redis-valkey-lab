@@ -61,6 +61,15 @@ defaultRules:
       enabled: false
 
 victoria-metrics-operator:
+  # Helm не обновляет CRD из каталога crds/ при helm upgrade, а новый оператор
+  # без новых CRD не стартует (0.99.1 → 0.100.2: v0.76 упал без CRD
+  # VMEstimator). Чарт обновляет CRD хуком-джобой по параметру в values:
+  # kubectl apply --server-side --force-conflicts по всем CRD перед
+  # install/upgrade. Проверено на стенде 2026-12-16.
+  crds:
+    upgrade:
+      enabled: true
+      forceConflicts: true
   # Две реплики: активна одна (leader election через Lease), вторая берёт
   # управление при отказе зоны с лидером.
   replicaCount: 2
