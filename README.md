@@ -41,7 +41,7 @@
 
 Класс хранения задан явно (`yc-network-ssd`): StorageClass по умолчанию в кластере — `yc-network-hdd`. У HDD-диска блок размещения 256 ГБ и около 300 IOPS на блок, у SSD — 32 ГБ и 1000 IOPS на блок, то есть HDD даёт втрое меньше операций ввода-вывода и больше задержку. Redis и Valkey с `appendfsync everysec` и перезаписью AOF упираются именно в задержку записи, поэтому на HDD диск стал бы узким местом стенда и исказил замеры failover и потери записей.
 
-### Sentinel или кластерный режим
+### Выбор между Sentinel или кластерный режим
 
 **Sentinel нужен**, когда данные и запись помещаются на один узел, а нужна привычная семантика одного пространства ключей: `MULTI`, Lua по нескольким ключам, `SCAN` по всему набору, несколько логических баз. Sentinel — отдельный процесс без данных: по кворуму 2 из 3 он поднимает реплику до мастера и отдаёт клиентам новый адрес. Шардировать он не умеет, от потери последних записей не защищает (репликация асинхронная), прокси не заменяет и ограничений Kubernetes не отменяет: под с PVC в отказавшей зоне останется `Pending`.
 
@@ -96,9 +96,6 @@ resources:
     cpu: "2"
     memory: 2Gi
 
-# AOF включён явно: без него потеря при отказе диска или всех копий
-# ограничена последним RDB-снимком, а не секундой. everysec — тот же режим,
-# что у Valkey, чтобы сравнение шло на одинаковой durability.
 redisConfig: |
   appendonly yes
   appendfsync everysec
@@ -108,9 +105,9 @@ metrics:
   exporter:
     image:
       tag: "v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
-  # ServiceMonitor чарта не включаем: скрейп идёт через VMPodScrape и
-  # работает одинаково у всех четырёх вариантов, а ServiceMonitor дал бы
-  # дубли тех же метрик.
+  # ServiceMonitor чарта не включаем: скрейп с подов идёт через наш
+  # VMPodScrape (monitoring/redis-scrapes.yaml), одинаково у всех четырёх
+  # вариантов, а ServiceMonitor дал бы дубли тех же метрик.
   serviceMonitor:
     enabled: false
 
@@ -189,9 +186,6 @@ resources:
     cpu: "2"
     memory: 2Gi
 
-# AOF включён явно: без него потеря при отказе диска или всех копий
-# ограничена последним RDB-снимком, а не секундой. everysec — тот же режим,
-# что у Valkey, чтобы сравнение шло на одинаковой durability.
 extraConfig: |
   appendonly yes
   appendfsync everysec
@@ -211,11 +205,12 @@ metrics:
 # не доходят, — но ещё числится в Endpoints сервиса kube-dns. Основной
 # наблюдавшийся случай — отказ зоны: реплика CoreDNS из остановленной зоны
 # оставалась в Endpoints около двух минут, и Sentinel уходил в NOQUORUM —
-# кворум падал до 1 из 3 примерно на полторы минуты (замер 2026-11-29).
+# кворум падал до 1 из 3 примерно на полторы минуты.
 # Короткое окно того же рода возможно при падении, перезапуске или
 # сетевой недоступности пода CoreDNS, пока старый IP не убран из Endpoints.
 # Если DNS отвечает ошибкой, а не молчит, getaddrinfo не ждёт.
 # timeout: 1 и attempts: 2 сокращают худший случай одного запроса до ~2 с.
+# Число запросов в норме не растёт, меняется только время ожидания при отказе.
 # ndots: 2 убирает перебор search-доменов для коротких имён из скриптов чарта
 # (pod, headless-сервис): с ndots: 5 по умолчанию каждое такое имя даёт до пяти
 # запросов вместо одного. Полный FQDN с пятью точками ndots не затрагивает.
@@ -285,9 +280,6 @@ resources:
     cpu: "2"
     memory: 2Gi
 
-# AOF у всех вариантов: сравнение по одинаковой durability. everysec даёт
-# потерю не больше секунды при отказе диска или всех копий; без AOF граница —
-# последний RDB-снимок.
 extraConfig: |-
   appendonly yes
   appendfsync everysec
@@ -363,14 +355,14 @@ haproxy:
   enabled: false
 ```
 
-### Оператор Valkey (valkey-io)
-
-Репозиторий оператора: <https://github.com/valkey-io/valkey-operator>.
-
-В чарте `valkey-operator` нет параметра в `values.yaml` для обновления CRD: файлы лежат в каталоге `crds/`, который Helm применяет только при установке и не обновляет при `helm upgrade`. При обновлении чарта между версиями CRD нужно явно применить двумя командами из `UPGRADE.md` upstream: `kubectl apply --server-side --force-conflicts -f .../valkey.io_valkeyclusters.yaml` и `.../valkey.io_valkeynodes.yaml`. Проверено на стенде 2026-12-16: `helm upgrade` с 0.9.0 до 0.10.1 оставляет CRD прежними.
+### Установка оператора valkey-io
 
 ```bash
-kubectl apply -f operators/valkey/valkey-cluster.yaml
+helm repo add valkey https://valkey.io/valkey-helm
+helm repo update
+helm install valkey-operator valkey/valkey-operator \
+  --version 0.10.1 -n valkey-operator --create-namespace \
+  -f helm/valkey-operator/values.yaml
 ```
 
 Полный текст `helm/valkey-operator/values.yaml`:
@@ -395,13 +387,16 @@ resources:
     memory: 256Mi
 ```
 
+### Установка оператора valkey-io
+
+```bash
+kubectl apply -f operators/valkey/valkey-cluster.yaml
+```
+
 Полный текст `operators/valkey/valkey-cluster.yaml`:
 
 ```yaml
 # Valkey Cluster под управлением официального valkey-operator.
-#
-#   kubectl create namespace redis-valkey-lab
-#   kubectl apply -f operators/valkey/valkey-cluster.yaml
 #
 # shards: 3, replicasPerShard: 1 — три мастера и три реплики, всего 6 подов.
 # API v1alpha1, оператор помечен как early development.
@@ -456,8 +451,6 @@ spec:
           - ru-central1-d
           - ru-central1-e
 
-  # redis_exporter в каждом поде: лаг репликации, статус AOF, evictions и
-  # отказанные соединения.
   exporter:
     enabled: true
 
@@ -473,17 +466,11 @@ spec:
 
 ## Мониторинг: VictoriaMetrics, Grafana и Traefik
 
-`redis_exporter` включён у всех четырёх вариантов, но сам по себе метрики не сохраняет: нужен скрейпер и хранилище. В стенде эту роль выполняет [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.100.2: оператор VictoriaMetrics, VMCluster, VMAgent, VMAlert, Alertmanager, Grafana, kube-state-metrics и node-exporter. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`, а не VMSingle: диск `yc-network-ssd` зональный, и единственная копия метрик умирала бы вместе со своей зоной ровно в том сценарии, который стенд и меряет. Grafana открыта через [Traefik](https://github.com/traefik/traefik-helm-chart) 43.3.0 по адресу `grafana.<IP>.sslip.io`, где `IP` — публичный адрес балансировщика Traefik, а `sslip.io` резолвит любое имя с IP внутри в этот IP без делегирования зоны.
+`Для сохранения метрик от redis_exporter` используется [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.100.2. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`. 
 
-Стек не входит в сравнение четырёх вариантов и на их конфигурацию не влияет: он только снимает метрики. Постоянных подов добавляется двадцать два: две реплики оператора, три vmstorage, три vmselect, две vminsert, две реплики VMAgent, VMAlert, Alertmanager, Grafana, две реплики kube-state-metrics, node-exporter на каждом узле (3) и две реплики Traefik. VMAgent и kube-state-metrics стоят в двух репликах с зональным spread (`DoNotSchedule`) и PDB `minAvailable: 1`: отказ зоны уносит одну копию, вторая продолжает сбор. Дубли двух VMAgent схлопывает `dedup.minScrapeInterval: 30s` на vmselect и vmstorage — это значение upstream советует для HA-пары, и оно же покрывает `replicationFactor: 3`. У kube-state-metrics шардинга нет: обе реплики отдают весь набор `kube_*`, поэтому отказ зоны не уносит часть метрик. Дублей при этом нет: при скрейпе снимаются лейблы, которые добавляет скрейпер и которые у реплик разные, — `instance` (адрес пода) и `pod` (имя пода KSM), после чего `dedup.minScrapeInterval: 30s` оставляет одну точку на интервал. Собственные лейблы метрик целы: `pod` у `kube_pod_info` — имя объекта из самого KSM, а `relabelConfigs` правят таргет до чтения метрик. Проверено на стенде: `count by (node) (kube_node_info)` даёт по одной серии на узел, `count(kube_node_info)` = 3, `count(kube_pod_info)` = 147 — столько же подов в кластере; в окне отказа узла `kube_node_info` продолжает приходить по две точки в минуту. В requests это около 1 vCPU и 2,4 ГиБ, а дисков — 34 ГиБ: vmstorage по 10 ГиБ на зону, по 1 ГиБ на кэш vmselect и 1 ГиБ у Grafana. На замерах производительности фоновые скрейпы, Grafana и VMAlert дают дополнительную нагрузку — для чистых замеров стек лучше снять. CRD для Prometheus-совместимых объектов ставит отдельный чарт `prometheus-operator-crds`: оператор VictoriaMetrics по умолчанию конвертирует `ServiceMonitor`, `PodMonitor` и `PrometheusRule` из `monitoring.coreos.com` и без этих CRD пишет ошибки discovery в лог. Обновление CRD самого VMKS включено в values параметром `victoria-metrics-operator.crds.upgrade.enabled: true` вместе с `forceConflicts: true`: Helm не обновляет CRD из каталога `crds/` при `helm upgrade`, а хук-джоба перед install/upgrade прогоняет `kubectl apply --server-side --force-conflicts` по всем CRD чарта. На стенде 2026-12-16 проверено переходом 0.99.1 → 0.100.2: без параметра CRD из каталога `crds/` остаются старыми (нет `vmestimators.operator.victoriametrics.com`), и оператор v0.76 не стартует; с параметром джоба создала недостающий CRD и обновила остальные, после чего оператор запустился.
+Стек не входит в сравнение вариантов и только снимает метрики: 22 постоянных пода, около 1 vCPU, 2,4 ГиБ requests и 34 ГиБ дисков; для чистых замеров его лучше снять. Детали конфигурации — выключенные скрейпы control-plane, лимиты `search.*` и `maxConcurrentInserts`, `dedup.minScrapeInterval: 30s`, HA-пара VMAgent, kube-state-metrics без шардинга, обновление CRD VMKS — в комментариях [helm/victoriametrics/values.yaml](https://github.com/patsevanton/k8s-redis-valkey-lab/blob/main/helm/victoriametrics/values.yaml); CRD для `ServiceMonitor`, `PodMonitor` и `PrometheusRule` ставит `prometheus-operator-crds`.
 
-Скрейпы control-plane в `helm/victoriametrics/values.yaml` выключены (`kubeControllerManager`, `kubeScheduler`, `kubeEtcd` и группы `defaultRules`): у Managed K8s метрики мастера недоступны, и включённые скрейпы давали `ScrapePoolHasNoTargets` и `RecordingRulesNoData` при живом мониторинге. Лимиты `search.*` (одновременные запросы, очередь, число серий, время запроса) и `maxConcurrentInserts` подняты относительно дефолтов: `maxConcurrentRequests: 2` отдаёт 429, как только параллельно с `test_performance` открываются панели Grafana и считает VMAlert.
-
-Traefik нужен ещё и потому, что узлы без публичных IP: `LoadBalancer` получает адрес от Yandex Cloud, а группа безопасности узлов открывает диапазон NodePort (30000–32767) из интернета: Grafana должна быть публичной. Аутентификация у Grafana — только пароль администратора, а API vmselect наружу не выводится: в нём нет аутентификации, а запрос идёт по пути с номером тенанта (`/select/0/prometheus/...`), поэтому разовые запросы делаются `port-forward`'ом.
-
-Под мониторингом стоит `PriorityClass` `vmks-critical` (`monitoring/priority-class.yaml`).
-
-Порядок установки: сначала CRD и PriorityClass, затем Traefik, затем сам стек. Скрейпы и дашборд применяются после вариантов, но могут и раньше: VMPodScrape подхватит поды, когда они появятся.
+В Grafana только пароль администратора; API vmselect наружу не выводится (нет аутентификации), разовые запросы — через `port-forward`. Под стеком `PriorityClass` `vmks-critical` (`monitoring/priority-class.yaml`). Порядок установки: CRD и PriorityClass, затем Traefik, затем стек; скрейпы и дашборд можно и до вариантов — VMPodScrape подхватит поды.
 
 ```bash
 kubectl create namespace vmks
@@ -537,7 +524,7 @@ echo "http://grafana.$IP.sslip.io"
 
 Дашборд `Redis / Valkey lab` появляется автоматически: ConfigMap с меткой `grafana_dashboard=1` подхватывает sidecar Grafana. Панели — доступность `redis_up`, клиентские соединения, память, команды в секунду, смещение репликации, статус AOF и RDB, вытеснения и доля попаданий в keyspace. Те же метрики можно смотреть в vmselect: `redis_up`, `redis_connected_clients`, `redis_memory_used_bytes`, `redis_commands_processed_total`, `redis_master_repl_offset`, `redis_slave_repl_offset`, `redis_aof_last_write_status`, `redis_aof_last_bgrewrite_status`, `redis_rdb_last_bgsave_status`, `redis_evicted_keys_total`, `redis_keyspace_hits_total`, `redis_keyspace_misses_total`.
 
-Скрейпы описаны одним файлом на все четыре варианта. У чартов разные имена сервисов и портов (`exporter`, `http-metrics`, `metrics`), поэтому `VMPodScrape` смотрит на контейнерный порт 9121 по номеру и выбирает поды по тем же меткам, что и e2e: `app.kubernetes.io/instance` у Helm-вариантов и `valkey.io/cluster` у оператора. Подов Sentinel в выборке нет: exporter у них отсутствует.
+Скрейпы — наши собственные объекты в `monitoring/redis-scrapes.yaml`, чарты их не создают. Метрики собираются с подов, а не через Service: у чартов разные имена сервисов и портов (`exporter`, `http-metrics`, `metrics`), а контейнерный порт `redis_exporter` везде один — 9121. Поэтому `VMPodScrape` ищет порт по номеру (`portNumber: 9121`) и выбирает поды по тем же меткам, что и e2e: `app.kubernetes.io/instance` у Helm-вариантов и `valkey.io/cluster` у оператора. Тот же скрейп с подов можно описать объектом `PodMonitor` из `monitoring.coreos.com` — оператор VictoriaMetrics его понимает, — но выбран родной CR VictoriaMetrics. Подов Sentinel в выборке нет: exporter у них отсутствует.
 
 Полный текст `helm/traefik/values.yaml`:
 
@@ -948,7 +935,7 @@ StatefulSet неизменяемы, и `helm upgrade` после правки va
 
 Просмотрены чарты и операторы Redis и Valkey из ArtifactHub и GitHub, которые ставятся на обычный Kubernetes. Отбор механический: вне охвата — Bitnami и форки на его образах, репозиторий в архиве и проекты без коммитов 12 месяцев. Блокером считаются только два случая: нельзя получить нужный образ (зашит `latest` или образ не опубликован) и нельзя установить (несовместимость с Kubernetes 1.35 или коммерческая лицензия). Отдельно из стенда выведен один оператор с неисправленным дефектом — он описан ниже.
 
-Не подходят для обычного кластера [opensuse-valkey](https://build.opensuse.org/package/show/openSUSE:Factory/valkey-image) и [canonical/redis-k8s-operator](https://github.com/canonical/redis-k8s-operator): у первого запись на ArtifactHub ведёт на OBS-пакет образа, второй — Juju-чарм, поэтому `helm install` и `kubectl apply` для них не работают. Иначе обстоит дело с [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) 0.28.0: он выведен из стенда из-за не исправленного upstream дефекта ([issue #1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)) — том под `/node-conf` по умолчанию не монтируется, после пересоздания пода узел стартует одиночным мастером, шард остаётся с `cluster_slots_fail`, а CR продолжает показывать 3/3. Обход `storage.nodeConfVolume: true` работает, но это флаг в CR, а не исправление: 0.28.0 (2026-12-07) — последний релиз, [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) открыт (проверено на 0.28.0 без обхода).
+Не подходят для обычного кластера [opensuse-valkey](https://build.opensuse.org/package/show/openSUSE:Factory/valkey-image) и [canonical/redis-k8s-operator](https://github.com/canonical/redis-k8s-operator): у первого запись на ArtifactHub ведёт на OBS-пакет образа, второй — Juju-чарм, поэтому `helm install` и `kubectl apply` для них не работают. Иначе обстоит дело с [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) 0.28.0: он выведен из стенда из-за не исправленного upstream дефекта ([issue #1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)) — том под `/node-conf` по умолчанию не монтируется, после пересоздания пода узел стартует одиночным мастером, шард остаётся с `cluster_slots_fail`, а CR продолжает показывать 3/3. Обход `storage.nodeConfVolume: true` работает, но это флаг в CR, а не исправление: 0.28.0 (2026-12-07) — последний релиз, [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) открыт.
 
 Ошибка в чарте проект не исключает: если автор принимает исправление, вариант попадает в стенд. Такого исправления сейчас ждут три варианта. У [start-codex/valkey-helm-chart](https://github.com/start-codex/valkey-helm-chart/blob/main/values.yaml) зашит `tag: "latest"` для образа Chainguard — нужен пин по digest или переход на `valkey/valkey` с тегом. В [SAP/redis-operator](https://github.com/SAP/redis-operator/blob/main/pkg/operator/data/charts/redis/values.yaml) и [SAP/valkey-operator](https://github.com/SAP/valkey-operator/blob/main/pkg/operator/data/charts/valkey/values.yaml) встроенные чарты несут `bitnami/redis:7.2.5` и `bitnami/valkey:8.1.2` — нужна возможность переопределить образ в CR, иначе правило «без Bitnami» не выполнить.
 
@@ -967,7 +954,7 @@ StatefulSet неизменяемы, и `helm upgrade` после правки va
 Нет. В прогоне e2e ни один вариант не потерял подтверждённых записей — 0 у всех четырёх. AOF включён везде (`appendonly yes`, `appendfsync everysec`), поэтому при отказе диска или всех копий граница потери — около секунды записей, а не всё с последнего RDB-снимка.
 
 **3. Что происходит при отказе зоны при строгом spread?**  
-Отказ `rc1e`: узел остановлен в 11:15:41, `NotReady` в 11:17:03, instance group пересоздала ВМ, `Ready` в 11:21:46, все поды `Running` в 11:22:47 — около семи минут. Кворум и слоты пережили отказ у всех: у `redis-groundhog2k` мастер в `rc1a` не менялся, кворум 2 из 3; у `redis-cloudpirates` failover на `redis-cloudpirates-0` за ~1 с; у `valkey-official` failover на `valkey-official-2` за ~1 с; у `valkey-operator` реплика в `rc1a` подхватила шард 2 (`slots_fail: 0`, CR `Ready`). Под с зональным PVC на другой узел не переезжает: диск привязан к зоне, замена висит `Pending`, пока узел не вернётся.
+Отказ `rc1e`: `NotReady` наступает через ~1,5 минуты, instance group пересоздаёт ВМ, `Ready` — ещё через ~4,5 минуты, все поды `Running` — через ~6 минут; всего около семи минут. Кворум и слоты пережили отказ у всех: у `redis-groundhog2k` мастер в `rc1a` не менялся, кворум 2 из 3; у `redis-cloudpirates` failover на `redis-cloudpirates-0` за ~1 с; у `valkey-official` failover на `valkey-official-2` за ~1 с; у `valkey-operator` реплика в `rc1a` подхватила шард 2 (`slots_fail: 0`, CR `Ready`). Под с зональным PVC на другой узел не переезжает: диск привязан к зоне, замена висит `Pending`, пока узел не вернётся.
 
 **4. Что даёт плановое обслуживание узла?**  
 Drain упирается в бюджет PDB, а не в потерю данных. На каждом узле 6 подов, 5 вытесняются, на шестом API eviction останавливается: замена пода при строгом spread остаётся `Pending`, `maxUnavailable: 1` израсходован, `kubectl drain` завершается таймаутом 120 с — это метрика `drain_completed`, а не провал. После `uncordon` варианты восстанавливаются за 4,9–15,2 с. Здоровье под `cordon` сохраняют `redis-cloudpirates`, `valkey-official` и `valkey-operator`, а `redis-groundhog2k` — нет на `rc1d` и `rc1e`: его Sentinel помнит старый IP пересозданного пода, считает кворум как 3 из 4 и уходит в `NOQUORUM` после второго вытеснения.
