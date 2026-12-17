@@ -434,7 +434,7 @@ spec:
   # в разных зонах. spread.shard даёт первую, spread.primaries — вторую, а
   # совместить нельзя: CEL разрешает один spread на ось (shard/primaries/pods).
   # Зоны задаёт pinning: zones[(shardIndex + nodeIndex) % 3], при 3 шардах и
-  # 3 зонах shard0: a/d, shard1: d/e, shard2: e/a.
+  # 3 зонах shard0: a/d, shard1: d/f, shard2: f/a.
   # Цена: список зон зашит и снимается только вместе с pinning; под в мёртвой
   # зоне остаётся Pending.
   scheduling:
@@ -447,7 +447,7 @@ spec:
         zones:
           - ru-central1-a
           - ru-central1-d
-          - ru-central1-e
+          - ru-central1-f
 
   exporter:
     enabled: true
