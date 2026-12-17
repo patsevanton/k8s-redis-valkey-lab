@@ -104,16 +104,13 @@ vmcluster:
       # 1ms, но у нас ещё и HA-пара VMAgent, а для неё upstream советует dedup,
       # равный scrapeInterval. Флаг должен совпадать с vmselect, иначе
       # результаты запроса и данные в хранилище расходятся, пока идёт слияние.
+      # Остальные search.* оставлены дефолтными: проверка на стенде (issue
+      # #117) с параллельными запросами дашборда и правил, отказом мастера и
+      # очередью записи не дала 429, таймаутов и OOM. Авторасчёт
+      # search.maxUniqueTimeseries при maxConcurrentRequests=2 даёт 1073741 —
+      # этого хватает и не обходит защиту по памяти.
       extraArgs:
         dedup.minScrapeInterval: 30s
-        # Поиск выполняется на vmstorage, и дефолт search.maxConcurrentRequests=2
-        # отдаёт 429, как только Grafana и vmalert спрашивают параллельно:
-        # стенд гоняет test_performance, и вычисления теряются на ровном месте.
-        # 32 параллельных запроса на три vmstorage — с запасом для стенда
-        # и без выедания CPU у замеров.
-        search.maxConcurrentRequests: "32"
-        search.maxQueueDuration: "30s"
-        search.maxUniqueTimeseries: "1000000"
       # minAvailable: 2 не даёт drain унести кворум: вытесняется одна
       # vmstorage, вторая копия данных остаётся доступной.
       podDisruptionBudget:
@@ -167,18 +164,12 @@ vmcluster:
       # dedup, равный scrapeInterval: 30s оставляет одну точку на серию за
       # интервал и не склеивает соседние скрейпы, потому что они разнесены
       # ровно на те же 30s.
-      # search.* на vmselect повторяют лимиты vmstorage: если слои расходятся,
-      # тяжёлый запрос режется на одном из них и цифры не совпадают.
-      # maxQueryDuration 300s вместо дефолтных 30s: панели Grafana смотрят
-      # неделю истории, и дефолт обрывает тяжёлый запрос на середине.
+      # search.* оставлены дефолтными: запросы панелей и правил за неделю на
+      # этом стенде укладываются в 30s, очередь 10s и лимит меток 5s, а
+      # maxConcurrentRequests=2 справляется с параллельными запросами без
+      # 429 и таймаутов (issue #117).
       extraArgs:
         dedup.minScrapeInterval: 30s
-        search.maxConcurrentRequests: "32"
-        search.maxQueueDuration: "30s"
-        search.maxQueryDuration: 300s
-        search.maxLabelsAPIDuration: 120s
-        search.maxUniqueTimeseries: "1000000"
-        search.maxWorkersPerQuery: "4"
       # Кэш запросов на отдельном диске: у чарта по умолчанию 2 ГиБ без класса,
       # то есть HDD. Для кэша хватает 1 ГиБ на SSD, как у остальных PVC.
       storage:
@@ -211,14 +202,11 @@ vmcluster:
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: vminsert
-      # maxConcurrentInserts задан явно: Go выставляет GOMAXPROCS по cgroup-лимиту
-      # CPU, а дефолт очереди вставки считается от него. При лимите 200m очередь
-      # получается крошечной, и всплеск записи после failover (полная
-      # перезапись AOF у нескольких подов сразу) упирается в неё. 32 вставки
-      # и минута очереди переживают этот всплеск без потери точек.
-      extraArgs:
-        maxConcurrentInserts: "32"
-        insert.maxQueueDuration: "1m"
+      # insert.* оставлены дефолтными: maxConcurrentInserts=2 и очередь 1m
+      # на этой нагрузке переживают скрейпы и отказ мастера без таймаутов и
+      # потерь точек (issue #117). Лимит достигался, но запись встаёт в
+      # очередь, а не отбрасывается.
+      # extraArgs не задаём.
       resources:
         requests:
           cpu: 50m

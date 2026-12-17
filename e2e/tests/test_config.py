@@ -139,9 +139,13 @@ class _HelmRecorder:
 
     def __init__(self) -> None:
         self.helm_calls: list[tuple[str, ...]] = []
+        self.ensured_namespaces: list[str] = []
 
     def helm(self, *argv: str) -> None:
         self.helm_calls.append(argv)
+
+    def ensure_namespace(self, namespace: str) -> None:
+        self.ensured_namespaces.append(namespace)
 
     def apply(self, _path: str) -> None:
         pass
@@ -164,3 +168,51 @@ def test_install_passes_values_file_to_helm(name: str) -> None:
         assert argv[:4] == ("upgrade", "--install", SPECS[name].release, argv[3])
         assert "-f" in argv, f"{name}: в helm install нет -f"
         assert argv[argv.index("-f") + 1].endswith("values.yaml"), f"{name}: {argv}"
+    if SPECS[name].cr_file is not None:
+        # Чарт оператора ставится в общий namespace, а CR — в namespace
+        # копии; для копий b его никто, кроме адаптера, не создаёт.
+        assert kube.ensured_namespaces == [SPECS[name].namespace], name
+
+
+def test_redis_scrapes_cover_copies_in_any_namespace() -> None:
+    """Вторая копия в <namespace>-b тоже скрейпится: серии различает namespace.
+
+    Фиксированный matchNames терял бы копию `b` из test_coexistence. any: true
+    выбирает поды по меткам в любом namespace, а дублей одной серии нет:
+    лейблы namespace и pod входят в набор лейблов серии.
+    """
+
+    docs = [
+        doc
+        for doc in yaml.safe_load_all(
+            (REPO_ROOT / "monitoring" / "redis-scrapes.yaml").read_text(encoding="utf-8")
+        )
+        if isinstance(doc, dict)
+    ]
+    assert len(docs) == 4
+    for doc in docs:
+        selector = doc["spec"]["namespaceSelector"]
+        assert selector == {"any": True}, f"{doc['metadata']['name']}: {selector}"
+
+
+def test_dashboard_distinguishes_namespaces() -> None:
+    """Панели дашборда не склеивают копии из разных namespace в одну серию."""
+
+    import json
+
+    docs = list(
+        yaml.safe_load_all(
+            (REPO_ROOT / "monitoring" / "grafana-dashboard.yaml").read_text(encoding="utf-8")
+        )
+    )
+    dashboard = json.loads(docs[0]["data"]["redis-valkey.json"])
+    targets = [
+        target
+        for panel in dashboard["panels"]
+        for target in panel.get("targets", [])
+    ]
+    assert targets
+    for target in targets:
+        legend = target.get("legendFormat", "")
+        assert "{{namespace}}" in legend and "{{pod}}" in legend, legend
+        assert "by (instance)" not in target.get("expr", ""), target["expr"]

@@ -466,7 +466,9 @@ spec:
 
 `Для сохранения метрик от redis_exporter` используется [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.100.2. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`. 
 
-Стек не входит в сравнение вариантов и только снимает метрики: 22 постоянных пода, около 1 vCPU, 2,4 ГиБ requests и 34 ГиБ дисков; для чистых замеров его лучше снять. Детали конфигурации — выключенные скрейпы control-plane, лимиты `search.*` и `maxConcurrentInserts`, `dedup.minScrapeInterval: 30s`, HA-пара VMAgent, kube-state-metrics без шардинга, обновление CRD VMKS — в комментариях [helm/victoriametrics/values.yaml](https://github.com/patsevanton/k8s-redis-valkey-lab/blob/main/helm/victoriametrics/values.yaml); CRD для `ServiceMonitor`, `PodMonitor` и `PrometheusRule` ставит `prometheus-operator-crds`.
+Стек не входит в сравнение вариантов и только снимает метрики: 22 постоянных пода, около 1 vCPU, 2,4 ГиБ requests и 34 ГиБ дисков; для чистых замеров его лучше снять. Детали конфигурации — выключенные скрейпы control-plane, `dedup.minScrapeInterval: 30s`, HA-пара VMAgent, kube-state-metrics без шардинга, обновление CRD VMKS — в комментариях [helm/victoriametrics/values.yaml](https://github.com/patsevanton/k8s-redis-valkey-lab/blob/main/helm/victoriametrics/values.yaml); CRD для `ServiceMonitor`, `PodMonitor` и `PrometheusRule` ставит `prometheus-operator-crds`.
+
+Остальные `search.*` и `insert.*` оставлены дефолтными после проверки на стенде (issue #117): под параллельными запросами панелей дашборда и правил vmalert за 30 минут и неделю, а также при отказе мастера дефолтные `search.maxConcurrentRequests=2`, `search.maxQueueDuration=10s`, `search.maxQueryDuration=30s`, `search.maxLabelsAPIDuration=5s`, `search.maxWorkersPerQuery=1` и `maxConcurrentInserts=2` не дали 429, таймаутов и OOM. `search.maxUniqueTimeseries` на vmstorage считается автоматически и при `maxConcurrentRequests=2` равен 1073741; явный миллион обходил бы защиту по памяти. Лимит вставки на vminsert достигался на скрейпах, но запись вставала в дефолтную минуту очереди: `vm_concurrent_insert_limit_timeout_total` остался нулём, точки не потерялись.
 
 В Grafana только пароль администратора; API vmselect наружу не выводится (нет аутентификации), разовые запросы — через `port-forward`. Под стеком `PriorityClass` `vmks-critical` (`monitoring/priority-class.yaml`). Порядок установки: CRD и PriorityClass, затем Traefik, затем стек; скрейпы и дашборд можно и до вариантов — VMPodScrape подхватит поды.
 
@@ -510,7 +512,7 @@ kubectl -n vmks get vmpodscrape
 POD=$(kubectl -n vmks get pod -l app.kubernetes.io/name=vmselect -o jsonpath='{.items[0].metadata.name}')
 kubectl -n vmks port-forward "pod/$POD" 8481:8481 &
 curl -s "http://127.0.0.1:8481/select/0/prometheus/api/v1/query?query=redis_up" \
-  | jq -r '.data.result[] | "\(.metric.instance) \(.value[1])"'
+  | jq -r '.data.result[] | "\(.metric.namespace)/\(.metric.pod) \(.value[1])"'
 ```
 
 Вход в Grafana. Логин — `admin`, пароль чарт генерирует в Secret:
@@ -520,9 +522,9 @@ kubectl -n vmks get secret vmks-grafana -o jsonpath='{.data.admin-password}' | b
 echo "http://grafana.$IP.sslip.io"
 ```
 
-Дашборд `Redis / Valkey lab` появляется автоматически: ConfigMap с меткой `grafana_dashboard=1` подхватывает sidecar Grafana. Панели — доступность `redis_up`, клиентские соединения, память, команды в секунду, смещение репликации, статус AOF и RDB, вытеснения и доля попаданий в keyspace. Те же метрики можно смотреть в vmselect: `redis_up`, `redis_connected_clients`, `redis_memory_used_bytes`, `redis_commands_processed_total`, `redis_master_repl_offset`, `redis_slave_repl_offset`, `redis_aof_last_write_status`, `redis_aof_last_bgrewrite_status`, `redis_rdb_last_bgsave_status`, `redis_evicted_keys_total`, `redis_keyspace_hits_total`, `redis_keyspace_misses_total`.
+Дашборд `Redis / Valkey lab` появляется автоматически: ConfigMap с меткой `grafana_dashboard=1` подхватывает sidecar Grafana. Панели — доступность `redis_up`, клиентские соединения, память, команды в секунду, смещение репликации, статус AOF и RDB, вытеснения и доля попаданий в keyspace. В легендах серии подписаны `{{namespace}}/{{pod}}`, а агрегаты считаются `sum by (namespace, pod)`: копии одного варианта в разных namespace не склеиваются. Те же метрики можно смотреть в vmselect: `redis_up`, `redis_connected_clients`, `redis_memory_used_bytes`, `redis_commands_processed_total`, `redis_master_repl_offset`, `redis_slave_repl_offset`, `redis_aof_last_write_status`, `redis_aof_last_bgrewrite_status`, `redis_rdb_last_bgsave_status`, `redis_evicted_keys_total`, `redis_keyspace_hits_total`, `redis_keyspace_misses_total`.
 
-Скрейпы — наши собственные объекты в `monitoring/redis-scrapes.yaml`, чарты их не создают. Метрики собираются с подов, а не через Service: у чартов разные имена сервисов и портов (`exporter`, `http-metrics`, `metrics`), а контейнерный порт `redis_exporter` везде один — 9121. Поэтому `VMPodScrape` ищет порт по номеру (`portNumber: 9121`) и выбирает поды по тем же меткам, что и e2e: `app.kubernetes.io/instance` у Helm-вариантов и `valkey.io/cluster` у оператора. Тот же скрейп с подов можно описать объектом `PodMonitor` из `monitoring.coreos.com` — оператор VictoriaMetrics его понимает, — но выбран родной CR VictoriaMetrics. Подов Sentinel в выборке нет: exporter у них отсутствует.
+Скрейпы — наши собственные объекты в `monitoring/redis-scrapes.yaml`, чарты их не создают. Метрики собираются с подов, а не через Service: у чартов разные имена сервисов и портов (`exporter`, `http-metrics`, `metrics`), а контейнерный порт `redis_exporter` везде один — 9121. Поэтому `VMPodScrape` ищет порт по номеру (`portNumber: 9121`) и выбирает поды по тем же меткам, что и e2e: `app.kubernetes.io/instance` у Helm-вариантов и `valkey.io/cluster` у оператора. `namespaceSelector.any: true` берёт поды во всех namespace: копия `test_coexistence` в `<namespace>-b` тоже скрейпится, а серии различаются лейблами `namespace` и `pod`, без дублей. Тот же скрейп с подов можно описать объектом `PodMonitor` из `monitoring.coreos.com` — оператор VictoriaMetrics его понимает, — но выбран родной CR VictoriaMetrics. Подов Sentinel в выборке нет: exporter у них отсутствует.
 
 Полный текст `helm/traefik/values.yaml`:
 
@@ -719,8 +721,13 @@ CloudPirates 0.42.7, официальный чарт Valkey 1.1.1, операт�
 поды данных стоят в трёх зонах (у кластера — мастера), маркерный ключ из `a`
 не виден в `b`, хеш-теги копий (`{lab-a}`, `{lab-b}`) попадают в разные слоты,
 а отказ мастера `a` не меняет мастер `b`, не рвёт запись в `b` и не трогает
-ключи `b`. Общая посадка копий на одни узлы записывается в отчёт, но ошибкой
-не считается.
+ключи `b`. Метрики обеих копий приходят в VictoriaMetrics по одной серии на
+под (`redis_up`, `redis_connected_clients`, `count by (namespace, pod)`) без
+дублей и лишних серий. После проверки копия `b` удаляется автоматически:
+Helm-релизы и CR снимаются, namespace `<namespace>-b` удаляется, после чего
+сценарий ждёт исчезновения PVC и PV и проверяет, что копия `a` с маркером жива.
+Общий оператор `valkey-operator` при этом остаётся. Общая посадка копий на
+одни узлы записывается в отчёт, но ошибкой не считается.
 
 Ёмкость здесь упирается в квоту: восемь копий — это 30 PVC по 40 ГиБ, около
 1,2 ТиБ. Квота SSD в Yandex Cloud считается по зонам (400 ГиБ на зону), и
@@ -1025,6 +1032,10 @@ Yandex Cloud вместе с сетью создаёт группу безопа
 
 - [#78](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/78) — воспроизведение дефекта OT-оператора на стенде, заменяет [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6): после отказа мастера пересозданный под не возвращается в кластер. На 0.28.0 не исправлено; логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978). Вариант выведен из стенда до появления upstream-исправления, повторить можно только после opt-in для `NODE_CONF_DIR`.
 - [#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) — `redis-groundhog2k`: после смены IP пода Sentinel помнит старый адрес, порог кворума растёт, и второй вытесненный под уже не переживается (`NOQUORUM`). Заменяет [#73](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/73); на чарте 2.5.4 кворум возвращает только `SENTINEL RESET`.
-- [#93](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/93) — мониторинг: в `helm/victoriametrics/values.yaml` control-plane и группы `defaultRules` выключены, `search.maxConcurrentRequests=32`, `maxConcurrentInserts=32`, лимиты серий и времени запроса рассчитаны под недельное хранение.
+- [#93](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/93) — мониторинг: в `helm/victoriametrics/values.yaml` control-plane и группы `defaultRules` выключены; после проверки #117 `search.*` и `insert.*` возвращены к дефолтам, оставлен только `dedup.minScrapeInterval: 30s`.
+- [#101](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/101) — проверка обновления CRD: у VMKS параметра `victoria-metrics-operator.crds.upgrade` в values достаточно (хук применяет CRD), у `valkey-operator` такого параметра нет и CRD обновляются вручную; проверено на переходе VMKS 0.99.1 → 0.100.2 и valkey-operator 0.9.0 → 0.10.1.
+- [#109](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/109) — уточнена длительность NOQUORUM Sentinel у CloudPirates: кворум 1 из 3 примерно на полторы минуты по замеру 2026-11-29; формулировки исправлены в README и `helm/redis-cloudpirates/values.yaml`.
+- [#114](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/114) — `test_coexistence` проверяет метрики обеих копий без дублей (`redis_up`, `redis_connected_clients`, `count by (namespace, pod)`), а после прогона сам удаляет копию `b` вместе с namespace, PVC и PV; `VMPodScrape` собирает поды во всех namespace, дашборд различает серии по `namespace/pod`. Проверено на `redis-cloudpirates` и `valkey-operator`.
+- [#117](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/117) — `extraArgs` VMCluster сокращены до `dedup.minScrapeInterval: 30s`: дефолтные лимиты поиска и вставки проверены на стенде под параллельными запросами панелей и правил и при отказе мастера, без 429, таймаутов и OOM.
 - [#88](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/88) — полный набор профилей `test_performance` на `valkey-official` и `redis-groundhog2k`: все четыре варианта покрывают девять профилей.
 - [#90](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/90) — e2e: две копии каждого варианта в разных namespace, по 8 установок и около 960 ГиБ PVC. Не реализовано: упирается в квоту дисков и многочасовой прогон, отдельная веха в `e2e/DESIGN.md`.
