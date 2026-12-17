@@ -16,26 +16,26 @@ variable "cluster_name" {
 }
 
 variable "zone" {
-  description = "Зона доступности мастер-узла. Допустимы только рабочие зоны ru-central1-a, -d и -e; rc1b и rc1k недоступны, rc1f без квоты."
+  description = "Зона доступности мастер-узла. Допустимы рабочие зоны ru-central1-a, -d и -f; rc1b и rc1k недоступны."
   type        = string
   default     = "ru-central1-d"
 
   validation {
-    condition     = contains(["ru-central1-a", "ru-central1-d", "ru-central1-e"], var.zone)
-    error_message = "Допустимы только ru-central1-a, ru-central1-d и ru-central1-e."
+    condition     = contains(["ru-central1-a", "ru-central1-d", "ru-central1-f"], var.zone)
+    error_message = "Допустимы только ru-central1-a, ru-central1-d и ru-central1-f."
   }
 }
 
-# Порядок зон задаёт и CIDR подсетей (index + 1), поэтому ru-central1-d и
-# ru-central1-a оставлены на своих местах: иначе подсети пересоздадутся.
+# Порядок зон задаёт и CIDR подсетей (index + 1), поэтому ru-central1-a и
+# ru-central1-d оставлены на своих местах: иначе подсети пересоздадутся.
 variable "node_zones" {
-  description = "Зоны доступности для групп узлов. Три зоны дают по узлу в каждой и проверку отказа любой зоны. Стенд создаётся только в рабочих зонах a, d и e: b и k недоступны, f без квоты."
+  description = "Зоны доступности для групп узлов. Три зоны дают по узлу в каждой и проверку отказа любой зоны. Стенд создаётся в рабочих зонах a, d и f: b и k недоступны."
   type        = list(string)
-  default     = ["ru-central1-d", "ru-central1-a", "ru-central1-e"]
+  default     = ["ru-central1-a", "ru-central1-d", "ru-central1-f"]
 
   validation {
-    condition     = length(var.node_zones) > 0 && alltrue([for z in var.node_zones : contains(["ru-central1-a", "ru-central1-d", "ru-central1-e"], z)])
-    error_message = "Перечислите зоны из набора ru-central1-a, -d, -e."
+    condition     = length(var.node_zones) > 0 && alltrue([for z in var.node_zones : contains(["ru-central1-a", "ru-central1-d", "ru-central1-f"], z)])
+    error_message = "Перечислите зоны из набора ru-central1-a, -d, -f."
   }
 }
 

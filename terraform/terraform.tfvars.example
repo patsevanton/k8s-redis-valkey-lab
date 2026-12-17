@@ -5,9 +5,8 @@
 
 cluster_name       = "redis-valkey-lab"
 zone               = "ru-central1-d"
-# Стенд создаётся только в рабочих зонах a, d и e: b и k недоступны,
-# f без квоты.
-node_zones         = ["ru-central1-d", "ru-central1-a", "ru-central1-e"]
+# Стенд создаётся в рабочих зонах a, d и f: b и k недоступны.
+node_zones         = ["ru-central1-a", "ru-central1-d", "ru-central1-f"]
 kubernetes_version = "1.35"
 node_count         = 6
 node_preemptible   = true
