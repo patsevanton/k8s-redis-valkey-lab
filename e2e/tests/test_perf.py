@@ -103,12 +103,12 @@ def test_aggregate_empty() -> None:
 
 
 def test_client_zone_is_never_the_target_zone() -> None:
-    zones = ["ru-central1-a", "ru-central1-d", "ru-central1-e"]
+    zones = ["ru-central1-a", "ru-central1-d", "ru-central1-f"]
     chosen = {zone: client_zone_for(zone, zones) for zone in zones}
     assert chosen == {
         "ru-central1-a": "ru-central1-d",
-        "ru-central1-d": "ru-central1-e",
-        "ru-central1-e": "ru-central1-a",
+        "ru-central1-d": "ru-central1-f",
+        "ru-central1-f": "ru-central1-a",
     }
     assert all(zone != client for zone, client in chosen.items())
 
@@ -187,7 +187,7 @@ def test_saturation_clients_avoid_target_zone_and_cycle() -> None:
     pods = {
         "ru-central1-a": "redis-benchmark-0",
         "ru-central1-d": "redis-benchmark-1",
-        "ru-central1-e": "redis-benchmark-2",
+        "ru-central1-f": "redis-benchmark-2",
     }
     selected = saturation_clients("ru-central1-a", pods, 2)
     assert selected[0] == "redis-benchmark-1"

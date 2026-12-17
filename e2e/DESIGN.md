@@ -278,7 +278,7 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
 ```json
 "dns_matrix": [
   {
-    "core_dns_replicas": 3, "core_dns_zones": ["a", "d", "e"],
+    "core_dns_replicas": 3, "core_dns_zones": ["a", "d", "f"],
     "node_local_dns": false, "killed_zone": "a", "outage": "zone",
     "valid": true,
     "variants": {

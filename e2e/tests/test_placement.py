@@ -12,7 +12,7 @@ def test_sentinel_accepts_one_pod_per_zone() -> None:
     placement = [
         Placement("redis-0", "a", "master"),
         Placement("redis-1", "d", "replica"),
-        Placement("redis-2", "e", "replica"),
+        Placement("redis-2", "f", "replica"),
     ]
     assert zone_spread_errors(placement, kind="sentinel") == []
 
@@ -33,8 +33,8 @@ def test_cluster_checks_masters_not_replicas() -> None:
         Placement("follower-0", "a", "replica"),
         Placement("leader-1", "d", "master"),
         Placement("follower-1", "d", "replica"),
-        Placement("leader-2", "e", "master"),
-        Placement("follower-2", "e", "replica"),
+        Placement("leader-2", "f", "master"),
+        Placement("follower-2", "f", "replica"),
     ]
     assert zone_spread_errors(placement, kind="cluster") == []
 
