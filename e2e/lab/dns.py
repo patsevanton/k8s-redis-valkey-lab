@@ -10,6 +10,7 @@ DNS-матрица меряет не вариант, а платформу: ск
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import threading
 import time
@@ -189,14 +190,44 @@ class NodeLocalDns:
             raise LabError(f"{NODELOCAL_MANIFEST_ENV}={raw}: файла нет")
         return path
 
+    def _cluster_domain(self) -> str:
+        """Домен кластера из Corefile CoreDNS; по умолчанию cluster.local.
+
+        `__PILLAR__CLUSTER__DNS__` и `__PILLAR__UPSTREAM__SERVERS__` подставляет
+        сам node-cache при старте, а `__PILLAR__DNS__DOMAIN__` — нет: с
+        необработанным плейсхолдером Corefile невалиден и под не поднимается.
+        """
+
+        try:
+            configmap = self.kube.get_object("configmap", "coredns", namespace=KUBE_SYSTEM)
+        except LabError:
+            return "cluster.local"
+        corefile = str((configmap.get("data") or {}).get("Corefile", ""))
+        match = re.search(r"^\s*kubernetes\s+([^\s{]+)", corefile, re.MULTILINE)
+        return match.group(1) if match else "cluster.local"
+
     def _render(self, path: Path) -> str:
         service = self.kube.get_object("service", "kube-dns", namespace=KUBE_SYSTEM)
         cluster_ip = service.get("spec", {}).get("clusterIP", "")
         if not cluster_ip:
             raise LabError("у сервиса kube-dns нет clusterIP: подставлять в манифест нечего")
         text = path.read_text(encoding="utf-8")
-        return text.replace("__PILLAR__LOCAL__DNS__", NODELOCAL_DNS_IP).replace(
-            "__PILLAR__DNS__SERVER__", cluster_ip
+        # Managed K8s удаляет DaemonSet NodeLocal DNSCache с метками
+        # `addonmanager.kubernetes.io/mode: Reconcile` или
+        # `kubernetes.io/cluster-service: "true"`: поды успевают подняться и
+        # через 10–20 с гасятся. NodeLocal в стенде ставится вручную, поэтому
+        # обе метки убираем.
+        text = re.sub(
+            r"^[ \t]*(?:addonmanager\.kubernetes\.io/mode|kubernetes\.io/cluster-service):"
+            r"[^\n]*(?:\n|$)",
+            "",
+            text,
+            flags=re.MULTILINE,
+        )
+        return (
+            text.replace("__PILLAR__LOCAL__DNS__", NODELOCAL_DNS_IP)
+            .replace("__PILLAR__DNS__SERVER__", cluster_ip)
+            .replace("__PILLAR__DNS__DOMAIN__", self._cluster_domain())
         )
 
     def set_enabled(self, enabled: bool) -> None:
@@ -205,6 +236,7 @@ class NodeLocalDns:
         if enabled == self.installed():
             return
         rendered = self._render(self.manifest_path())
+        kube_system = self.kube.with_namespace(KUBE_SYSTEM)
         with tempfile.NamedTemporaryFile(
             "w", suffix=".yaml", delete=False, encoding="utf-8"
         ) as handle:
@@ -212,10 +244,13 @@ class NodeLocalDns:
             temp = Path(handle.name)
         try:
             if enabled:
-                self.kube.apply(str(temp))
-                self.kube.wait_pods_ready(NODELOCAL_SELECTOR, timeout_s=180, namespace=KUBE_SYSTEM)
+                # Манифест создаёт объекты в kube-system, а Kube варианта
+                # привязан к namespace стенда: `kubectl -n redis-valkey-lab
+                # apply` отвергает объекты с чужим namespace.
+                kube_system.apply(str(temp))
+                kube_system.wait_pods_ready(NODELOCAL_SELECTOR, timeout_s=180)
             else:
-                self.kube.delete_file(str(temp))
+                kube_system.delete_file(str(temp))
                 self._wait_absent()
         finally:
             temp.unlink(missing_ok=True)

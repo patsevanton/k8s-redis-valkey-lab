@@ -101,10 +101,21 @@ def _zone(kube: Kube, node: str) -> str:
     return kube.node_zones().get(node, "") if node else ""
 
 
-def _node_with_coredns(coredns: CoreDns) -> str:
-    for pod in coredns.pods():
-        if pod.node:
+def _node_with_coredns(coredns: CoreDns, avoid: set[str] | None = None) -> str:
+    """Узел с репликой CoreDNS; по возможности без подов groundhog2k.
+
+    У groundhog2k известный дефект: после пересоздания пода Sentinel помнит
+    старый IP и уходит в `NOQUORUM` (#77). Ячейка меряет DNS-окно, поэтому
+    не останавливаем узел с его подом, если есть другой узел с CoreDNS.
+    """
+
+    pods = [pod for pod in coredns.pods() if pod.node]
+    avoid = avoid or set()
+    for pod in pods:
+        if pod.node not in avoid:
             return pod.node
+    for pod in pods:
+        return pod.node
     raise LabError("не нашёл под CoreDNS с узлом: останавливать нечего")
 
 
@@ -282,7 +293,14 @@ def _run_cell(
         coredns.set_replicas(CORE_DNS_REPLICAS)
         state = coredns.wait_replicas(CORE_DNS_REPLICAS)
         if outage == "zone":
-            stopped_node = _node_with_coredns(coredns)
+            avoid = {
+                pod.node
+                for variant in variants
+                if variant.name == "redis-groundhog2k"
+                for pod in variant.pods()
+                if pod.node
+            }
+            stopped_node = _node_with_coredns(coredns, avoid=avoid)
         node_local.set_enabled(node_local_dns)
         valid = state.matches(CORE_DNS_REPLICAS) and node_local.installed() == node_local_dns
         cell = report.add_dns_cell(
@@ -297,6 +315,15 @@ def _run_cell(
         if restart_needed:
             for variant in variants:
                 _restart_data_pods(variant)
+
+        # Managed K8s может удалить DaemonSet NodeLocal DNSCache через 10–20 с
+        # после apply. Перепроверяем после рестарта подов, чтобы не мерить
+        # обычный CoreDNS под видом ячейки с NodeLocal.
+        if node_local.installed() != node_local_dns:
+            raise LabError(
+                f"состояние NodeLocal DNSCache изменилось: ожидали {node_local_dns}, "
+                f"получили {node_local.installed()}"
+            )
 
         for variant in variants:
             targets = {target.pod: target for target in variant.sentinel_targets()}
@@ -374,7 +401,7 @@ def _run_cell(
 
 
 @pytest.mark.parametrize(
-    "node_local_dns", NODE_LOCAL_CELLS, ids=["без-node-local", "с-node-local"]
+    "node_local_dns", NODE_LOCAL_CELLS, ids=["plain", "nodelocal"]
 )
 @pytest.mark.parametrize("outage", OUTAGE_MODES, ids=["dns", "zone"])
 def test_dns_matrix(
