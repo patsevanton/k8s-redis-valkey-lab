@@ -681,31 +681,22 @@ kubectl exec -n redis-valkey-lab \
 
 ### DNS-матрица: NodeLocal DNSCache
 
-Замер 2026-12-18 на стенде A/D/F: шесть узлов 2 vCPU / 8 ГиБ, Kubernetes 1.35.1, CoreDNS три реплики в зонах `ru-central1-a`, `ru-central1-d`, `ru-central1-f`, `kube-dns-autoscaler` на время ячейки остановлен. NodeLocal DNSCache 1.26.4 ставился официальным манифестом (`E2E_NODELOCALDNS_MANIFEST`) в `kube-system`, из манифеста убраны метки `addonmanager.kubernetes.io/mode: Reconcile` и `kubernetes.io/cluster-service: "true"`: Managed K8s удаляет с ними DaemonSet через 10–20 с после старта. Ячейки `dns` и `zone` прогнаны с NodeLocal и без него; в обоих случаях ставились `redis-cloudpirates`, `valkey-official` и контрольный `redis-groundhog2k`. Окно — от первого отказа пробы Sentinel до восстановления, кворум — минимум `SENTINEL ckquorum`.
+Повторный замер 2026-12-18 на `main` (`eba8c28`), стенд A/D/F: шесть узлов 2 vCPU / 8 ГиБ, Kubernetes 1.35.1, CoreDNS три реплики в зонах `ru-central1-a`, `ru-central1-d`, `ru-central1-f`, `kube-dns-autoscaler` на время ячейки остановлен. NodeLocal DNSCache 1.26.4 ставился официальным манифестом (`E2E_NODELOCALDNS_MANIFEST`) в `kube-system`, из манифеста убраны метки `addonmanager.kubernetes.io/mode: Reconcile` и `kubernetes.io/cluster-service: "true"`: Managed K8s удаляет с ними DaemonSet через 10–20 с после старта. Ячейки `dns` и `zone` прогнаны с NodeLocal и без него только для `redis-cloudpirates`. Окно — от первого отказа пробы Sentinel до восстановления, кворум — минимум `SENTINEL ckquorum`.
 
-| Отказ | NodeLocal | Вариант | DNS-окно, с | Кворум min | Переключение, с |
-| --- | --- | --- | ---: | ---: | ---: |
-| `dns`: CoreDNS `scale 0` на 180 с | выкл | `redis-cloudpirates` | 213,9 | 3 | — |
-| `dns`: CoreDNS `scale 0` на 180 с | выкл | `valkey-official` | 210,6 | 2 | — |
-| `dns`: CoreDNS `scale 0` на 180 с | выкл | `redis-groundhog2k` | 0,0 | 3 | — |
-| `dns`: CoreDNS `scale 0` на 180 с | вкл | `redis-cloudpirates` | 216,0 | 3 | — |
-| `dns`: CoreDNS `scale 0` на 180 с | вкл | `valkey-official` | 214,0 | 2 | — |
-| `dns`: CoreDNS `scale 0` на 180 с | вкл | `redis-groundhog2k` | 0,0 | 3 | — |
-| `zone`: остановлен узел с репликой CoreDNS | выкл | `redis-cloudpirates` | 162,7 | 2 | — |
-| `zone`: остановлен узел с репликой CoreDNS | выкл | `valkey-official` | 155,8 | 1 | — |
-| `zone`: остановлен узел с репликой CoreDNS | выкл | `redis-groundhog2k` | 0,0 | 3 | — |
-| `zone`: остановлен узел с репликой CoreDNS | вкл | `redis-cloudpirates` | 21,5 | 1 | — |
-| `zone`: остановлен узел с репликой CoreDNS | вкл | `valkey-official` | 123,8 | 2 | 7,3 |
-| `zone`: остановлен узел с репликой CoreDNS | вкл | `redis-groundhog2k` | 0,0 | 3 | — |
+| Отказ | NodeLocal | DNS-окно, с | Кворум min |
+| --- | --- | ---: | ---: |
+| `dns`: CoreDNS `scale 0` на 180 с | выкл | 213,1 | 3 |
+| `dns`: CoreDNS `scale 0` на 180 с | вкл | 212,5 | 3 |
+| `zone`: остановлен узел с репликой CoreDNS | выкл | 70,2 | 1 |
+| `zone`: остановлен узел с репликой CoreDNS | вкл | 11,3 | 1 |
 
-Все четыре ячейки действительны: по три реплики CoreDNS в трёх зонах, у ячеек с NodeLocal поды `k8s-app=node-local-dns` стояли в `kube-system` до и во время замера, до ячейки NodeLocal был выключен. В ячейке `zone` без NodeLocal остановлен узел в `ru-central1-d`, с NodeLocal — в `ru-central1-f`; сценарий выбирает узел с репликой CoreDNS в обход узлов с подами `redis-groundhog2k`, чтобы не смешивать DNS-замер с известным дефектом Sentinel groundhog2k (#77).
+Все четыре ячейки действительны: по три готовые реплики CoreDNS в трёх зонах, у ячеек с NodeLocal поды `k8s-app=node-local-dns` стояли в `kube-system` до и во время замера, до ячейки NodeLocal был выключен. В ячейке `zone` без NodeLocal остановлен узел `rc1a-redis-icod`, с NodeLocal — `rc1f-redis-igik`. Перед остановкой узла сценарий ждёт `Ready` всех реплик CoreDNS: без этого новая реплика не успевала попасть в Endpoints сервиса `kube-dns`, и окно получалось нулевым.
 
 **Выводы.**
 
-- При полном отказе CoreDNS NodeLocal DNSCache окно не сокращает: 213,9 → 216,0 с у `redis-cloudpirates` и 210,6 → 214,0 с у `valkey-official`. NodeLocal — кэш перед тем же `kube-dns`: пока запись в кэше жива, ответ берётся локально, но на промахе или после истечения TTL запрос уходит в CoreDNS, который в этой ячейке погашен, и снова висит на мёртвом адресе. Модель из `e2e/DESIGN.md` о падении окна до единиц секунд при 2+ репликах CoreDNS на стенде не подтвердилась.
-- При остановке узла с репликой CoreDNS единичный замер с NodeLocal дал меньшее окно у `redis-cloudpirates` (162,7 → 21,5 с) и `valkey-official` (155,8 → 123,8 с, переключение 7,3 с), но это один прогон на другом узле и другой зоне; кворум `redis-cloudpirates` с NodeLocal всё равно просел до 1 из 3, у `valkey-official` окно осталось больше двух минут. Стабильного сокращения до единичных секунд и сохранения кворума включение кэша не гарантирует.
+- При полном отказе CoreDNS NodeLocal DNSCache окно не сокращает: 213,1 → 212,5 с у `redis-cloudpirates`, кворум 3 из 3 в обеих ячейках. NodeLocal — кэш перед тем же `kube-dns`: пока запись в кэше жива, ответ берётся локально, но на промахе или после истечения TTL запрос уходит в CoreDNS, который в этой ячейке погашен, и снова висит на мёртвом адресе. Модель из `e2e/DESIGN.md` о падении окна до единиц секунд при 2+ репликах CoreDNS на стенде не подтвердилась.
+- При остановке узла с репликой CoreDNS единичный замер с NodeLocal дал меньшее окно у `redis-cloudpirates` (70,2 → 11,3 с), но узлы и зоны разные, а кворум в обеих ячейках просел до 1 из 3. В прошлом прогоне было 162,7 → 21,5 с, в повторном — 70,2 → 11,3 с: цифры зависят от узла и зоны, стабильного сокращения до единичных секунд и сохранения кворума включение кэша не гарантирует.
 - `dnsConfig` в `helm/redis-cloudpirates/values.yaml` (`timeout: 1`, `attempts: 2`, `ndots: 2`) при включённом NodeLocal остаётся нужен: кэш не убирает зависание `getaddrinfo` на мёртвом адресе и перебор search-доменов для коротких имён. Он ограничивает худший случай одного запроса, а окно при отказе DNS всё равно определяется тем, когда Kubernetes уберёт мёртвый endpoint.
-- У `redis-groundhog2k` окно 0,0 с во всех ячейках: он анонсирует и мастер, и Sentinel по IP, DNS ему не нужен.
 
 ### Полный набор e2e
 
@@ -1027,7 +1018,7 @@ Yandex Cloud вместе с сетью создаёт группу безопа
 Drain упирается в бюджет PDB, а не в потерю данных. На каждом узле 6 подов, 5 вытесняются, на шестом API eviction останавливается: замена пода при строгом spread остаётся `Pending`, `maxUnavailable: 1` израсходован, `kubectl drain` завершается таймаутом 120 с — это метрика `drain_completed`, а не провал. После `uncordon` варианты восстанавливаются за 4,9–15,2 с. Здоровье под `cordon` сохраняют `redis-cloudpirates`, `valkey-official` и `valkey-operator`, а `redis-groundhog2k` — нет на `rc1d` и `rc1e`: его Sentinel помнит старый IP пересозданного пода, считает кворум как 3 из 4 и уходит в `NOQUORUM` после второго вытеснения.
 
 **5. Когда Sentinel теряет кворум при отказе зоны — виноват кворум или DNS?**  
-DNS. Под CoreDNS в отказавшей зоне ещё около двух минут оставался в Endpoints сервиса `kube-dns`, а Sentinel у CloudPirates и официального чарта Valkey анонсирует себя и мастер по FQDN: `getaddrinfo` на мёртвый адрес блокировал поток Sentinel примерно на 20 с. Отсюда `NOQUORUM` 1 из 3 у CloudPirates примерно на полторы минуты и неотвечающие команды у официального чарта Valkey. У `redis-groundhog2k` адреса заданы IP, его это не затронуло. В values CloudPirates задан `dnsConfig` (`timeout: 1`, `attempts: 2`, `ndots: 2`), он сокращает худший случай одного запроса до ~2 с, но общий вывод — смотреть и на DNS, а не только на кворум. NodeLocal DNSCache по замерам DNS-матрицы окно не сокращает: при полном отказе CoreDNS оно осталось ~214 с и с кэшем, и без него, а в values CloudPirates `dnsConfig` по-прежнему нужен (подробнее — раздел «DNS-матрица: NodeLocal DNSCache»).
+DNS. Под CoreDNS в отказавшей зоне ещё около двух минут оставался в Endpoints сервиса `kube-dns`, а Sentinel у CloudPirates и официального чарта Valkey анонсирует себя и мастер по FQDN: `getaddrinfo` на мёртвый адрес блокировал поток Sentinel примерно на 20 с. Отсюда `NOQUORUM` 1 из 3 у CloudPirates примерно на полторы минуты и неотвечающие команды у официального чарта Valkey. У `redis-groundhog2k` адреса заданы IP, его это не затронуло. В values CloudPirates задан `dnsConfig` (`timeout: 1`, `attempts: 2`, `ndots: 2`), он сокращает худший случай одного запроса до ~2 с, но общий вывод — смотреть и на DNS, а не только на кворум. NodeLocal DNSCache по замерам DNS-матрицы окно не сокращает: при полном отказе CoreDNS оно осталось ~213 с и с кэшем, и без него, в зоне с кэшем окно меньше в единичном замере на другом узле, но кворум всё равно просел до 1 из 3; `dnsConfig` в values CloudPirates по-прежнему нужен (подробнее — раздел «DNS-матрица: NodeLocal DNSCache»).
 
 **6. Даёт ли Valkey выигрыш в производительности, и что важнее — движок или топология?**  
 Сам по себе движок выигрыша не даёт. При одинаковой топологии Valkey пишет на 10 % быстрее на 64 Б (124,8 против 113,1 тыс. SET), но читает на 27 % медленнее (544,0 против 748,5 тыс. GET); на 1 КиБ запись одинаковая, чтение ниже на 21 %. Выигрыш даёт топология: кластер из трёх шардов выдал 308,3 тыс. SET и 1,48 млн GET на 64 Б против 128,9 тыс. и 704,4 тыс. у лучшего Sentinel-варианта — 2,4× и 2,1×, но на шард меньше, чем один мастер Sentinel. Упаковка чарта меняет накладные расходы: groundhog2k и CloudPirates на одном движке и одной топологии различаются по CPU узла (48 % против 33 %). Процессор не предел ни в одном профиле.

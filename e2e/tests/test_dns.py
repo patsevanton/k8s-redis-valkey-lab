@@ -16,14 +16,22 @@ import pytest
 
 from lab.dns import AUTOSCALER_DEPLOYMENT, CoreDns, NodeLocalDns, ProbeSample
 from lab.models import LabError, Pod
-from scenarios.test_dns_matrix import _ask, _probe_pods, _wait_outage_and_recovery
+from scenarios.test_dns_matrix import (
+    DNS_MATRIX_VARIANTS,
+    _ask,
+    _probe_pods,
+    _wait_outage_and_recovery,
+)
 from variants.base import SentinelTarget
 
 
 class FakeCoreDnsKube:
-    def __init__(self, *, replicas: int = 2, autoscaler: int | None = 1) -> None:
+    def __init__(
+        self, *, replicas: int = 2, autoscaler: int | None = 1, ready: bool = True
+    ) -> None:
         self.coredns = replicas
         self.autoscaler = autoscaler
+        self.ready = ready
         self.calls: list[tuple[str, str, int]] = []
         self.zones = {f"node-{i}": f"zone-{i}" for i in range(4)}
 
@@ -53,12 +61,37 @@ class FakeCoreDnsKube:
 
     def get_pods(self, selector: str, *, namespace: str | None = None) -> list[Pod]:
         return [
-            Pod(name=f"coredns-{i}", ip="", node=f"node-{i % 4}", phase="Running", ready=True)
+            Pod(
+                name=f"coredns-{i}",
+                ip="",
+                node=f"node-{i % 4}",
+                phase="Running",
+                ready=self.ready,
+            )
             for i in range(self.coredns)
         ]
 
     def node_zones(self) -> dict[str, str]:
         return dict(self.zones)
+
+
+def test_dns_matrix_measures_only_redis_cloudpirates() -> None:
+    """Issue #123: влияние NodeLocal DNSCache нужно только для cloudpirates."""
+
+    assert DNS_MATRIX_VARIANTS == ("redis-cloudpirates",)
+
+
+def test_wait_replicas_requires_ready_coredns_pods(monkeypatch) -> None:
+    """Не готовая реплика CoreDNS не попадает в Endpoints: замер zone был бы 0 с."""
+
+    monkeypatch.setattr("lab.dns.time.sleep", lambda _: None)
+    kube = FakeCoreDnsKube(replicas=3, ready=False)
+
+    with pytest.raises(LabError, match="готово 0"):
+        CoreDns(kube).wait_replicas(3, timeout_s=0)
+
+    kube.ready = True
+    assert CoreDns(kube).wait_replicas(3, timeout_s=0).replicas == 3
 
 
 def test_outage_stops_autoscaler_first_and_restores_it_last() -> None:

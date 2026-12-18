@@ -1,6 +1,7 @@
-"""DNS-окно Sentinel при отказе CoreDNS: с NodeLocal DNSCache и без.
+"""DNS-окно Sentinel redis-cloudpirates: с NodeLocal DNSCache и без.
 
-Меряется не вариант, а платформа. Два отказа:
+Проверяется только `redis-cloudpirates`: в issue #123 влияние NodeLocal
+DNSCache на другие варианты не требуется. Два отказа:
 
 - `dns` — гасим только поды CoreDNS на заданное время, узлы и данные живы.
   Изолирует эффект DNS: окно задаётся вручную, стенд не пересоздаётся.
@@ -46,7 +47,7 @@ from lab.stand import (
     start_node,
     stop_node,
 )
-from variants import SENTINEL_VARIANTS, create
+from variants import create
 from variants.base import SentinelTarget, SentinelVariant, Variant
 
 from .helpers import dump_artifact, env_float, env_int
@@ -55,15 +56,15 @@ pytestmark = [pytest.mark.cluster, pytest.mark.destructive, pytest.mark.dns_matr
 
 OUTAGE_MODES = ("dns", "zone")
 NODE_LOCAL_CELLS = (False, True)
+DNS_MATRIX_VARIANTS = ("redis-cloudpirates",)
 
 CORE_DNS_REPLICAS = env_int("E2E_DNS_COREDNS_REPLICAS", 3)
 DNS_OUTAGE_S = env_float("E2E_DNS_OUTAGE_S", 180.0)
 PROBE_INTERVAL_S = env_float("E2E_DNS_PROBE_INTERVAL_S", 0.2)
 # `kubectl exec` до пода идёт через API-сервер и на стенде занимает около
 # секунды (0,96–1,12 с). Таймаут 1 с превращал пробу в
-# измерение задержки exec: у cloudpirates и valkey-official каждый вызов
-# «падал», и окно DNS получалось null без единого отказа DNS. Запас — на
-# очередь API-сервера при отказе узла.
+# измерение задержки exec: каждый вызов «падал», и окно DNS получалось null
+# без единого отказа DNS. Запас — на очередь API-сервера при отказе узла.
 PROBE_TIMEOUT_S = env_float("E2E_DNS_PROBE_TIMEOUT_S", 5.0)
 RECOVERY_TIMEOUT_S = env_float("E2E_RECOVERY_TIMEOUT_S", 300.0)
 NODE_TIMEOUT_S = env_float("E2E_DNS_NODE_TIMEOUT_S", 900.0)
@@ -71,8 +72,12 @@ NODE_TIMEOUT_S = env_float("E2E_DNS_NODE_TIMEOUT_S", 900.0)
 QUIET_AFTER_S = env_float("E2E_DNS_QUIET_AFTER_S", 120.0)
 
 
-def _installed_variants(kube: Kube) -> list[Variant]:
-    return [variant for variant in (create(name, kube) for name in SENTINEL_VARIANTS) if variant.pods()]
+def _measured_variants(kube: Kube) -> list[Variant]:
+    return [
+        variant
+        for variant in (create(name, kube) for name in DNS_MATRIX_VARIANTS)
+        if variant.pods()
+    ]
 
 
 def _restart_data_pods(variant: Variant) -> None:
@@ -82,18 +87,14 @@ def _restart_data_pods(variant: Variant) -> None:
     замер — поды продолжат ходить по старой конфигурации DNS.
     """
 
-    # У официального чарта Valkey Sentinel — отдельный StatefulSet, и его
-    # `resolv.conf` тоже читается при старте: без пересоздания этих подов
-    # ячейка с NodeLocal DNSCache мерила бы старую конфигурацию DNS.
     names = {pod.name for pod in variant.data_pods()} | {
         pod.name for pod in variant.sentinel_pods()
     }
     for name in sorted(names):
         variant.restart_pod(name)
         # Ждём вариант после каждого пода: одновременный рестарт всех Sentinel
-        # оставляет их с разными мастерами (valkey-official: один считает
-        # мастером valkey-official-1, два других — 0), и `master_agreement`
-        # не сходится за 300 с.
+        # оставляет их с разными мастерами, и `master_agreement` не сходится
+        # за 300 с.
         variant.wait_ready(timeout_s=RECOVERY_TIMEOUT_S)
 
 
@@ -101,21 +102,12 @@ def _zone(kube: Kube, node: str) -> str:
     return kube.node_zones().get(node, "") if node else ""
 
 
-def _node_with_coredns(coredns: CoreDns, avoid: set[str] | None = None) -> str:
-    """Узел с репликой CoreDNS; по возможности без подов groundhog2k.
+def _node_with_coredns(coredns: CoreDns) -> str:
+    """Узел с репликой CoreDNS: в ячейке `zone` его останавливаем."""
 
-    У groundhog2k известный дефект: после пересоздания пода Sentinel помнит
-    старый IP и уходит в `NOQUORUM` (#77). Ячейка меряет DNS-окно, поэтому
-    не останавливаем узел с его подом, если есть другой узел с CoreDNS.
-    """
-
-    pods = [pod for pod in coredns.pods() if pod.node]
-    avoid = avoid or set()
-    for pod in pods:
-        if pod.node not in avoid:
+    for pod in coredns.pods():
+        if pod.node:
             return pod.node
-    for pod in pods:
-        return pod.node
     raise LabError("не нашёл под CoreDNS с узлом: останавливать нечего")
 
 
@@ -143,8 +135,8 @@ def _ask(variant: Variant, targets: Mapping[str, SentinelTarget]) -> Callable[[s
         # Sentinel отдаёт клиенту адрес мастера. Если это имя, клиент
         # разрешает его через CoreDNS на каждом подключении, и отказ DNS
         # рвёт соединение, даже когда сам Sentinel отвечает. Адрес-IP
-        # разрешать не нужно: groundhog2k анонсирует по IP, и DNS ему не
-        # нужен. Проверка идёт в том же поде и контейнере, что и запрос.
+        # разрешать не нужно. Проверка идёт в том же поде и контейнере, что
+        # и запрос.
         if address and not _is_ip(address):
             variant.kube.exec(
                 target.pod,
@@ -239,11 +231,9 @@ def _probe_pods(
     """Поды для пробы: живые и не под мастера.
 
     Под мастера исключается, потому что своё полное имя он разрешает из
-    `/etc/hosts`, и `getent hosts` не идёт в CoreDNS. Проба из него давала
-    нулевое окно при выключенном CoreDNS: cloudpirates показывает 0,0 с, а
-    valkey-official с отдельными подами Sentinel — 211 с.
-    Если живых подов кроме мастера нет, мастер остаётся: лучше измерить
-    хотя бы доступность Sentinel.
+    `/etc/hosts`, и `getent hosts` не идёт в CoreDNS: проба из него давала
+    нулевое окно при выключенном CoreDNS. Если живых подов кроме мастера
+    нет, мастер остаётся: лучше измерить хотя бы доступность Sentinel.
     """
 
     candidates = [
@@ -268,9 +258,9 @@ def _run_cell(
 ) -> dict:
     coredns = CoreDns(kube)
     node_local = NodeLocalDns(kube)
-    variants = _installed_variants(kube)
+    variants = _measured_variants(kube)
     if not variants:
-        raise LabError("в namespace нет подов Sentinel-вариантов: мерить нечего")
+        raise LabError("в namespace нет подов redis-cloudpirates: мерить нечего")
 
     original_replicas = coredns.replicas()
     node_local_before = node_local.installed()
@@ -293,14 +283,7 @@ def _run_cell(
         coredns.set_replicas(CORE_DNS_REPLICAS)
         state = coredns.wait_replicas(CORE_DNS_REPLICAS)
         if outage == "zone":
-            avoid = {
-                pod.node
-                for variant in variants
-                if variant.name == "redis-groundhog2k"
-                for pod in variant.pods()
-                if pod.node
-            }
-            stopped_node = _node_with_coredns(coredns, avoid=avoid)
+            stopped_node = _node_with_coredns(coredns)
         node_local.set_enabled(node_local_dns)
         valid = state.matches(CORE_DNS_REPLICAS) and node_local.installed() == node_local_dns
         cell = report.add_dns_cell(
