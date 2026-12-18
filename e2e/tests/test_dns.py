@@ -9,11 +9,12 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from lab.dns import AUTOSCALER_DEPLOYMENT, CoreDns, ProbeSample
+from lab.dns import AUTOSCALER_DEPLOYMENT, CoreDns, NodeLocalDns, ProbeSample
 from lab.models import LabError, Pod
 from scenarios.test_dns_matrix import _ask, _probe_pods, _wait_outage_and_recovery
 from variants.base import SentinelTarget
@@ -235,3 +236,135 @@ def test_probe_pods_keeps_master_when_no_other_pods() -> None:
     targets = {pod.name: SentinelTarget(pod.name, "sentinel") for pod in _sentinel_pods()}
 
     assert _probe_pods(variant, targets, stopped_node="") == ["pod-0"]
+
+
+class FakeNodeLocalKube:
+    """Сервис kube-dns и Corefile CoreDNS для проверки рендера манифеста."""
+
+    def __init__(self, *, domain: str | None = "cluster.local") -> None:
+        self.domain = domain
+
+    def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
+        if kind == "service" and name == "kube-dns":
+            return {"spec": {"clusterIP": "10.96.0.2"}}
+        if kind == "configmap" and name == "coredns" and self.domain:
+            corefile = (
+                ".:53 {\n"
+                "    kubernetes cluster.local in-addr.arpa ip6.arpa {\n"
+                "        pods insecure\n"
+                "    }\n"
+                "}\n"
+            )
+            return {"data": {"Corefile": corefile.replace("cluster.local", self.domain)}}
+        raise LabError(f"нет {kind}/{name}")
+
+
+def test_nodelocal_manifest_replaces_cluster_domain(tmp_path) -> None:
+    """Без подстановки домена Corefile остаётся с `__PILLAR__DNS__DOMAIN__`."""
+
+    manifest = tmp_path / "nodelocaldns.yaml"
+    manifest.write_text(
+        "metadata:\n"
+        "  labels:\n"
+        "    addonmanager.kubernetes.io/mode: Reconcile\n"
+        "    kubernetes.io/cluster-service: \"true\"\n"
+        "data:\n"
+        "  Corefile: |\n"
+        "    __PILLAR__DNS__DOMAIN__:53 {\n"
+        "        bind __PILLAR__LOCAL__DNS__ __PILLAR__DNS__SERVER__\n"
+        "        forward . __PILLAR__CLUSTER__DNS__\n"
+        "    }\n"
+        "        forward . __PILLAR__UPSTREAM__SERVERS__\n"
+        "        args: [\"-localip\", \"__PILLAR__LOCAL__DNS__,__PILLAR__DNS__SERVER__\"]\n",
+        encoding="utf-8",
+    )
+
+    rendered = NodeLocalDns(FakeNodeLocalKube(domain="lab.local"))._render(manifest)
+
+    assert "lab.local:53" in rendered
+    assert "bind 169.254.20.10 10.96.0.2" in rendered
+    assert "__PILLAR__DNS__DOMAIN__" not in rendered
+    # Эти два плейсхолдера заменяет сам node-cache при старте.
+    assert "__PILLAR__CLUSTER__DNS__" in rendered
+    assert "__PILLAR__UPSTREAM__SERVERS__" in rendered
+    # Managed K8s удаляет DaemonSet с этими метками вне своего набора аддонов.
+    assert "addonmanager.kubernetes.io/mode" not in rendered
+    assert "kubernetes.io/cluster-service" not in rendered
+
+
+def test_nodelocal_manifest_falls_back_to_cluster_local(tmp_path) -> None:
+    manifest = tmp_path / "nodelocaldns.yaml"
+    manifest.write_text("    __PILLAR__DNS__DOMAIN__:53 {}\n", encoding="utf-8")
+
+    rendered = NodeLocalDns(FakeNodeLocalKube(domain=None))._render(manifest)
+
+    assert rendered.startswith("    cluster.local:53")
+
+
+class FakeNodeLocalApplyKube:
+    """Kube с namespace варианта: проверяет, что apply идёт в kube-system."""
+
+    def __init__(self, namespace: str = "redis-valkey-lab", state: dict | None = None) -> None:
+        self.namespace = namespace
+        self.state = state if state is not None else {
+            "applied": [],
+            "deleted": [],
+            "ready": [],
+            "installed": False,
+            "rendered": "",
+        }
+
+    def with_namespace(self, namespace: str) -> FakeNodeLocalApplyKube:
+        return FakeNodeLocalApplyKube(namespace, self.state)
+
+    def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
+        if kind == "service" and name == "kube-dns":
+            return {"spec": {"clusterIP": "10.96.0.2"}}
+        if kind == "configmap" and name == "coredns":
+            return {
+                "data": {
+                    "Corefile": ".:53 {\n    kubernetes cluster.local in-addr.arpa ip6.arpa\n}\n"
+                }
+            }
+        raise LabError(f"нет {kind}/{name}")
+
+    def get_pods(self, selector: str, *, namespace: str | None = None) -> list[Pod]:
+        if self.state["installed"]:
+            return [Pod(name="node-local-dns-x", ip="", node="node-0", phase="Running", ready=True)]
+        return []
+
+    def apply(self, path: str) -> str:
+        self.state["applied"].append(self.namespace)
+        self.state["rendered"] = Path(path).read_text(encoding="utf-8")
+        self.state["installed"] = True
+        return ""
+
+    def delete_file(self, path: str) -> str:
+        self.state["deleted"].append(self.namespace)
+        self.state["installed"] = False
+        return ""
+
+    def wait_pods_ready(
+        self, selector: str, *, timeout_s: float = 300, expected: int | None = None,
+        namespace: str | None = None,
+    ) -> list[Pod]:
+        self.state["ready"].append((self.namespace, namespace))
+        return self.get_pods(selector, namespace=namespace)
+
+
+def test_nodelocal_apply_and_delete_go_to_kube_system(tmp_path, monkeypatch) -> None:
+    manifest = tmp_path / "nodelocaldns.yaml"
+    manifest.write_text("    __PILLAR__DNS__DOMAIN__:53 {}\n", encoding="utf-8")
+    monkeypatch.setenv("E2E_NODELOCALDNS_MANIFEST", str(manifest))
+    kube = FakeNodeLocalApplyKube()
+    node_local = NodeLocalDns(kube)
+
+    node_local.set_enabled(True)
+
+    assert kube.state["applied"] == ["kube-system"]
+    assert kube.state["ready"] == [("kube-system", None)]
+    assert kube.state["rendered"].startswith("    cluster.local:53")
+
+    node_local.set_enabled(False)
+
+    assert kube.state["deleted"] == ["kube-system"]

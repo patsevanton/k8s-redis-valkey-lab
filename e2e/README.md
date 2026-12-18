@@ -188,6 +188,13 @@ NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_M
   узлов и возвращает их через несколько секунд после `scale 0`. На время
   ячейки он выключается, иначе отказ DNS не воспроизводится: без остановки
   автоскейлера CoreDNS вместо нуля реплик остаётся на двух.
+- Манифест `nodelocaldns.yaml` применяется в `kube-system`, а не в namespace
+  варианта, и из него удаляются метки `addonmanager.kubernetes.io/mode:
+  Reconcile` и `kubernetes.io/cluster-service: "true"`: Managed K8s удаляет
+  DaemonSet с этими метками, которого нет в его наборе аддонов, через 10–20 с
+  после старта. Плейсхолдер `__PILLAR__DNS__DOMAIN__` заменяется на домен
+  из Corefile CoreDNS; `__PILLAR__CLUSTER__DNS__` и
+  `__PILLAR__UPSTREAM__SERVERS__` подставляет сам node-cache при старте.
 - Узел Managed K8s нельзя погасить через Instance Group: API отвечает «entity
   management is only allowed to managed-kubernetes.nodeGroup». `yc compute
   instance stop` работает, но группа возвращает инстанс в RUNNING через

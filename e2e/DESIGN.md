@@ -232,10 +232,15 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
    CoreDNS. Фактическое число реплик и их зоны пишутся в отчёт
    (`core_dns_replicas`, `core_dns_zones`).
 2. Включить или выключить NodeLocal DNSCache: apply/delete официального
-   манифеста `nodelocaldns.yaml` с подстановкой `__PILLAR__LOCAL__DNS__`
-   (`169.254.20.10`) и `__PILLAR__DNS__SERVER__` из сервиса `kube-dns`.
-   Если фактическое состояние не совпало с заданным, ячейка получает
-   `valid: false` и в отчёте помечается недействительной.
+   манифеста `nodelocaldns.yaml` в namespace `kube-system` с подстановкой
+   `__PILLAR__LOCAL__DNS__` (`169.254.20.10`), `__PILLAR__DNS__SERVER__` из
+   сервиса `kube-dns` и `__PILLAR__DNS__DOMAIN__` из Corefile CoreDNS
+   (`cluster.local`, если Corefile недоступен). Из манифеста убираются метки
+   `addonmanager.kubernetes.io/mode: Reconcile` и
+   `kubernetes.io/cluster-service: "true"`: Managed K8s удаляет с ними
+   DaemonSet, если аддон не входит в его набор, и поды NodeLocal гасятся через
+   10–20 с после старта. Если фактическое состояние не совпало с заданным,
+   ячейка получает `valid: false` и в отчёте помечается недействительной.
 3. Если состояние NodeLocal DNSCache менялось, **пересоздать поды данных и
    Sentinel** всех измеряемых вариантов: `resolv.conf` читается при старте
    контейнера, иначе замер пойдёт по старой конфигурации DNS. Если состояние
@@ -250,9 +255,10 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
    секунду — `SENTINEL ckquorum` на уцелевших подах. Обе пробы пишут время и
    результат.
 6. Отказ: для `dns` — `scale 0` на `E2E_DNS_OUTAGE_S`; для `zone` —
-   `stop_node`. Ждём, пока все пробы упадут и восстановятся, или
-   `E2E_DNS_QUIET_AFTER_S` (120 с) при живых пробах: отказ зоны не обязан
-   ломать DNS.
+   `stop_node` узла с репликой CoreDNS (по возможности без подов
+   `groundhog2k`, чтобы не смешивать замер с дефектом #77). Ждём, пока все
+   пробы упадут и восстановятся, или `E2E_DNS_QUIET_AFTER_S` (120 с) при
+   живых пробах: отказ зоны не обязан ломать DNS.
 7. Метрики по варианту: `dns_window_s` (первый неуспешный ответ пробы →
    первый успешный), `t_switch_s` (смена адреса мастера), `dns_quorum_min`
    (минимум по `ckquorum`). Поля `t_first_write_s` и `t_endpoint_removed_s`
@@ -272,6 +278,15 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
 мёртвый адрес ~20 с; с NodeLocal окно определяется только промахами кэша и при
 2+ разнесённых репликах падает до единиц секунд. У `groundhog2k` окно ~0 во
 всех ячейках.
+
+Проверка на стенде A/D/F 2026-12-18 модель не подтвердила: NodeLocal DNSCache
+остаётся кэшем и на промахе или истечении TTL идёт в тот же `kube-dns`
+(CoreDNS), поэтому при полном отказе CoreDNS окно не сократилось
+(`redis-cloudpirates` 213,9 → 216,0 с, `valkey-official` 210,6 → 214,0 с).
+При остановке узла с репликой CoreDNS окно в одной ячейке с NodeLocal было
+меньше, но это единичный замер на другом узле; кворум и единичные секунды не
+гарантируются. У `groundhog2k` окно 0,0 с во всех ячейках, потому что он
+анонсирует адреса по IP. Подробности — в README, раздел «DNS-матрица».
 
 В отчёт ячейка попадает элементом списка `dns_matrix`:
 
