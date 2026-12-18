@@ -121,12 +121,19 @@ class CoreDns:
         deadline = time.monotonic() + timeout_s
         while True:
             state = self.state()
-            if state.replicas == replicas:
+            pods = self.pods() if replicas else []
+            # Для ненулевого числа реплик ждём не просто появления подов, а
+            # их Ready: иначе `zone` может остановить узел с ещё не готовой
+            # репликой CoreDNS, которой нет в Endpoints `kube-dns`, и отказ
+            # DNS не воспроизведётся (окно 0,0 с).
+            ready = len(pods) == replicas and all(pod.ready for pod in pods)
+            if state.replicas == replicas and (replicas == 0 or ready):
                 return state
             if time.monotonic() > deadline:
                 raise LabError(
                     f"CoreDNS не вышел на {replicas} реплик за {timeout_s:.0f} с: "
-                    f"фактически {state.replicas}, зоны {state.zones}"
+                    f"фактически {state.replicas}, готово {sum(p.ready for p in pods)}, "
+                    f"зоны {state.zones}"
                 )
             time.sleep(1)
 

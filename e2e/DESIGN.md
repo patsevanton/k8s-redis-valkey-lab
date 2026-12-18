@@ -207,11 +207,10 @@ RPO)` (окно по умолчанию 1 с, `E2E_RPO_WINDOW_S`); потеря 
 
 ### 5.7 DNS-матрица: окно Sentinel при отказе CoreDNS или узла (`test_dns_matrix`)
 
-Отдельный сценарий, потому что он измеряет не вариант, а стенд: сколько
-длится окно, когда DNS не отвечает, у Sentinel-вариантов с NodeLocal DNSCache
-и без него. Измеряются установленные Sentinel-варианты: `redis-cloudpirates` и
-`valkey-official` (оба анонсируют себя по FQDN), `redis-groundhog2k` —
-контроль, у него анонс по IP и окна быть не должно.
+Отдельный сценарий: сколько длится окно, когда DNS не отвечает, у
+`redis-cloudpirates` с NodeLocal DNSCache и без него. Проверяется только
+`redis-cloudpirates` — по условию issue #123 влияние кэша на остальные
+Redis/Valkey-варианты не требуется.
 
 Ячейки матрицы (4 штуки):
 
@@ -228,9 +227,10 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
 1. Если есть `kube-dns-autoscaler`, остановить его: в Managed K8s он сам
    возвращает реплики CoreDNS через несколько секунд после `scale 0`. Затем
    `kubectl -n kube-system scale deploy coredns --replicas=N` и дождаться
-   фактического числа реплик. Для `zone` выбрать узел, на котором стоит под
-   CoreDNS. Фактическое число реплик и их зоны пишутся в отчёт
-   (`core_dns_replicas`, `core_dns_zones`).
+   нужного числа готовых (`Ready`) реплик: не готовая реплика ещё не попала в
+   Endpoints `kube-dns`, и остановка её узла не даёт окна отказа. Для `zone`
+   выбрать узел, на котором стоит под CoreDNS. Фактическое число реплик и их
+   зоны пишутся в отчёт (`core_dns_replicas`, `core_dns_zones`).
 2. Включить или выключить NodeLocal DNSCache: apply/delete официального
    манифеста `nodelocaldns.yaml` в namespace `kube-system` с подстановкой
    `__PILLAR__LOCAL__DNS__` (`169.254.20.10`), `__PILLAR__DNS__SERVER__` из
@@ -242,7 +242,7 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
    10–20 с после старта. Если фактическое состояние не совпало с заданным,
    ячейка получает `valid: false` и в отчёте помечается недействительной.
 3. Если состояние NodeLocal DNSCache менялось, **пересоздать поды данных и
-   Sentinel** всех измеряемых вариантов: `resolv.conf` читается при старте
+   Sentinel** `redis-cloudpirates`: `resolv.conf` читается при старте
    контейнера, иначе замер пойдёт по старой конфигурации DNS. Если состояние
    не менялось, рестарт не делается.
 4. Дождаться `wait_ready` и кворума.
@@ -255,10 +255,9 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
    секунду — `SENTINEL ckquorum` на уцелевших подах. Обе пробы пишут время и
    результат.
 6. Отказ: для `dns` — `scale 0` на `E2E_DNS_OUTAGE_S`; для `zone` —
-   `stop_node` узла с репликой CoreDNS (по возможности без подов
-   `groundhog2k`, чтобы не смешивать замер с дефектом #77). Ждём, пока все
-   пробы упадут и восстановятся, или `E2E_DNS_QUIET_AFTER_S` (120 с) при
-   живых пробах: отказ зоны не обязан ломать DNS.
+   `stop_node` узла с репликой CoreDNS. Ждём, пока все пробы упадут и
+   восстановятся, или `E2E_DNS_QUIET_AFTER_S` (120 с) при живых пробах:
+   отказ зоны не обязан ломать DNS.
 7. Метрики по варианту: `dns_window_s` (первый неуспешный ответ пробы →
    первый успешный), `t_switch_s` (смена адреса мастера), `dns_quorum_min`
    (минимум по `ckquorum`). Поля `t_first_write_s` и `t_endpoint_removed_s`
@@ -276,17 +275,17 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
 Ожидаемый результат (модель, её и проверяем): без NodeLocal окно 1–4 минуты и
 слабо зависит от числа реплик CoreDNS, потому что цена одного попадания на
 мёртвый адрес ~20 с; с NodeLocal окно определяется только промахами кэша и при
-2+ разнесённых репликах падает до единиц секунд. У `groundhog2k` окно ~0 во
-всех ячейках.
+2+ разнесённых репликах падает до единиц секунд.
 
 Проверка на стенде A/D/F 2026-12-18 модель не подтвердила: NodeLocal DNSCache
 остаётся кэшем и на промахе или истечении TTL идёт в тот же `kube-dns`
 (CoreDNS), поэтому при полном отказе CoreDNS окно не сократилось
-(`redis-cloudpirates` 213,9 → 216,0 с, `valkey-official` 210,6 → 214,0 с).
-При остановке узла с репликой CoreDNS окно в одной ячейке с NodeLocal было
-меньше, но это единичный замер на другом узле; кворум и единичные секунды не
-гарантируются. У `groundhog2k` окно 0,0 с во всех ячейках, потому что он
-анонсирует адреса по IP. Подробности — в README, раздел «DNS-матрица».
+(`redis-cloudpirates` 213,1 с без NodeLocal и 212,5 с с ним, кворум 3 из 3).
+При остановке узла с репликой CoreDNS единичный замер с NodeLocal дал меньшее
+окно (70,2 → 11,3 с), но на других узлах и зонах, а кворум в обеих ячейках
+просел до 1 из 3; в прошлом прогоне было 162,7 → 21,5 с. Стабильного
+сокращения до единичных секунд и сохранения кворума включение кэша не
+гарантирует. Подробности — в README, раздел «DNS-матрица».
 
 В отчёт ячейка попадает элементом списка `dns_matrix`:
 
@@ -299,13 +298,7 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
     "variants": {
       "redis-cloudpirates": {"dns_window_s": 95, "dns_quorum_min": 1,
                              "t_switch_s": 1.0, "t_first_write_s": null,
-                             "t_endpoint_removed_s": null},
-      "valkey-official":     {"dns_window_s": 118, "dns_quorum_min": 3,
-                              "t_switch_s": 1.0, "t_first_write_s": null,
-                              "t_endpoint_removed_s": null},
-      "redis-groundhog2k":   {"dns_window_s": 0, "dns_quorum_min": 2,
-                              "t_switch_s": null, "t_first_write_s": null,
-                              "t_endpoint_removed_s": null}
+                             "t_endpoint_removed_s": null}
     }
   }
 ]
@@ -468,8 +461,7 @@ Markdown-генератор собирает из этого таблицы по
   последовательно и только на эфемерном стенде, 5.5 — последовательно и с
   флагом `E2E_ALLOW_DESTRUCTIVE=1`;
 - DNS-матрица запускается только с `E2E_DNS_MATRIX=1`, никогда не смешивается
-  с 5.4/5.5 и трогает только установленные Sentinel-варианты (groundhog2k —
-  контроль);
+  с 5.4/5.5 и измеряет только `redis-cloudpirates`;
 - перед разрушительной фазой проверяется, что стенд «свой»: нужен явный
   `E2E_ALLOW_DESTRUCTIVE=1`, иначе сценарий пропускается. Проверка по имени
   кластера не годится: стенд пересоздаётся с тем же именем, и суффикс в имени
@@ -549,7 +541,7 @@ nightly. Секреты: сервисный аккаунт YC в CI-переме
 3. `lab/stand.py`: создание/удаление стенда, чистка дисков, `test_node_failure`.
 4. `test_zone_failure`, поля про DNS-окно, markdown-отчёт.
 5. `lab/dns.py` + `test_dns_matrix`: четыре ячейки (отказ CoreDNS и узла ×
-   NodeLocal DNSCache вкл/выкл), три Sentinel-варианта, отчёт с
+   NodeLocal DNSCache вкл/выкл), `redis-cloudpirates`, отчёт с
    `dns_window_s`/`dns_quorum_min`/`t_switch_s`.
 6. CI: `pr`-проверки, ночной прогон, сравнение с прошлым запуском.
 7. README: раздел «Как воспроизвести замеры» со ссылкой на отчёт.
