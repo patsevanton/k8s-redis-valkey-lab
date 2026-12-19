@@ -122,9 +122,9 @@ variable "node_disk_size" {
 }
 
 variable "node_preemptible" {
-  description = "Прерываемые узлы. Стенд использует их, чтобы снизить цену: внеплановое выключение узла Yandex Cloud компенсирует auto_repair, но замеры отказа зоны нужно делать с поправкой на это."
+  description = "Прерываемые узлы. По умолчанию выключено: внеплановое выключение узла Yandex Cloud искажает замеры отказа зоны. true снижает цену, auto_repair восстанавливает узел."
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "master_public_ip" {
