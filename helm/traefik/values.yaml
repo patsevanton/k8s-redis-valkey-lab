@@ -24,7 +24,7 @@ podDisruptionBudget:
 
 # Публичный IP балансировщика выдаёт Yandex Cloud. Адрес эфемерный: после
 # пересоздания Service он меняется. Хост Grafana строится из него
-# через sslip.io (см. раздел «Мониторинг» в README).
+# через sslip.io (см. docs/monitoring.md).
 service:
   spec:
     type: LoadBalancer
