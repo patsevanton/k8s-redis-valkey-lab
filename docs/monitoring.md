@@ -1,8 +1,8 @@
 # Мониторинг: VictoriaMetrics, Grafana и Traefik
 
-`Для сохранения метрик от redis_exporter` используется [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.100.2. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`. 
+Для сохранения метрик от `redis_exporter` используется [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.100.2. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`.
 
-Стек не входит в сравнение вариантов и только снимает метрики: 22 постоянных пода, около 1 vCPU, 2,4 ГиБ requests и 34 ГиБ дисков; для чистых замеров его лучше снять. Детали конфигурации — выключенные скрейпы control-plane, `dedup.minScrapeInterval: 30s`, HA-пара VMAgent, kube-state-metrics без шардинга, обновление CRD VMKS — в комментариях [helm/victoriametrics/values.yaml](https://github.com/patsevanton/k8s-redis-valkey-lab/blob/main/helm/victoriametrics/values.yaml); CRD для `ServiceMonitor`, `PodMonitor` и `PrometheusRule` ставит `prometheus-operator-crds`.
+Стек не входит в сравнение вариантов и только снимает метрики: 23 постоянных пода, около 1 vCPU, 2,5 ГиБ requests и 34 ГиБ дисков; для чистых замеров его лучше снять. Детали конфигурации — выключенные скрейпы control-plane, `dedup.minScrapeInterval: 30s`, HA-пара VMAgent, kube-state-metrics без шардинга, обновление CRD VMKS — в комментариях [helm/victoriametrics/values.yaml](https://github.com/patsevanton/k8s-redis-valkey-lab/blob/main/helm/victoriametrics/values.yaml); CRD для `ServiceMonitor`, `PodMonitor` и `PrometheusRule` ставит `prometheus-operator-crds`.
 
 Остальные `search.*` и `insert.*` оставлены дефолтными после проверки на стенде (issue #117): под параллельными запросами панелей дашборда и правил vmalert за 30 минут и неделю, а также при отказе мастера дефолтные `search.maxConcurrentRequests=2`, `search.maxQueueDuration=10s`, `search.maxQueryDuration=30s`, `search.maxLabelsAPIDuration=5s`, `search.maxWorkersPerQuery=1` и `maxConcurrentInserts=2` не дали 429, таймаутов и OOM. `search.maxUniqueTimeseries` на vmstorage считается автоматически и при `maxConcurrentRequests=2` равен 1073741; явный миллион обходил бы защиту по памяти. Лимит вставки на vminsert достигался на скрейпах, но запись вставала в дефолтную минуту очереди: `vm_concurrent_insert_limit_timeout_total` остался нулём, точки не потерялись.
 
@@ -19,8 +19,10 @@ helm upgrade --install prometheus-operator-crds prometheus-community/prometheus-
   --version 34.0.0 \
   -n vmks
 
-helm upgrade --install traefik oci://ghcr.io/traefik/helm/traefik \
-  --version 43.3.0 \
+helm repo add traefik https://traefik.github.io/charts
+helm repo update traefik
+helm upgrade --install traefik traefik/traefik \
+  --version 43.3.1 \
   -n traefik \
   --create-namespace \
   -f helm/traefik/values.yaml \

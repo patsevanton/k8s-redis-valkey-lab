@@ -83,8 +83,8 @@ resource "yandex_kubernetes_node_group" "workers" {
     }
 
     # Публичный IP узлам не нужен: исходящий трафик идёт через NAT-шлюз
-    # (см. yandex_vpc_gateway.nat в network.tf), а снаружи доступен только
-    # API мастера.
+    # (см. yandex_vpc_gateway.nat в network.tf), а снаружи доступны только
+    # API мастера и балансировщик Traefik.
     network_interface {
       subnet_ids         = local.node_subnet_ids
       nat                = false
