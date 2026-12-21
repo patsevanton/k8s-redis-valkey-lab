@@ -518,7 +518,7 @@ spec:
 
 Установка VictoriaMetrics K8s Stack, Traefik, Grafana, скрейпов и дашборда — в [docs/monitoring.md](docs/monitoring.md).
 
-Объекты скрейпа приходится создавать самим: у чартов groundhog2k и CloudPirates есть только `ServiceMonitor` (опции `PodMonitor` нет — [#1631](https://github.com/groundhog2k/helm-charts/issues/1631), [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014)), а `valkey-operator` не создаёт ни `PodMonitor`, ни `ServiceMonitor` для сайдкара экспортёра ([#893](https://github.com/valkey-io/valkey-operator/issues/893)). Поэтому в стенде выставлены `serviceMonitor.enabled: false` и заведены собственные `VMPodScrape` в `monitoring/redis-scrapes.yaml`: они скрейпят поды напрямую по меткам и номеру порта 9121, одинаково для всех четырёх вариантов и без привязки к именам сервисов и портов.
+Открыл issue про отсутствие `PodMonitor` для чартов groundhog2k и CloudPirates и для сайдкара экспортёра в `valkey-operator`. `PodMonitor` нужен, чтобы скрейпить поды напрямую по порту 9121, независимо от `Service`, готовности пода и имён сервисов и портов. Пока поддержки нет, в стенде выставлены `serviceMonitor.enabled: false` и используются собственные `VMPodScrape` в `monitoring/redis-scrapes.yaml`.
 
 ## Сценарии сравнения
 
