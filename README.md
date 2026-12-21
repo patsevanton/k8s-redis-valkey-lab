@@ -952,38 +952,11 @@ rps ≈ (клиенты × пайплайн) / RTT: 48×16 и 6×4 дают 122�
 
 ## Какие проекты не тестируются и почему
 
-Просмотрены чарты и операторы Redis и Valkey из ArtifactHub и GitHub для обычного Kubernetes. Отбор механический: вне охвата — Bitnami и форки на его образах, архивные репозитории и проекты без коммитов 12 месяцев. Блокером считаются только неполучение образа (зашит `latest` или образ не опубликован) и невозможность установки (несовместимость с Kubernetes 1.35 или коммерческая лицензия).
-
-Не подходят для обычного кластера [opensuse-valkey](https://build.opensuse.org/package/show/openSUSE:Factory/valkey-image) (OBS-пакет образа вместо чарта) и [canonical/redis-k8s-operator](https://github.com/canonical/redis-k8s-operator) (Juju-чарм): `helm install` и `kubectl apply` для них не работают. [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) 0.28.0 выведен из-за неисправленного upstream-дефекта ([#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)): том под `/node-conf` не монтируется, после пересоздания пода узел стартует одиночным мастером, шард остаётся с `cluster_slots_fail`, а CR показывает 3/3. Обход `storage.nodeConfVolume: true` — флаг в CR, а не исправление; 0.28.0 (2026-12-07) — последний релиз, #1978 открыт.
-
-Ошибка в чарте проект не исключает: три варианта ждут исправления. У [start-codex/valkey-helm-chart](https://github.com/start-codex/valkey-helm-chart/blob/main/values.yaml) зашит `tag: "latest"` для образа Chainguard — нужен пин по digest или `valkey/valkey` с тегом. Встроенные чарты [SAP/redis-operator](https://github.com/SAP/redis-operator/blob/main/pkg/operator/data/charts/redis/values.yaml) и [SAP/valkey-operator](https://github.com/SAP/valkey-operator/blob/main/pkg/operator/data/charts/valkey/values.yaml) несут `bitnami/redis:7.2.5` и `bitnami/valkey:8.1.2` — нужна возможность переопределить образ в CR.
-
-Отсутствие PDB, standalone вместо репликации и отсутствие Sentinel к исключению не приводят: такие варианты тестируются как есть, их поведение при `drain` и отказе — результат сравнения.
-
-Граница проходит по коммитам, а не релизам: [hyperspike/valkey-operator](https://github.com/hyperspike/valkey-operator) с релизом [v0.5.4 от 2026-12-18](https://github.com/hyperspike/valkey-operator/releases/tag/v0.5.4) и последним коммитом 2026-12-18 в охвате; [magefleet/helm-chart-redis](https://github.com/magefleet/helm-chart-redis) с последним коммитом 2025-11-09 — нет; [alauda/redis-operator](https://github.com/alauda/redis-operator) без релизов, но со свежими коммитами, в охвате и ставится из репозитория.
-
-Из 32 вариантов (20 чартов и 12 операторов) 28 тестируются сразу, 3 ждут исправления, 1 выведен из-за дефекта оператора. В репозитории собраны четыре варианта, остальные добавляются по одному-два за прогон.
+Список неподходящих проектов и проектов, ждущих исправления, — в [docs/untested.md](docs/untested.md).
 
 ## Удаление
 
-```bash
-helm uninstall redis-groundhog2k redis-cloudpirates valkey-official -n redis-valkey-lab 2>/dev/null
-helm uninstall valkey-operator -n valkey-operator 2>/dev/null
-helm uninstall vmks -n vmks 2>/dev/null
-helm uninstall traefik -n traefik 2>/dev/null
-helm uninstall prometheus-operator-crds -n vmks 2>/dev/null
-kubectl delete namespace redis-valkey-lab vmks traefik 2>/dev/null
-kubectl delete priorityclass vmks-critical --ignore-not-found
-
-cd terraform
-terraform destroy
-```
-
-PVC, созданные из `volumeClaimTemplates`, переживают и удаление StatefulSet, и `helm uninstall`: при пустом `persistentVolumeClaimRetentionPolicy` Kubernetes оставляет их (по умолчанию `Retain`). Так ведут себя все три Helm-варианта: у CloudPirates 0.42.8 ключа `persistence.keepPvc` нет вообще, а `storage.keepPvc` у groundhog2k действует только в non-HA режиме. Поэтому после `helm uninstall` остаются PVC и диски CSI; удаляет их `kubectl delete namespace redis-valkey-lab` или явный `kubectl delete pvc -n redis-valkey-lab --all`. С VMCluster (три vmstorage по 10 ГиБ и три vmselect по 1 ГиБ) и Grafana (1 ГиБ) то же самое — их PVC удаляет `kubectl delete namespace vmks`. Проверьте `kubectl get pv` и `yc compute disk list` перед `terraform destroy`, иначе сеть и кластер не удалятся из-за оставшихся дисков.
-
-CRD из VictoriaMetrics Helm при `uninstall` не удаляет: объекты из каталога `crds/` остаются в кластере. У `prometheus-operator-crds` CRD рендерятся шаблонами, поэтому `helm uninstall prometheus-operator-crds` их удаляет. При `terraform destroy` оставшиеся CRD уходят вместе с кластером, поэтому отдельных команд не нужно.
-
-Yandex Cloud вместе с сетью создаёт группу безопасности по умолчанию (`default-sg-<network_id>`, флаг `default_for_network: true`) с открытым в обе стороны доступом. В state её нет, но отдельно удалять её не нужно: API отказывает в ручном удалении («Can't delete default security group ... manually»), а `terraform destroy` удаляет сеть вместе с этой группой. После destroy проверяйте только диски: `yc compute disk list`.
+Команды и нюансы удаления стенда — в [docs/uninstall.md](docs/uninstall.md).
 
 ## Заключение: ответы на вопросы
 
