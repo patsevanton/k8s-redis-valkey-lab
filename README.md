@@ -518,6 +518,8 @@ spec:
 
 Установка VictoriaMetrics K8s Stack, Traefik, Grafana, скрейпов и дашборда — в [docs/monitoring.md](docs/monitoring.md).
 
+Объекты скрейпа приходится создавать самим: у чартов groundhog2k и CloudPirates есть только `ServiceMonitor` (опции `PodMonitor` нет — [#1631](https://github.com/groundhog2k/helm-charts/issues/1631), [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014)), а `valkey-operator` не создаёт ни `PodMonitor`, ни `ServiceMonitor` для сайдкара экспортёра ([#893](https://github.com/valkey-io/valkey-operator/issues/893)). Поэтому в стенде выставлены `serviceMonitor.enabled: false` и заведены собственные `VMPodScrape` в `monitoring/redis-scrapes.yaml`: они скрейпят поды напрямую по меткам и номеру порта 9121, одинаково для всех четырёх вариантов и без привязки к именам сервисов и портов.
+
 ## Сценарии сравнения
 
 ### Функциональность и версия
@@ -1020,10 +1022,16 @@ DNS. На неперерываемом стенде A/D/F с двумя репл
 **groundhog2k/helm-charts**
 
 - [#1611](https://github.com/groundhog2k/helm-charts/issues/1611) — при `haMode.enabled` Sentinel работает сайдкаром в подах данных, а spread по зонам по умолчанию не задан: отказ зоны с двумя подами снимает кворум Sentinel. Закрыт 2026-11-23; в чарте 2.5.5 `topologySpreadConstraints` по-прежнему пуст, поэтому в стенде spread задан явно.
+- [#1631](https://github.com/groundhog2k/helm-charts/issues/1631) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Открыт; в стенде скрейп с подов задан собственным `VMPodScrape`.
 
 **CloudPirates-io/helm-charts**
 
 - [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.8.
+- [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Открыт; в стенде скрейп с подов задан собственным `VMPodScrape`.
+
+**valkey-io/valkey-operator**
+
+- [#893](https://github.com/valkey-io/valkey-operator/issues/893) — оператор не создаёт `PodMonitor`/`ServiceMonitor` для сайдкара экспортёра при `exporter.enabled`. Открыт; в стенде скрейп с подов задан собственным `VMPodScrape`.
 
 **patsevanton/k8s-redis-valkey-lab**
 
