@@ -9,6 +9,5 @@ zone               = "ru-central1-d"
 node_zones         = ["ru-central1-a", "ru-central1-d", "ru-central1-f"]
 kubernetes_version = "1.35"
 node_count         = 6
-node_preemptible   = false
 
 # allow_ssh_from_admin = true

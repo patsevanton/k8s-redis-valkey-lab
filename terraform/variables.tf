@@ -121,12 +121,6 @@ variable "node_disk_size" {
   default     = 32
 }
 
-variable "node_preemptible" {
-  description = "Прерываемые узлы. По умолчанию выключено: внеплановое выключение узла Yandex Cloud искажает замеры отказа зоны. true снижает цену, auto_repair восстанавливает узел."
-  type        = bool
-  default     = false
-}
-
 variable "master_public_ip" {
   description = "Публичный IP мастера для kubectl с рабочей станции."
   type        = bool

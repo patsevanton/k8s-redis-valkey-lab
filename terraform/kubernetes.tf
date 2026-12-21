@@ -90,10 +90,6 @@ resource "yandex_kubernetes_node_group" "workers" {
       nat                = false
       security_group_ids = [yandex_vpc_security_group.nodes.id]
     }
-
-    scheduling_policy {
-      preemptible = var.node_preemptible
-    }
   }
 
   scale_policy {

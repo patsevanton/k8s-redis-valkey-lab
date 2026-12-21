@@ -149,8 +149,8 @@ def test_notes_only_when_set() -> None:
     report.record(
         "redis-cloudpirates",
         "zone_failure",
-        ScenarioResult(status="invalid", notes="узел умер сам: preemptible"),
+        ScenarioResult(status="invalid", notes="узел недоступен без действия теста"),
     )
     scenarios = report.to_dict()["variants"]["redis-cloudpirates"]["scenarios"]
     assert "notes" not in scenarios["install"]
-    assert scenarios["zone_failure"]["notes"] == "узел умер сам: preemptible"
+    assert scenarios["zone_failure"]["notes"] == "узел недоступен без действия теста"
