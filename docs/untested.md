@@ -1,0 +1,13 @@
+# Какие проекты не тестируются и почему
+
+Просмотрены чарты и операторы Redis и Valkey из ArtifactHub и GitHub для обычного Kubernetes. Отбор механический: вне охвата — Bitnami и форки на его образах, архивные репозитории и проекты без коммитов 12 месяцев. Блокером считаются только неполучение образа (зашит `latest` или образ не опубликован) и невозможность установки (несовместимость с Kubernetes 1.35 или коммерческая лицензия).
+
+Не подходят для обычного кластера [opensuse-valkey](https://build.opensuse.org/package/show/openSUSE:Factory/valkey-image) (OBS-пакет образа вместо чарта) и [canonical/redis-k8s-operator](https://github.com/canonical/redis-k8s-operator) (Juju-чарм): `helm install` и `kubectl apply` для них не работают. [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) 0.28.0 выведен из-за неисправленного upstream-дефекта ([#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978)): том под `/node-conf` не монтируется, после пересоздания пода узел стартует одиночным мастером, шард остаётся с `cluster_slots_fail`, а CR показывает 3/3. Обход `storage.nodeConfVolume: true` — флаг в CR, а не исправление; 0.28.0 (2026-12-07) — последний релиз, #1978 открыт.
+
+Ошибка в чарте проект не исключает: три варианта ждут исправления. У [start-codex/valkey-helm-chart](https://github.com/start-codex/valkey-helm-chart/blob/main/values.yaml) зашит `tag: "latest"` для образа Chainguard — нужен пин по digest или `valkey/valkey` с тегом. Встроенные чарты [SAP/redis-operator](https://github.com/SAP/redis-operator/blob/main/pkg/operator/data/charts/redis/values.yaml) и [SAP/valkey-operator](https://github.com/SAP/valkey-operator/blob/main/pkg/operator/data/charts/valkey/values.yaml) несут `bitnami/redis:7.2.5` и `bitnami/valkey:8.1.2` — нужна возможность переопределить образ в CR.
+
+Отсутствие PDB, standalone вместо репликации и отсутствие Sentinel к исключению не приводят: такие варианты тестируются как есть, их поведение при `drain` и отказе — результат сравнения.
+
+Граница проходит по коммитам, а не релизам: [hyperspike/valkey-operator](https://github.com/hyperspike/valkey-operator) с релизом [v0.5.4 от 2026-12-18](https://github.com/hyperspike/valkey-operator/releases/tag/v0.5.4) и последним коммитом 2026-12-18 в охвате; [magefleet/helm-chart-redis](https://github.com/magefleet/helm-chart-redis) с последним коммитом 2025-11-09 — нет; [alauda/redis-operator](https://github.com/alauda/redis-operator) без релизов, но со свежими коммитами, в охвате и ставится из репозитория.
+
+Из 32 вариантов (20 чартов и 12 операторов) 28 тестируются сразу, 3 ждут исправления, 1 выведен из-за дефекта оператора. В репозитории собраны четыре варианта, остальные добавляются по одному-два за прогон.
