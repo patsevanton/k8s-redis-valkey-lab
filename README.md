@@ -57,7 +57,7 @@
 
 ## Стенд
 
-Стенд поднимается Terraform в каталоге `terraform/`: шесть узлов 2 vCPU / 8 ГиБ в рабочих зонах `ru-central1-a`, `ru-central1-d` и `ru-central1-f` (по два в зоне), мастер — в `ru-central1-d`, без публичных IP у узлов (`AGENTS.md`). Нужны `terraform` 1.5+ и настроенный `yc`.
+Стенд поднимается Terraform в каталоге `terraform/`: шесть узлов 2 vCPU / 8 ГиБ в рабочих зонах `ru-central1-a`, `ru-central1-d` и `ru-central1-f` (по два в зоне), мастер — региональный в тех же трёх зонах, без публичных IP у узлов (`AGENTS.md`). Нужны `terraform` 1.5+ и настроенный `yc`.
 
 ```bash
 cd terraform

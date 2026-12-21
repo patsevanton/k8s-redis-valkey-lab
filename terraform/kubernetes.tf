@@ -20,11 +20,16 @@ resource "yandex_kubernetes_cluster" "this" {
   master {
     version = var.kubernetes_version
 
-    # Зональный мастер дешевле регионального. Региональный требует подсетей
-    # во всех трёх зонах ru-central1, а rc1b недоступна.
-    zonal {
-      zone      = var.zone
-      subnet_id = yandex_vpc_subnet.nodes[var.zone].id
+    # Региональный мастер — по хосту в каждой из трёх зон, подсети берутся те
+    # же, что у групп узлов. Тип мастера нельзя изменить после создания:
+    # переход с зонального мастера пересоздаёт кластер.
+    dynamic "master_location" {
+      for_each = var.node_zones
+
+      content {
+        zone      = master_location.value
+        subnet_id = yandex_vpc_subnet.nodes[master_location.value].id
+      }
     }
 
     public_ip          = var.master_public_ip
@@ -37,13 +42,6 @@ resource "yandex_kubernetes_cluster" "this" {
         start_time = var.maintenance_start_time
         duration   = var.maintenance_duration
       }
-    }
-  }
-
-  lifecycle {
-    precondition {
-      condition     = contains(var.node_zones, var.zone)
-      error_message = "Зона мастера (var.zone) должна входить в var.node_zones."
     }
   }
 
