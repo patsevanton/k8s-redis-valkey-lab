@@ -25,12 +25,21 @@
 Четыре варианта делятся на два семейства. В первом (три Helm-чарта) данные реплицируются, а мастера выбирает Sentinel: у [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) он запущен сайдкаром в поде с данными, у [официального чарта Valkey](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — отдельными подами. Во втором ([оператор Valkey](https://github.com/valkey-io/valkey-operator)) Sentinel нет вообще: это кластерный режим, где три шарда разложены по узлам, а отказоустойчивость даёт реплика внутри шарда. Поэтому «3 шарда × 1 реплика, 6 подов» у оператора означает 3 мастера и 3 реплики, а не шесть экземпляров Sentinel.
 
 
-| Вариант                                                                                                              | Режим                 | Поды с данными           | Поды Sentinel                      | Всего подов | Версия       |
-| -------------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------------ | ---------------------------------- | ----------- | ------------ |
-| [`redis-groundhog2k`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) (Helm, community-чарт)    | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3           | Redis 8.12.2 |
-| [`redis-cloudpirates`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) (Helm, community-чарт) | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3           | Redis 8.12.2 |
-| [`valkey-official`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) (Helm, valkey-io)                     | репликация + Sentinel | 3 (1 мастер + 2 реплики) | 3 отдельных пода                   | 6           | Valkey 9.2.2 |
-| [`valkey-operator`](https://github.com/valkey-io/valkey-operator) (оператор valkey-io)                               | Valkey Cluster        | 6 (3 шарда × 1 реплика)  | нет                                | 6           | Valkey 9.2.2 |
+| Вариант                                                                                                              | Режим                 | Версия       |
+| -------------------------------------------------------------------------------------------------------------------- | --------------------- | ------------ |
+| [`redis-groundhog2k`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) (Helm, community-чарт)    | репликация + Sentinel | Redis 8.12.2 |
+| [`redis-cloudpirates`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) (Helm, community-чарт) | репликация + Sentinel | Redis 8.12.2 |
+| [`valkey-official`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) (Helm, valkey-io)                     | репликация + Sentinel | Valkey 9.2.2 |
+| [`valkey-operator`](https://github.com/valkey-io/valkey-operator) (оператор valkey-io)                               | Valkey Cluster        | Valkey 9.2.2 |
+
+Из чего складывается число подов в каждом варианте:
+
+| Вариант             | Поды с данными           | Поды Sentinel                      | Всего подов |
+| ------------------- | ------------------------ | ---------------------------------- | ----------- |
+| `redis-groundhog2k` | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3           |
+| `redis-cloudpirates` | 3 (1 мастер + 2 реплики) | 0 отдельных, сайдкар в каждом поде | 3           |
+| `valkey-official`   | 3 (1 мастер + 2 реплики) | 3 отдельных пода                   | 6           |
+| `valkey-operator`   | 6 (3 шарда × 1 реплика)  | нет                                | 6           |
 
 
 Столбец "Всего подов" — это поды с данными и Sentinel. Под оператора в подсчёт не входит. При отказе зоны под с зональным PVC другой узел не подхватывает: диск создан в зоне пода и получил node affinity, поэтому замена висит `Pending`, пока узел не вернётся. 
@@ -57,18 +66,7 @@
 
 ## Стенд
 
-Стенд поднимается Terraform в каталоге `terraform/`: шесть узлов 2 vCPU / 8 ГиБ в рабочих зонах `ru-central1-a`, `ru-central1-d` и `ru-central1-f` (по два в зоне), мастер — региональный в тех же трёх зонах, без публичных IP у узлов (`AGENTS.md`). Для регионального мастера в его группе безопасности открыто входящее правило `loadbalancer_healthchecks` (TCP): без него сетевой балансировщик не проверяет хосты мастера и кластер остаётся в `PROVISIONING`/`UNHEALTHY`. Нужны `terraform` 1.5+ и настроенный `yc`.
-
-```bash
-cd terraform
-terraform init
-terraform apply -auto-approve
-cd ..
-terraform -chdir=terraform output -raw get_credentials_command | bash
-kubectl get nodes -o wide
-```
-
-Параметры стенда задаются в `terraform/terraform.tfvars` (пример — `terraform/terraform.tfvars.example`): зоны, число узлов, версия Kubernetes. После работы стенд удаляется в разделе «Удаление».
+Как поднять стенд и получить kubeconfig — в [docs/stand.md](docs/stand.md).
 
 ## Установка вариантов
 
