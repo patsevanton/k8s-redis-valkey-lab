@@ -18,13 +18,15 @@
 - [Сценарии сравнения](#сценарии-сравнения)
   - [Функциональность и версия](#функциональность-и-версия)
   - [Отказоустойчивость](#отказоустойчивость)
-  - [Отказ узла](#отказ-узла)
-  - [Отказ зоны](#отказ-зоны)
-  - [Сеть между зонами](#сеть-между-зонами)
+    - [Отказ мастера](#отказ-мастера)
+    - [Потеря данных](#потеря-данных)
+    - [Отказ узла](#отказ-узла)
+    - [Отказ зоны](#отказ-зоны)
+    - [Плановое обслуживание: drain узла](#плановое-обслуживание-drain-узла)
+    - [Потеря сети между зонами](#потеря-сети-между-зонами)
   - [DNS-матрица: NodeLocal DNSCache](#dns-матрица-nodelocal-dnscache)
   - [Полный набор e2e](#полный-набор-e2e)
   - [Две копии в разных namespace](#две-копии-в-разных-namespace)
-  - [Плановое обслуживание: drain узла](#плановое-обслуживание-drain-узла)
   - [Пропускная способность и задержка](#пропускная-способность-и-задержка)
 - [Какие проекты не тестируются и почему](#какие-проекты-не-тестируются-и-почему)
 - [Удаление](#удаление)
@@ -559,7 +561,7 @@ spec:
 
 Для сетевых экспериментов — потери связи между зонами при живых узлах и kubelet ([issue #152](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/152)) — используется [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) 2.8.10. Он не входит в сравнение вариантов: controller-manager и `chaos-daemon` добавляют поды и память на узлах, поэтому перед чистыми замерами производительности его лучше не ставить.
 
-Установка, namespace-scoped values для `redis-valkey-lab` и правила уборки — в [chaos/README.md](chaos/README.md), значения Helm — в [chaos/values.yaml](chaos/values.yaml). Controller-manager видит только namespace стенда, dashboard/DNS-сервер/Prometheus выключены, `chaos-daemon` настроен на containerd, `pod-failure` использует `registry.k8s.io/pause:3.10`. Сценарий `test_network_partition` создаёт `NetworkChaos` с явными именами подов варианта и проб; описание режимов и ограничений — в разделе «Сеть между зонами».
+Установка, namespace-scoped values для `redis-valkey-lab` и правила уборки — в [chaos/README.md](chaos/README.md), значения Helm — в [chaos/values.yaml](chaos/values.yaml). Controller-manager видит только namespace стенда, dashboard/DNS-сервер/Prometheus выключены, `chaos-daemon` настроен на containerd, `pod-failure` использует `registry.k8s.io/pause:3.10`. Сценарий `test_network_partition` создаёт `NetworkChaos` с явными именами подов варианта и проб; описание режимов и ограничений — в разделе «Потеря сети между зонами».
 
 ## Сценарии сравнения
 
@@ -619,30 +621,7 @@ kubectl exec -n redis-valkey-lab \
 Отказ пода, узла, зоны и сети — разные события, и данные и кворум
 переживают их по-разному. Что именно проверяет каждый сценарий:
 
-1. **Отказ мастера.** Удалить под текущего мастера (в e2e это `test_failover`) и замерить время до появления нового:
-   ```bash
-    # Sentinel: узнать, кто сейчас мастер
-    kubectl exec -n redis-valkey-lab redis-cloudpirates-0 -c sentinel -- \
-      redis-cli -p 26379 SENTINEL get-master-addr-by-name mymaster
-    # Кластер: узнать лидера шарда 0
-    kubectl exec -n redis-valkey-lab \
-      "$(kubectl get valkeynode -n redis-valkey-lab -o jsonpath='{.items[0].status.podName}')" \
-      -- valkey-cli CLUSTER NODES | grep master
-    kubectl delete pod -n redis-valkey-lab <под-мастера> --wait=false
-    kubectl get pods -n redis-valkey-lab -w
-   ```
-
-    Для Sentinel — снова опросить `SENTINEL get-master-addr-by-name`, для кластера — `CLUSTER SHARDS`/`CLUSTER INFO`.
-
-    Проверяются выборы мастера Sentinel или кластером, переподключение клиента и RPO; потеря узла и диска не проверяется.
-2. **Потеря данных.** До отказа непрерывно писать ключи с монотонным счётчиком, после — проверить максимальный ключ. При `appendfsync everysec` допустима потеря примерно до секунды записей; сравните Redis и Valkey на одинаковой нагрузке.
-3. **Отказ узла.** Остановить ВМ узла (`yc compute instance stop --name <узел>`, instance group пересоздаст её), затем проверить, что поды вернулись, а кворум Sentinel (2 из 3) сохранился. При `node_count = 3` в каждой зоне по одному узлу, поэтому отказ узла совпадает с отказом зоны; при `node_count = 6` в зоне два узла, и для отказа зоны останавливать нужно оба. Проверяются уход узла, kubelet и диска, `Pending` у пода с PVC, возврат узла; потеря самого диска не проверяется.
-4. **Отказ зоны.** Остановить все узлы одной зоны (например, `ru-central1-a`; при `node_count = 6` это два узла) и убедиться, что вариант пережил потерю зоны. Разложение по зонам задают `topologySpreadConstraints`: в values стоит `whenUnsatisfiable: DoNotSchedule` по `topology.kubernetes.io/zone` и по `kubernetes.io/hostname`, у `valkey-operator` — `scheduling.zone.pinning.zones` и `node.spread.shard.mode: Required`. У Helm-вариантов это даёт 1/1/1: под, которому не хватило места, остаётся `Pending`, а не садится рядом с парой. У `valkey-operator` pinning раздаёт зоны по кругу `zones[(shard + node) % 3]`: при трёх шардах мастера оказываются в разных зонах, а реплика каждого шарда — в соседней. Проверяются уход всех узлов зоны, `Pending` у подов с PVC и возврат зоны. Результат — в разделе «Отказ зоны».
-5. **Плановое обслуживание.** `kubectl drain` узла (в e2e — `test_drain` с `E2E_ALLOW_DESTRUCTIVE=1`): проверьте PDB, время переезда и потерю данных, а также кворум и слоты на время обслуживания и возврат после `uncordon`; длительный отказ зоны не проверяется. У данных и Sentinel PDB с `maxUnavailable: 1`: в чартах [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) он включается в values (по умолчанию его там нет), [официальный чарт Valkey](https://github.com/valkey-io/valkey-helm/tree/main/valkey) тоже требует явного включения, а [valkey-operator](https://github.com/valkey-io/valkey-operator) создаёт PDB данных сам в режиме `Cluster` с `maxUnavailable: 1`. Отдельный PDB самого контроллера `valkey-operator` из `helm/valkey-operator/values.yaml` использует `minAvailable: 1`, чтобы при drain оставалась хотя бы одна реплика оператора. Со строгим spread по зонам вытесненному поду на трёх узлах (по одному в зоне) некуда встать, пока узел в `cordon`, поэтому drain упирается в бюджет и заканчивается таймаутом — в e2e это метрика `drain_completed`, а не провал сценария. На шести узлах в зоне есть второй узел, и под переезжает туда, не нарушая pinning.
-6. **Потеря сети между зонами.** При установленном Chaos Mesh (раздел «Chaos Mesh») поставить эксперимент `NetworkChaos` между одной зоной и остальными при живых узлах и дисках: `action: partition` (DROP в обе стороны) и `action: netem` (задержка и потери пакетов). По умолчанию сценарий `test_network_partition` отрезает зону с мастером у Sentinel или зону с большинством мастеров шардов у кластера, пишет из подов-проб в каждой зоне и снимает снимки `INFO replication`, Sentinel и `CLUSTER INFO`/`SHARDS`; подробности — в разделе «Сеть между зонами». Проверяются выборы мастера, кворум/слоты, запись из всех зон, split-brain, RPO. Не проверяются отказ узлов, диска и kubelet (правила только в network namespace подов варианта и проб) и недоступные DNS-endpoints CoreDNS.
-
 Ожидаемое поведение при отказе:
-
 
 | Вариант              | Кто повышает мастера           | Отказ пода мастера                                                                      | Отказ зоны с мастером                                          | Drain узла с мастером                                 | Сеть между зонами |
 | -------------------- | ------------------------------ | --------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------- | ----------------- |
@@ -651,8 +630,54 @@ kubectl exec -n redis-valkey-lab \
 | `valkey-official`    | отдельные поды Sentinel        | новая реплика становится мастером; команды Sentinel висят, пока резолвится мёртвый FQDN | то же                                                          | то же, PDB у данных и у Sentinel отдельно             | то же; отдельные поды Sentinel тоже входят в селектор эксперимента |
 | `valkey-operator`    | сам кластер                    | реплика шарда подхватывает слоты, `slots_fail: 0`                                       | `cluster_state:ok`, пока живы мастера большинства шардов (2 из 3) и реплика каждого; при потере большинства `cluster_state:fail`, после возврата зоны `ok` | PDB создаёт оператор; под шарда ждёт возврата узла    | изоляция большинства мастеров шардов даёт `cluster_state:fail`; после снятия слоты и репликация возвращаются |
 
+#### Отказ мастера
 
-### Отказ узла
+Удалить под текущего мастера (в e2e это `test_failover`) и замерить время до появления нового:
+```bash
+# Sentinel: узнать, кто сейчас мастер
+kubectl exec -n redis-valkey-lab redis-cloudpirates-0 -c sentinel -- \
+   redis-cli -p 26379 SENTINEL get-master-addr-by-name mymaster
+# Кластер: узнать лидера шарда 0
+kubectl exec -n redis-valkey-lab \
+   "$(kubectl get valkeynode -n redis-valkey-lab -o jsonpath='{.items[0].status.podName}')" \
+   -- valkey-cli CLUSTER NODES | grep master
+kubectl delete pod -n redis-valkey-lab <под-мастера> --wait=false
+kubectl get pods -n redis-valkey-lab -w
+```
+
+Для Sentinel — снова опросить `SENTINEL get-master-addr-by-name`, для кластера — `CLUSTER SHARDS`/`CLUSTER INFO`.
+
+Проверяются выборы мастера Sentinel или кластером, переподключение клиента и RPO; потеря узла и диска не проверяется.
+
+**Замер (2026-12-21).** Подтверждение записи в e2e идёт через `WAIT N`, где N — число реплик варианта
+(2 у Sentinel-схем, 1 у кластерной схемы). Поэтому `t_first_write` в таблице — это
+время до первой подтверждённой записи после обрыва соединения, и оно больше
+ручных замеров, где запись подтверждалась одним клиентом: writer ждёт, пока
+запись примет каждая реплика.
+
+| Вариант              | Новый мастер | Первая подтверждённая запись |
+| -------------------- | ------------ | ---------------------------- |
+| `redis-cloudpirates` | 3,4 с        | 12,8 с                       |
+| `redis-groundhog2k`  | 4,0 с        | 11,6 с                       |
+| `valkey-official`    | 3,0 с        | 16,0 с                       |
+| `valkey-operator`    | 8,1 с        | 8,8 с                        |
+
+#### Потеря данных
+
+До отказа непрерывно писать ключи с монотонным счётчиком, после — проверить максимальный ключ. При `appendfsync everysec` допустима потеря примерно до секунды записей; сравните Redis и Valkey на одинаковой нагрузке.
+
+**Замер (2026-12-21).** Подтверждённых записей не теряет ни один вариант:
+
+| Вариант              | Потеря подтверждённых |
+| -------------------- | --------------------- |
+| `redis-cloudpirates` | 0                     |
+| `redis-groundhog2k`  | 0                     |
+| `valkey-official`    | 0                     |
+| `valkey-operator`    | 0                     |
+
+#### Отказ узла
+
+Остановить ВМ узла (`yc compute instance stop --name <узел>`, instance group пересоздаст её), затем проверить, что поды вернулись, а кворум Sentinel (2 из 3) сохранился. При `node_count = 3` в каждой зоне по одному узлу, поэтому отказ узла совпадает с отказом зоны; при `node_count = 6` в зоне два узла, и для отказа зоны останавливать нужно оба. Проверяются уход узла, kubelet и диска, `Pending` у пода с PVC, возврат узла; потеря самого диска не проверяется.
 
 **Замер (2026-12-20).** Две реплики CoreDNS (`rc1a-redis-umur` и `rc1d-redis-iwys`). Остановлена ВМ `rc1f-redis-udev` (зона `ru-central1-f`), на которой стояли мастер `redis-cloudpirates-1`, мастер `valkey-official-0` и мастер шарда 2 `valkey-valkey-cluster-2-0-0`; реплик CoreDNS там не было. Узел стал `NotReady` через 10 с, ВМ остановилась через 26 с; instance group пересоздала её: `STARTING` через 302 с, `RUNNING` через 310 с и узел `Ready` через 390 с. Пока узел был недоступен, в `Pending` побывали три пода — `redis-cloudpirates-1`, `valkey-official-0` и `valkey-valkey-cluster-2-0-0`. `valkey-official-0` и `valkey-valkey-cluster-2-0-0` поднялись на втором узле зоны `ru-central1-f` (`rc1f-redis-ytet`) к 66–74 с; `redis-cloudpirates-1` дольше висел в `Pending` из-за `Multi-Attach error` (диск ещё числился за остановленной ВМ), стал `Running` к 89 с и был готов к 98 с. Все 18 подов вернулись в `Running` и `Ready` через 98 с — ещё до возврата узла.
 
@@ -665,7 +690,9 @@ kubectl exec -n redis-valkey-lab \
 
 Повторный замер на `rc1a-redis-ulen` (зона `ru-central1-a`) дал то же: `NotReady` через 12 с, поды вернулись в `Running` через 89 с, ВМ поднялась в `STARTING` через 221 с и в `RUNNING` через 232 с, узел стал `Ready` через 309–320 с. В обоих замерах поды переезжают на второй узел своей зоны, потому что диск зональный; если второй узел зоны тоже недоступен, под остаётся `Pending` — это и происходит при отказе зоны.
 
-### Отказ зоны
+#### Отказ зоны
+
+Остановить все узлы одной зоны (например, `ru-central1-a`; при `node_count = 6` это два узла) и убедиться, что вариант пережил потерю зоны. Разложение по зонам задают `topologySpreadConstraints`: в values стоит `whenUnsatisfiable: DoNotSchedule` по `topology.kubernetes.io/zone` и по `kubernetes.io/hostname`, у `valkey-operator` — `scheduling.zone.pinning.zones` и `node.spread.shard.mode: Required`. У Helm-вариантов это даёт 1/1/1: под, которому не хватило места, остаётся `Pending`, а не садится рядом с парой. У `valkey-operator` pinning раздаёт зоны по кругу `zones[(shard + node) % 3]`: при трёх шардах мастера оказываются в разных зонах, а реплика каждого шарда — в соседней. Проверяются уход всех узлов зоны, `Pending` у подов с PVC и возврат зоны.
 
 Все четыре варианта поставлены по командам из README, без ручных правок.
 
@@ -725,7 +752,59 @@ endpoint. У groundhog2k адреса заданы IP, его DNS не затр�
 кворум, но и на DNS — при отказе зоны окно недоступности Sentinel длится, пока
 Kubernetes не уберёт мёртвый endpoint.
 
-### Сеть между зонами
+#### Плановое обслуживание: drain узла
+
+`kubectl drain` узла (в e2e — `test_drain` с `E2E_ALLOW_DESTRUCTIVE=1`): проверьте PDB, время переезда и потерю данных, а также кворум и слоты на время обслуживания и возврат после `uncordon`; длительный отказ зоны не проверяется. У данных и Sentinel PDB с `maxUnavailable: 1`: в чартах [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) он включается в values (по умолчанию его там нет), [официальный чарт Valkey](https://github.com/valkey-io/valkey-helm/tree/main/valkey) тоже требует явного включения, а [valkey-operator](https://github.com/valkey-io/valkey-operator) создаёт PDB данных сам в режиме `Cluster` с `maxUnavailable: 1`. Отдельный PDB самого контроллера `valkey-operator` из `helm/valkey-operator/values.yaml` использует `minAvailable: 1`, чтобы при drain оставалась хотя бы одна реплика оператора. Со строгим spread по зонам вытесненному поду на трёх узлах (по одному в зоне) некуда встать, пока узел в `cordon`, поэтому drain упирается в бюджет и заканчивается таймаутом — в e2e это метрика `drain_completed`, а не провал сценария. На шести узлах в зоне есть второй узел, и под переезжает туда, не нарушая pinning.
+
+Сценарий `test_drain` (2026-12-21) выполняет по каждому узлу
+`kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=120s` без
+`--dry-run`, а в `finally` возвращает узел через `kubectl uncordon`. У пода с
+зональным PVC есть второй узел своей зоны, и под переезжает туда,
+не нарушая pinning: все шесть drain завершились без таймаута. На втором узле
+зоны к моменту его drain уже стоят поды с первого узла, поэтому число подов и
+время drain у него больше.
+
+| Узел              | Зона            | Подов до drain | Вытеснено | `drain_completed` | Время drain, с |
+| ----------------- | --------------- | -------------- | --------- | ----------------- | -------------- |
+| `rc1a-redis-itin` | `ru-central1-a` | 14             | 9         | да                | 8,8            |
+| `rc1a-redis-ohes` | `ru-central1-a` | 15             | 10        | да                | 44,8           |
+| `rc1d-redis-ijar` | `ru-central1-d` | 17             | 12        | да                | 17,7           |
+| `rc1d-redis-osor` | `ru-central1-d` | 16             | 11        | да                | 63,5           |
+| `rc1f-redis-atap` | `ru-central1-f` | 14             | 9         | да                | 22,5           |
+| `rc1f-redis-yxyp` | `ru-central1-f` | 19             | 14        | да                | 58,7           |
+
+Восстановление после `uncordon` — по каждому варианту отдельно, секунды:
+
+| Вариант              | `rc1a-redis-itin` | `rc1a-redis-ohes` | `rc1d-redis-ijar` | `rc1d-redis-osor` | `rc1f-redis-atap` | `rc1f-redis-yxyp` | Здоровье, пока узел в `cordon` |
+| -------------------- | ----------------- | ----------------- | ----------------- | ----------------- | ----------------- | ----------------- | ------------------------------ |
+| `redis-cloudpirates` | 6,3               | 5,5               | 5,9               | 5,6               | 5,8               | 5,7               | да на всех шести               |
+| `redis-groundhog2k`  | 5,7               | 5,1               | 5,1               | —                 | 5,1               | 5,1               | нет на `rc1d-redis-osor`       |
+| `valkey-official`    | 6,0               | 5,7               | 5,5               | 5,5               | 5,6               | 5,7               | да на всех шести               |
+| `valkey-operator`    | 11,0              | 9,9               | 9,8               | 9,7               | 9,7               | 9,6               | да на всех шести               |
+
+Остальные инварианты выполняются: узлы после `uncordon` `Ready` и не
+`cordoned`, поды вариантов вернулись, вытеснение не превысило бюджет PDB.
+Артефакт прогона хранит по каждому узлу список подов до drain, вытесненные
+поды, время, здоровье до и после и хвост вывода `kubectl drain`.
+
+`redis-groundhog2k` на `rc1d-redis-osor` не прошёл инвариант
+`healthy_after_drain` и не восстановился (`restored: false`, ожидание 300 с):
+после шести drain поды пересоздавались с новыми IP, и устаревшие записи
+Sentinel подняли порог кворума — это воспроизведение
+[#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) на стенде.
+После прогона все три пода `Running`, но `SENTINEL master redisha` у
+`redis-groundhog2k-2` показывал `num-other-sentinels: 6` (ожидается 2) и
+`num-slaves: 6` (ожидается 2), `SENTINEL sentinels redisha` хранил четыре
+мёртвых адреса, а `SENTINEL ckquorum redisha` вернул `NOQUORUM 3 usable
+Sentinels`. У `redis-groundhog2k-1` — `num-other-sentinels: 4` и
+`num-slaves: 4`, у `redis-groundhog2k-0` — 2 и 2. `SENTINEL RESET redisha` на
+всех трёх подах вернул кворум: на каждом `num-other-sentinels: 2`,
+`num-slaves: 2`, `OK 3 usable Sentinels. Quorum and failover authorization can
+be reached`.
+
+#### Потеря сети между зонами
+
+При установленном Chaos Mesh (раздел «Chaos Mesh») поставить эксперимент `NetworkChaos` между одной зоной и остальными при живых узлах и дисках: `action: partition` (DROP в обе стороны) и `action: netem` (задержка и потери пакетов). По умолчанию сценарий `test_network_partition` отрезает зону с мастером у Sentinel или зону с большинством мастеров шардов у кластера, пишет из подов-проб в каждой зоне и снимает снимки `INFO replication`, Sentinel и `CLUSTER INFO`/`SHARDS`. Проверяются выборы мастера, кворум/слоты, запись из всех зон, split-brain, RPO. Не проверяются отказ узлов, диска и kubelet (правила только в network namespace подов варианта и проб) и недоступные DNS-endpoints CoreDNS.
 
 Сценарий e2e `test_network_partition` проверяет другую сторону отказа, чем
 остановка ВМ узла: узлы, kubelet, API и диски `yc-network-ssd` живы, а трафик
@@ -765,7 +844,7 @@ namespace-scoped Chaos Mesh стенда, поэтому мёртвые DNS-endp
 `targetNamespace` фиксирован на `redis-valkey-lab`; правила `tc` на Cilium в
 туннельном режиме VxLAN требуют отдельной проверки на живом стенде.
 
-#### Как прогнать на стенде
+##### Как прогнать на стенде
 
 Автоматического запуска нет: это destructive-сценарий, а CI в репозитории не
 настроен. Порядок ручного прогона:
@@ -912,26 +991,16 @@ NodeLocal — `rc1a-redis-ohes` (зона `ru-central1-a`). Перед оста�
 ### Полный набор e2e
 
 Полный набор e2e (2026-12-21) проходит четыре установки, четыре отказа мастера
-под нагрузкой и проверку потери записей — 12 из 12. Отчёт складывается в
+под нагрузкой и проверку потери записей — 12 из 12; установка прошла у всех
+четырёх вариантов (`pass`). Отчёт складывается в
 `e2e/artifacts/<run-id>/` (каталог в `.gitignore`, в репозиторий отчёты не
 попадают); как запускать — в `e2e/README.md`.
 
-Подтверждение записи в e2e идёт через `WAIT N`, где N — число реплик варианта
-(2 у Sentinel-схем, 1 у кластерной схемы). Поэтому `t_first_write` в таблице — это
-время до первой подтверждённой записи после обрыва соединения, и оно больше
-ручных замеров, где запись подтверждалась одним клиентом: writer ждёт, пока
-запись примет каждая реплика.
-
-| Вариант              | Установка | Новый мастер | Первая подтверждённая запись | Потеря подтверждённых |
-| -------------------- | --------- | ------------ | ---------------------------- | --------------------- |
-| `redis-cloudpirates` | pass      | 3,4 с        | 12,8 с                       | 0                     |
-| `redis-groundhog2k`  | pass      | 4,0 с        | 11,6 с                       | 0                     |
-| `valkey-official`    | pass      | 3,0 с        | 16,0 с                       | 0                     |
-| `valkey-operator`    | pass      | 8,1 с        | 8,8 с                        | 0                     |
+Замеры отказа мастера — в подразделе «Отказ мастера», потери записей — в
+подразделе «Потеря данных».
 
 Версии стенда: Redis 8.12.2, Valkey 9.2.2, чарты groundhog2k 2.5.6,
-CloudPirates 0.42.10, официальный чарт Valkey 1.1.1, оператор 0.10.1. Подтверждённых
-записей не теряет ни один вариант.
+CloudPirates 0.42.10, официальный чарт Valkey 1.1.1, оператор 0.10.1.
 
 ### Две копии в разных namespace
 
@@ -982,54 +1051,6 @@ Helm-релизы и CR снимаются, namespace `<namespace>-b` удаля
 `idle_copy_untouched`, что в `b` не появилось ключей профиля, мастер не
 менялся, evictions и AOF не двигались. Подробности запуска — в
 `e2e/README.md`, раздел «Две копии в разных namespace».
-
-### Плановое обслуживание: drain узла
-
-Сценарий `test_drain` (2026-12-21) выполняет по каждому узлу
-`kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=120s` без
-`--dry-run`, а в `finally` возвращает узел через `kubectl uncordon`. У пода с
-зональным PVC есть второй узел своей зоны, и под переезжает туда,
-не нарушая pinning: все шесть drain завершились без таймаута. На втором узле
-зоны к моменту его drain уже стоят поды с первого узла, поэтому число подов и
-время drain у него больше.
-
-| Узел              | Зона            | Подов до drain | Вытеснено | `drain_completed` | Время drain, с |
-| ----------------- | --------------- | -------------- | --------- | ----------------- | -------------- |
-| `rc1a-redis-itin` | `ru-central1-a` | 14             | 9         | да                | 8,8            |
-| `rc1a-redis-ohes` | `ru-central1-a` | 15             | 10        | да                | 44,8           |
-| `rc1d-redis-ijar` | `ru-central1-d` | 17             | 12        | да                | 17,7           |
-| `rc1d-redis-osor` | `ru-central1-d` | 16             | 11        | да                | 63,5           |
-| `rc1f-redis-atap` | `ru-central1-f` | 14             | 9         | да                | 22,5           |
-| `rc1f-redis-yxyp` | `ru-central1-f` | 19             | 14        | да                | 58,7           |
-
-Восстановление после `uncordon` — по каждому варианту отдельно, секунды:
-
-| Вариант              | `rc1a-redis-itin` | `rc1a-redis-ohes` | `rc1d-redis-ijar` | `rc1d-redis-osor` | `rc1f-redis-atap` | `rc1f-redis-yxyp` | Здоровье, пока узел в `cordon` |
-| -------------------- | ----------------- | ----------------- | ----------------- | ----------------- | ----------------- | ----------------- | ------------------------------ |
-| `redis-cloudpirates` | 6,3               | 5,5               | 5,9               | 5,6               | 5,8               | 5,7               | да на всех шести               |
-| `redis-groundhog2k`  | 5,7               | 5,1               | 5,1               | —                 | 5,1               | 5,1               | нет на `rc1d-redis-osor`       |
-| `valkey-official`    | 6,0               | 5,7               | 5,5               | 5,5               | 5,6               | 5,7               | да на всех шести               |
-| `valkey-operator`    | 11,0              | 9,9               | 9,8               | 9,7               | 9,7               | 9,6               | да на всех шести               |
-
-Остальные инварианты выполняются: узлы после `uncordon` `Ready` и не
-`cordoned`, поды вариантов вернулись, вытеснение не превысило бюджет PDB.
-Артефакт прогона хранит по каждому узлу список подов до drain, вытесненные
-поды, время, здоровье до и после и хвост вывода `kubectl drain`.
-
-`redis-groundhog2k` на `rc1d-redis-osor` не прошёл инвариант
-`healthy_after_drain` и не восстановился (`restored: false`, ожидание 300 с):
-после шести drain поды пересоздавались с новыми IP, и устаревшие записи
-Sentinel подняли порог кворума — это воспроизведение
-[#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) на стенде.
-После прогона все три пода `Running`, но `SENTINEL master redisha` у
-`redis-groundhog2k-2` показывал `num-other-sentinels: 6` (ожидается 2) и
-`num-slaves: 6` (ожидается 2), `SENTINEL sentinels redisha` хранил четыре
-мёртвых адреса, а `SENTINEL ckquorum redisha` вернул `NOQUORUM 3 usable
-Sentinels`. У `redis-groundhog2k-1` — `num-other-sentinels: 4` и
-`num-slaves: 4`, у `redis-groundhog2k-0` — 2 и 2. `SENTINEL RESET redisha` на
-всех трёх подах вернул кворум: на каждом `num-other-sentinels: 2`,
-`num-slaves: 2`, `OK 3 usable Sentinels. Quorum and failover authorization can
-be reached`.
 
 ### Пропускная способность и задержка
 
