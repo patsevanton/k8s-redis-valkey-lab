@@ -2,7 +2,7 @@
 
 ## Введение
 
-В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.5](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.10](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный чарт [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме.  Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
+В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.6](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.10](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный чарт [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме.  Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
 
 Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты замеров на стенде: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
 
@@ -82,13 +82,13 @@ kubectl create namespace redis-valkey-lab
 
 ### Helm: Redis, чарт groundhog2k
 
-Репозиторий чарта: [https://github.com/groundhog2k/helm-charts/tree/master/charts/redis](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis). Версия чарта — 2.5.5.
+Репозиторий чарта: [https://github.com/groundhog2k/helm-charts/tree/master/charts/redis](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis). Версия чарта — 2.5.6.
 
 ```bash
 helm repo add groundhog2k https://groundhog2k.github.io/helm-charts
 helm repo update groundhog2k
 helm upgrade --install redis-groundhog2k groundhog2k/redis \
-  --version 2.5.5 -n redis-valkey-lab --create-namespace \
+  --version 2.5.6 -n redis-valkey-lab --create-namespace \
   -f helm/redis-groundhog2k/values.yaml
 ```
 
@@ -128,10 +128,14 @@ metrics:
   exporter:
     image:
       tag: "v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
-  # ServiceMonitor чарта не включаем: скрейп с подов идёт через наш
-  # VMPodScrape (monitoring/redis-scrapes.yaml), одинаково у всех четырёх
-  # вариантов, а ServiceMonitor дал бы дубли тех же метрик.
+  # ServiceMonitor и PodMonitor чарта не включаем: скрейп с подов идёт через
+  # наш VMPodScrape (monitoring/redis-scrapes.yaml), одинаково у всех четырёх
+  # вариантов, а ServiceMonitor и PodMonitor дали бы дубли тех же метрик.
+  # VM-оператор конвертирует PodMonitor в VMPodScrape в namespace релиза, и
+  # после выключения оставляет его без ownerReferences.
   serviceMonitor:
+    enabled: false
+  podMonitor:
     enabled: false
 
 sentinelResources:
@@ -520,7 +524,7 @@ spec:
 
 Установка VictoriaMetrics K8s Stack, Traefik, Grafana, скрейпов и дашборда — в [docs/monitoring.md](docs/monitoring.md).
 
-Открыл issue про отсутствие `PodMonitor` для чартов groundhog2k и CloudPirates и для сайдкара экспортёра в `valkey-operator`. `PodMonitor` нужен, чтобы скрейпить поды напрямую по порту 9121, независимо от `Service`, готовности пода и имён сервисов и портов. В CloudPirates 0.42.10 `metrics.podMonitor` появился (issue [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) закрыт), но чарт рендерит два endpoint на порт `metrics`: `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel. Оператор VictoriaMetrics конвертирует `PodMonitor` в `VMPodScrape`, и на стенде A/D/F 2026-12-21 `redis_up` по namespace дал 21 серию вместо 15: у каждого пода CloudPirates по три серии (`scrape_target=redis`, `scrape_target=sentinel` и наша от `VMPodScrape`), `count by (namespace, pod)` равен 3, проверка `== 1` в `test_coexistence` падает. После выключения `metrics.podMonitor` сконвертированный `VMPodScrape` остаётся без `ownerReferences` и удаляется вручную. Поэтому в values CloudPirates `metrics.podMonitor.enabled: false`, у groundhog2k `metrics.serviceMonitor.enabled: false`, а скрейп с подов задают собственные `VMPodScrape` в `monitoring/redis-scrapes.yaml`.
+Открыл issue про отсутствие `PodMonitor` для чартов groundhog2k и CloudPirates и для сайдкара экспортёра в `valkey-operator`. `PodMonitor` нужен, чтобы скрейпить поды напрямую по порту 9121, независимо от `Service`, готовности пода и имён сервисов и портов. В CloudPirates 0.42.10 `metrics.podMonitor` появился (issue [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) закрыт), но чарт рендерит два endpoint на порт `metrics`: `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel. Оператор VictoriaMetrics конвертирует `PodMonitor` в `VMPodScrape`, и на стенде A/D/F 2026-12-21 `redis_up` по namespace дал 21 серию вместо 15: у каждого пода CloudPirates по три серии (`scrape_target=redis`, `scrape_target=sentinel` и наша от `VMPodScrape`), `count by (namespace, pod)` равен 3, проверка `== 1` в `test_coexistence` падает. После выключения `metrics.podMonitor` сконвертированный `VMPodScrape` остаётся без `ownerReferences` и удаляется вручную. В groundhog2k 2.5.6 `metrics.podMonitor` тоже появился (issue [#1631](https://github.com/groundhog2k/helm-charts/issues/1631) закрыт, PR [#1632](https://github.com/groundhog2k/helm-charts/pull/1632)): чарт рендерит один endpoint `/metrics` на порт `exporter` с селектором `app.kubernetes.io/name: redis` и `app.kubernetes.io/instance: <release>`. Оператор VictoriaMetrics конвертирует его в `VMPodScrape` `redis-groundhog2k` в namespace релиза; на стенде A/D/F 2026-12-22 с ним `redis_up` по namespace дал 6 серий вместо 3 — у каждого пода по две серии с `job=redis-valkey-lab/redis-groundhog2k` от сконвертированного `PodMonitor` и `job=vmks/redis-groundhog2k` от нашего `VMPodScrape`, `count by (namespace, pod)` равен 2. После выключения `metrics.podMonitor` Helm удаляет `PodMonitor`, а сконвертированный `VMPodScrape` остаётся без `ownerReferences`, и его удаляют вручную. Поэтому в values CloudPirates и groundhog2k `metrics.podMonitor.enabled: false`, у groundhog2k ещё `metrics.serviceMonitor.enabled: false`, а скрейп с подов задают собственные `VMPodScrape` в `monitoring/redis-scrapes.yaml`.
 
 ## Chaos Mesh
 
@@ -783,11 +787,61 @@ namespace-scoped Chaos Mesh стенда, поэтому мёртвые DNS-endp
    и заполнить замеры в разделе ниже. Процедура уборки Chaos Mesh — в
    [chaos/README.md](chaos/README.md).
 
-**Результаты на стенде A/D/F.** Живой замер этого сценария ещё не снят: на
-2026-12-22 стенд недоступен, поэтому цифры здесь не приводятся и таблица не
-заполнена выдуманными значениями. После прогона на A/D/F сюда попадут время
-смены мастера, ошибки writer, split-brain за окно, потеря подтверждённых
-записей и времена восстановления по каждому варианту и обоим режимам.
+**Результаты на стенде A/D/F (2026-12-22).** Шесть узлов 2 vCPU / 8 ГиБ, по два
+в зоне `ru-central1-a`, `ru-central1-d` и `ru-central1-f`, Kubernetes 1.35.1,
+региональный мастер в трёх зонах. Прогоны: `20261222-adf-network2` — три
+Sentinel-варианта, `20261222-adf-network2-vo` — `valkey-operator` после
+исправления разбора `redis-cli -c` (фильтр строк `-> Redirected to slot ...`,
+регрессионный тест в `e2e/tests/test_partition.py`), `20261222-adf-network2-gh`
+— `redis-groundhog2k` после `SENTINEL RESET redisha` на всех трёх подах:
+устаревшие записи Sentinel от прошлой смены IP ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77))
+в первом прогоне не дали живым зонам выбрать мастера, и вышло ложное
+«отсутствие failover». После сброса результат ниже.
+
+В обоих режимах отрезана зона текущего мастера у Sentinel-вариантов (у
+`redis-cloudpirates`, `redis-groundhog2k` и `valkey-operator` это
+`ru-central1-a`, у `valkey-official` — `ru-central1-d`) или зона с
+большинством мастеров шардов у кластера. Окно — 60 с; `t` после снятия
+считается от удаления `NetworkChaos`. Все восемь прогонов (четыре варианта ×
+два режима) прошли инварианты: подтверждённых записей не потеряно ни одной
+(`writes_lost: 0`), после снятия восстанавливаются репликация, здоровье,
+кворум у Sentinel и слоты у оператора.
+
+| Вариант | Подтверждено записей | Скорость, з/с | Ошибки writer | Split-brain в окне | Смена мастера, с | Репликация, с | Health, с | Запись после снятия, с |
+| --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| `redis-cloudpirates` | 1416 | 8,6 | `WAIT=52; timeout=6` | да: мастер в отрезанной зоне и новый в живой, `masters_max: 2`, кворум min 1 | 1,1 | 14,2 | 11,1 | 0,3 |
+| `redis-groundhog2k` | 1384 | 8,5 | `WAIT=52; timeout=8` | да: то же, `masters_max: 2`, кворум min 1 | 12,3 | 13,8 | 10,6 | 1,2 |
+| `valkey-official` | 1384 | 8,4 | `WAIT=54; timeout=8` | да: то же, `masters_max: 2`, кворум min 1 | 1,1 | 14,2 | 11,0 | 0,2 |
+| `valkey-operator` | 878 | 5,3 | `CLUSTERDOWN=643; WAIT=15` | нет; `cluster_state:fail`, слотов без мастера до 5462, затем `cluster_state:ok` и 16384 слота | — | 1,1 | 13,2 | 5,0 |
+
+В `network_partition` Sentinel-варианты теряют мастера в отрезанной зоне:
+`masters_max: 2` — старый мастер остаётся в изоляции (клиенты туда не
+попадают), в живых зонах Sentinel выбирают нового; кворум в окне опускается до
+1 из 3, но после снятия снова 3 из 3. У `valkey-operator` при изоляции зоны с
+большинством мастеров шардов кластер переходит в `cluster_state:fail` и часть
+слотов не обслуживается (`slots_fail_max: 5462`), запись в окне
+подтверждается только после восстановления; после снятия `slots_fail: 0`,
+`cluster_state:ok`. Ошибки `WAIT`/`timeout` у Sentinel-вариантов — это
+`WAIT 1` в момент выбора мастера и таймауты `redis-cli` в отрезанной зоне;
+`CLUSTERDOWN` у оператора — ожидаемый отказ слотов.
+
+`network_degradation` (150 мс задержки, 50 мс джиттера, 10 % потерь, 60 с):
+мастер не менялся, `masters_max: 1`, split-brain не наблюдался, у оператора
+`cluster_fail_seen: false` и `slots_fail_max: 0`. Ошибки writer — в основном
+таймауты `redis-cli` на замедленном канале.
+
+| Вариант | Подтверждено | Скорость, з/с | Ошибки writer | Во время окна: первая запись, с | Lost | Репликация, с | Health, с | Запись после снятия, с |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| `redis-cloudpirates` | 954 | 6,1 | `WAIT=4; timeout=34` | 0,2 | 0 | 1,1 | 11,0 | 0,2 |
+| `redis-groundhog2k` | 1142 | 6,2 | `WAIT=1; timeout=42` | 0,3 | 0 | 1,1 | 10,7 | 0,2 |
+| `valkey-official` | 920 | 5,8 | `WAIT=5; timeout=46` | 0,5 | 0 | 1,1 | 11,1 | 0,2 |
+| `valkey-operator` | 1041 | 6,2 | `WAIT=17` | 0,4 | 0 | 1,1 | 13,5 | 0,1 |
+
+В первом прогоне `20261222-adf-network2` у `valkey-operator` writer ошибочно
+падал на всех записях: `redis-cli -c` печатал перед `OK` строку
+`-> Redirected to slot [...] located at ...`, и разбор ответа `SET/WAIT/GET`
+сдвигался. Это исправлено фильтром строки редиректа и тестом; прогон
+`20261222-adf-network2-vo` прошёл оба режима.
 
 ### DNS-матрица: NodeLocal DNSCache
 
@@ -860,7 +914,7 @@ Kubernetes 1.35.1, 2026-12-21) проходит четыре установки,
 | `valkey-official`    | pass      | 3,0 с        | 16,0 с                       | 0                     |
 | `valkey-operator`    | pass      | 8,1 с        | 8,8 с                        | 0                     |
 
-Версии стенда: Redis 8.12.2, Valkey 9.2.2, чарты groundhog2k 2.5.5,
+Версии стенда: Redis 8.12.2, Valkey 9.2.2, чарты groundhog2k 2.5.6,
 CloudPirates 0.42.10, официальный чарт Valkey 1.1.1, оператор 0.10.1. Подтверждённых
 записей не теряет ни один вариант.
 
@@ -1185,8 +1239,8 @@ DNS. На стенде A/D/F (2026-12-21) с двумя репликами CoreD
 
 **groundhog2k/helm-charts**
 
-- [#1611](https://github.com/groundhog2k/helm-charts/issues/1611) — при `haMode.enabled` Sentinel работает сайдкаром в подах данных, а spread по зонам по умолчанию не задан: отказ зоны с двумя подами снимает кворум Sentinel. Закрыт 2026-11-23; в чарте 2.5.5 `topologySpreadConstraints` по-прежнему пуст, поэтому в стенде spread задан явно.
-- [#1631](https://github.com/groundhog2k/helm-charts/issues/1631) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Открыт; в стенде скрейп с подов задан собственным `VMPodScrape`.
+- [#1611](https://github.com/groundhog2k/helm-charts/issues/1611) — при `haMode.enabled` Sentinel работает сайдкаром в подах данных, а spread по зонам по умолчанию не задан: отказ зоны с двумя подами снимает кворум Sentinel. Закрыт 2026-11-23; в чарте 2.5.6 `topologySpreadConstraints` по-прежнему пуст, поэтому в стенде spread задан явно.
+- [#1631](https://github.com/groundhog2k/helm-charts/issues/1631) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Закрыт 2026-12-21, исправлено в 2.5.6 (PR [#1632](https://github.com/groundhog2k/helm-charts/pull/1632)): `metrics.podMonitor` рендерит один endpoint `/metrics` на порт `exporter`. В стенде `metrics.podMonitor.enabled: false`: VM-оператор конвертирует `PodMonitor` в `VMPodScrape` своего namespace, `redis_up` даёт 6 серий вместо 3 (по 2 на под), а после выключения сконвертированный `VMPodScrape` остаётся без `ownerReferences`.
 
 **CloudPirates-io/helm-charts**
 
@@ -1200,4 +1254,4 @@ DNS. На стенде A/D/F (2026-12-21) с двумя репликами CoreD
 **patsevanton/k8s-redis-valkey-lab**
 
 - [#78](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/78) — воспроизведение дефекта OT-оператора на стенде, заменяет [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6): после отказа мастера пересозданный под не возвращается в кластер. На 0.28.1 не исправлено (релиз 2026-12-21 #1978 не затрагивает); логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978). Вариант выведен из стенда до появления upstream-исправления, повторить можно только после opt-in для `NODE_CONF_DIR`.
-- [#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) — `redis-groundhog2k`: после смены IP пода Sentinel помнит старый адрес, порог кворума растёт, и второй вытесненный под уже не переживается (`NOQUORUM`). Заменяет [#73](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/73); на чарте 2.5.5 кворум возвращает только `SENTINEL RESET`.
+- [#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) — `redis-groundhog2k`: после смены IP пода Sentinel помнит старый адрес, порог кворума растёт, и второй вытесненный под уже не переживается (`NOQUORUM`). Заменяет [#73](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/73); на чарте 2.5.6 кворум возвращает только `SENTINEL RESET`.
