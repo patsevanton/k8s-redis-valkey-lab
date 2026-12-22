@@ -285,6 +285,28 @@ class Kube:
         except LabError:
             return False
 
+    def get_raw(self, path: str) -> str:
+        """Прочитать путь API-сервера через `kubectl get --raw`."""
+
+        return self._run(kubectl_base(None, self.context) + ["get", "--raw", path])
+
+    def pod_metrics(
+        self,
+        pod: str,
+        port: int,
+        *,
+        namespace: str | None = None,
+        path: str = "metrics",
+    ) -> str:
+        """Снять `/metrics` с порта пода через proxy API-сервера.
+
+        Не требует port-forward и работает, даже когда поды на других узлах;
+        проксирует запрос сам API-сервер.
+        """
+
+        ns = self.namespace if namespace is None else namespace
+        return self.get_raw(f"/api/v1/namespaces/{ns}/pods/{pod}:{port}/proxy/{path.lstrip('/')}")
+
     def delete_pod(self, pod: str, *, wait: bool = False, grace: int | None = 0) -> None:
         args = self.base() + ["delete", "pod", pod, f"--wait={'true' if wait else 'false'}"]
         if grace is not None:
