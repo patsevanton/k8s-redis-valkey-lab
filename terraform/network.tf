@@ -74,6 +74,14 @@ resource "yandex_vpc_security_group" "master" {
   labels     = var.labels
 
   ingress {
+    description       = "Network Load Balancer health checks of the regional master"
+    protocol          = "TCP"
+    from_port         = 0
+    to_port           = 65535
+    predefined_target = "loadbalancer_healthchecks"
+  }
+
+  ingress {
     description    = "Kubernetes API over TLS"
     protocol       = "TCP"
     port           = 443

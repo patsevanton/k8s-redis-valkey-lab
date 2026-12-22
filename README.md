@@ -2,7 +2,7 @@
 
 ## Введение
 
-В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.5](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.8](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный чарт [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме.  Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
+В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.5](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.10](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный чарт [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме.  Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
 
 Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты замеров на стенде: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
 
@@ -57,7 +57,7 @@
 
 ## Стенд
 
-Стенд поднимается Terraform в каталоге `terraform/`: шесть узлов 2 vCPU / 8 ГиБ в рабочих зонах `ru-central1-a`, `ru-central1-d` и `ru-central1-f` (по два в зоне), мастер — региональный в тех же трёх зонах, без публичных IP у узлов (`AGENTS.md`). Нужны `terraform` 1.5+ и настроенный `yc`.
+Стенд поднимается Terraform в каталоге `terraform/`: шесть узлов 2 vCPU / 8 ГиБ в рабочих зонах `ru-central1-a`, `ru-central1-d` и `ru-central1-f` (по два в зоне), мастер — региональный в тех же трёх зонах, без публичных IP у узлов (`AGENTS.md`). Для регионального мастера в его группе безопасности открыто входящее правило `loadbalancer_healthchecks` (TCP): без него сетевой балансировщик не проверяет хосты мастера и кластер остаётся в `PROVISIONING`/`UNHEALTHY`. Нужны `terraform` 1.5+ и настроенный `yc`.
 
 ```bash
 cd terraform
@@ -166,11 +166,11 @@ podDisruptionBudget:
 
 ### Helm: Redis, чарт CloudPirates
 
-Репозиторий чарта: [https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis). Версия чарта — 0.42.8.
+Репозиторий чарта: [https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis). Версия чарта — 0.42.10.
 
 ```bash
 helm upgrade --install redis-cloudpirates oci://registry-1.docker.io/cloudpirates/redis \
-  --version 0.42.8 -n redis-valkey-lab --create-namespace \
+  --version 0.42.10 -n redis-valkey-lab --create-namespace \
   -f helm/redis-cloudpirates/values.yaml
 ```
 
@@ -520,7 +520,7 @@ spec:
 
 Установка VictoriaMetrics K8s Stack, Traefik, Grafana, скрейпов и дашборда — в [docs/monitoring.md](docs/monitoring.md).
 
-Открыл issue про отсутствие `PodMonitor` для чартов groundhog2k и CloudPirates и для сайдкара экспортёра в `valkey-operator`. `PodMonitor` нужен, чтобы скрейпить поды напрямую по порту 9121, независимо от `Service`, готовности пода и имён сервисов и портов. Пока поддержки нет, в стенде выставлены `serviceMonitor.enabled: false` и используются собственные `VMPodScrape` в `monitoring/redis-scrapes.yaml`.
+Открыл issue про отсутствие `PodMonitor` для чартов groundhog2k и CloudPirates и для сайдкара экспортёра в `valkey-operator`. `PodMonitor` нужен, чтобы скрейпить поды напрямую по порту 9121, независимо от `Service`, готовности пода и имён сервисов и портов. В CloudPirates 0.42.10 `metrics.podMonitor` появился (issue [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) закрыт), но чарт рендерит два endpoint на порт `metrics`: `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel. Оператор VictoriaMetrics конвертирует `PodMonitor` в `VMPodScrape`, и на стенде A/D/F 2026-12-21 `redis_up` по namespace дал 21 серию вместо 15: у каждого пода CloudPirates по три серии (`scrape_target=redis`, `scrape_target=sentinel` и наша от `VMPodScrape`), `count by (namespace, pod)` равен 3, проверка `== 1` в `test_coexistence` падает. После выключения `metrics.podMonitor` сконвертированный `VMPodScrape` остаётся без `ownerReferences` и удаляется вручную. Поэтому в values CloudPirates `metrics.podMonitor.enabled: false`, у groundhog2k `metrics.serviceMonitor.enabled: false`, а скрейп с подов задают собственные `VMPodScrape` в `monitoring/redis-scrapes.yaml`.
 
 ## Сценарии сравнения
 
@@ -586,7 +586,7 @@ kubectl exec -n redis-valkey-lab \
 | узел                   | `kubectl drain`, e2e `test_drain` с `E2E_ALLOW_DESTRUCTIVE=1`                              | PDB, кворум и слоты на время обслуживания, возврат после `uncordon`   | длительный отказ зоны                                                                    |
 | зона, железо           | остановка ВМ узла: `yc compute instance stop --name <узел>`; instance group пересоздаёт ВМ | уход узла, kubelet и диска зоны, `Pending` у пода с PVC, возврат зоны | потеря самого диска; отказ зоны control plane                                            |
 | зона, сеть             | не воспроизводится                                                                         | —                                                                     | потеря связи между зонами без остановки узлов: задержки, потери пакетов, разделение сети |
-| регион и control plane | не воспроизводится                                                                         | —                                                                     | отказ зоны, где живёт API server; нужны региональный мастер и бэкапы                     |
+| регион и control plane | остановка всех узлов зоны и проба `https://<api>/healthz`; региональный мастер            | API отвечает 200 при отказе зоны A, мастер и узлы возвращаются           | остановка хостов control plane из пользовательского каталога невоспроизводима (Managed K8s); бэкапы и восстановление не проверялись |
 
 
 1. **Отказ мастера.** Удалить под текущего мастера и замерить время до появления нового:
@@ -616,7 +616,7 @@ kubectl exec -n redis-valkey-lab \
 | `redis-groundhog2k`  | Sentinel-сайдкар               | новая реплика становится мастером, клиент переподключается по адресу из Sentinel        | повышение на реплику в живой зоне, кворум 2 из 3               | PDB пропускает один под; под с PVC ждёт возврата узла |
 | `redis-cloudpirates` | Sentinel-сайдкар и preStop-хук | около секунды до записи в нового мастера                                                | то же; кворум проседает, пока DNS держит endpoint мёртвой зоны | то же                                                 |
 | `valkey-official`    | отдельные поды Sentinel        | новая реплика становится мастером; команды Sentinel висят, пока резолвится мёртвый FQDN | то же                                                          | то же, PDB у данных и у Sentinel отдельно             |
-| `valkey-operator`    | сам кластер                    | реплика шарда подхватывает слоты, `slots_fail: 0`                                       | `cluster_state:ok`, пока у каждого шарда жива реплика          | PDB создаёт оператор; под шарда ждёт возврата узла    |
+| `valkey-operator`    | сам кластер                    | реплика шарда подхватывает слоты, `slots_fail: 0`                                       | `cluster_state:ok`, пока живы мастера большинства шардов (2 из 3) и реплика каждого; при потере большинства `cluster_state:fail`, после возврата зоны `ok` | PDB создаёт оператор; под шарда ждёт возврата узла    |
 
 
 ### Отказ узла
@@ -640,42 +640,118 @@ kubectl exec -n redis-valkey-lab \
 
 **Функциональность.** `SET`/`GET`/`TTL`/`HSET`/`XADD` работают на всех четырёх вариантах, реплики читают запись мастера (`role:slave`, `master_link_status:up`), `MODULE LIST` отдаёт `vectorset` у Redis и `lua` у Valkey, `SENTINEL ckquorum` — 3 из 3 у всех Sentinel-вариантов, у valkey-operator `cluster_state:ok` и 16384 слота, у данных и Sentinel PDB с `maxUnavailable: 1`, у самого оператора — `minAvailable: 1`, а настоящий `kubectl drain` (сценарий `test_drain`) разбирает узел в пределах бюджета — результат в разделе «Плановое обслуживание: drain узла».
 
-**Замер на стенде A/D/F (2026-12-20).** Шесть узлов 2 vCPU / 8 ГиБ, по два в зоне `ru-central1-a`, `ru-central1-d` и `ru-central1-f`, Kubernetes 1.35.1, две реплики CoreDNS в `ru-central1-a` и `ru-central1-d`. Остановлены обе ВМ зоны `ru-central1-a` — `rc1a-redis-ulen` и `rc1a-redis-umur`: `NotReady` наступил через 3 и 9 с; `rc1a-redis-ulen` остановилась на 11 с, поднялась в `STARTING` на 44 с и в `RUNNING` на 53 с, `rc1a-redis-umur` остановилась на 44 с, поднялась в `STARTING` на 77 с и в `RUNNING` на 94 с; узлы стали `Ready` через 132 и 173 с. Шесть подов с зональными PVC висели в `Pending` с 11 по 189 с — `redis-cloudpirates-2`, `redis-groundhog2k-2`, `valkey-official-2`, `valkey-official-sentinel-1`, `valkey-valkey-cluster-0-0-0` и `valkey-valkey-cluster-2-1-0`: планировщик не мог поставить их на четыре узла других зон (не совпадает node affinity тома и пода) и на два узла зоны A (непереносимые taint). Все 18 подов (данные, Sentinel и кластер оператора) вернулись в `Running` через 213 с (устойчиво через 229 с, около 3,5 минуты); раскладка 1/1/1 у Helm-вариантов и по два пода на зону у оператора восстановилась, поды встали на `rc1a-redis-ulen`.
+**Замер на стенде A/D/F (2026-12-21).** Шесть узлов 2 vCPU / 8 ГиБ, по два в
+зоне `ru-central1-a`, `ru-central1-d` и `ru-central1-f`, Kubernetes 1.35.1,
+региональный мастер в трёх зонах, две реплики CoreDNS — в `ru-central1-a`
+(`rc1a-redis-ohes`) и `ru-central1-f` (`rc1f-redis-yxyp`). Остановлены обе ВМ
+зоны `ru-central1-a` — `rc1a-redis-itin` и `rc1a-redis-ohes`. Отказ зоны A
+воспроизведён дважды: первый проход — при мастерах `redis-groundhog2k-2` и
+`valkey-official-0` в зоне A и двух мастерах шардов `valkey-operator`
+(`0-0-0` и `2-1-0`) в A (так сложилось после прошлых failover-тестов), второй —
+после возврата мастера шарда 2 в зону F через `CLUSTER FAILOVER`, когда у
+оператора снова было по одному мастеру на зону.
 
+| Проход | `NotReady` обеих ВМ, с | ВМ `STOPPED`, с | ВМ `RUNNING`, с | Узлы `Ready`, с | Все 18 подов `Ready`, с | `Pending` max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| первый (23:06 UTC) | 11,6 | 35,3 | 82,7 | 161,8 | 265,2 | 6 |
+| второй (23:14 UTC) | 11,5 | 27,6 | 67,1 | 155,1 | 250,8 | 6 |
 
-| Вариант              | Что было в `ru-central1-a`                         | Итог                                                                                                                                                                                                                                                                             |
-| -------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `redis-groundhog2k`  | реплика `redis-groundhog2k-2` и её Sentinel        | мастер `redis-groundhog2k-0` в `ru-central1-f` не менялся; 2 из 3 живых Sentinel отвечали, но `SENTINEL ckquorum` возвращал `NOQUORUM 2 usable Sentinels`: после прошлого отказа узла Sentinel помнит старые IP подов ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)), порог большинства вырос. После возврата отвечают 3 из 3, но `num-other-sentinels` остаётся завышенным (4, 5 и 2), на одном поде `ckquorum` всё ещё `NOQUORUM 3 usable Sentinels` |
-| `redis-cloudpirates` | реплика `redis-cloudpirates-2`                     | мастер `redis-cloudpirates-1` в `ru-central1-f` не менялся; во время DNS-окна отвечал 1 из 3 Sentinel, после возврата 3 из 3, под вернулся репликой                                                                                                                              |
-| `valkey-official`    | мастер `valkey-official-2` и `valkey-official-sentinel-1` | failover на `valkey-official-0` в `ru-central1-f`: `+try-failover` 05:11:50.061, `+switch-master` 05:11:51.436 (1,4 с; около 9 с от остановки); команды Sentinel висели из-за DNS около 2,5 минуты, после возврата кворум 3 из 3, `valkey-official-2` вернулся репликой                                                                 |
-| `valkey-operator`    | мастер шарда 0 `valkey-valkey-cluster-0-0-0` и реплика шарда 2 `valkey-valkey-cluster-2-1-0` | шард 0 подхватила реплика `valkey-valkey-cluster-0-1-0` в `ru-central1-d`; мастера шардов 1 и 2 в `ru-central1-f` не менялись; `cluster_state:ok`, `cluster_slots_assigned:16384`, `cluster_slots_fail:0`; во время отказа 4 пода Running и 2 Pending, после возврата 6 Running и 3 мастера, конфликтов слотов нет |
+В обоих проходах шесть подов с зональными PVC оставались `Pending` с 11,6 с до
+возврата узлов — `redis-cloudpirates-2`, `redis-groundhog2k-2`,
+`valkey-official-0`, `valkey-official-sentinel-1`,
+`valkey-valkey-cluster-0-0-0` и `valkey-valkey-cluster-2-1-0`: планировщик не
+мог поставить их на четыре узла других зон (не совпадает node affinity тома и
+пода) и на два узла зоны A (непереносимые taint). После возврата узлов поды
+пересоздались с новыми IP, все 18 подов (данные, Sentinel и кластер оператора)
+стали `Ready` через 265,2 с в первом проходе и через 250,8 с во втором (около
+4,2–4,4 минуты). Раскладка 1/1/1 у Helm-вариантов и по два пода на зону у
+оператора восстановилась. API регионального мастера
+`https://89.169.137.198/healthz` в обоих проходах отвечал 200 на всех пробах
+(34 и 32 пробы с шагом 5 с, отказов 0); хосты control plane принадлежат
+Managed K8s и из каталога не останавливаются, поэтому отказ самого control
+plane и бэкапы не проверялись ([#153](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/153)).
 
+| Вариант | Что было в `ru-central1-a` | Итог |
+| --- | --- | --- |
+| `redis-groundhog2k` | первый проход: мастер `redis-groundhog2k-2` и его Sentinel; второй — реплика `redis-groundhog2k-2` | В первом проходе failover на `redis-groundhog2k-0` в `ru-central1-f`: `+try-failover` 23:06:13.054 (8,0 с от T0), `+switch-master` 23:06:21.411 (16,4 с); вернувшийся под с новым IP стал репликой. Во втором проходе мастер в `ru-central1-f` не менялся. После возврата отвечают 3 из 3 Sentinel, `ckquorum` — 3 из 3, но из-за смены IP пода устаревшие записи Sentinel подняли `num-other-sentinels` до 3 на двух подах ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)); `SENTINEL RESET redisha` на всех трёх подах вернул 2/2 |
+| `redis-cloudpirates` | реплика `redis-cloudpirates-2` и её Sentinel | мастер `redis-cloudpirates-1` в `ru-central1-f` не менялся; в DNS-окне команды Sentinel висели или падали, `ckquorum` показывал `NOQUORUM`, после возврата 3 из 3 `OK`, под вернулся репликой |
+| `valkey-official` | первый проход: мастер `valkey-official-0` и Sentinel `valkey-official-sentinel-1`; второй — реплика `valkey-official-0` | В первом проходе failover на `valkey-official-2` в `ru-central1-f`: `+try-failover` 23:06:12.980, `+switch-master` 23:06:15.184 (10,1 с от T0); команды Sentinel висели из-за DNS около 2,5 минуты, после возврата кворум 3 из 3, `valkey-official-0` вернулся репликой. Во втором проходе мастер не менялся, после возврата кворум 3 из 3 |
+| `valkey-operator` | оба прохода: мастер шарда 0 `valkey-valkey-cluster-0-0-0` и реплика шарда 2 `valkey-valkey-cluster-2-1-0`; в первом проходе мастером шарда 2 был `2-1-0`, во втором — `2-0-0` | В первом проходе в A было два мастера из трёх (`0-0-0` и `2-1-0`), поэтому в отказе `cluster_state:fail` при `cluster_slots_assigned:16384` и `cluster_slots_fail:0`, после возврата `cluster_state:ok`, CR `Ready`/`ClusterHealthy`. После `CLUSTER FAILOVER` раскладка мастеров по зонам вернулась, во втором проходе шард 0 подхватила реплика `valkey-valkey-cluster-0-1-0` в `ru-central1-d` (форсированный failover принят 23:14:34.5, через 10,1 с от T0), `cluster_state:ok` всё время, `cluster_slots_fail:0`; вернувшийся `0-0-0` стал репликой, мастера — `0-1-0` и `1-0-0` в D и `2-0-0` в F |
 
-**DNS как причина, а не кворум.** На стенде A/D/F работали две реплики CoreDNS — в `ru-central1-a` (`rc1a-redis-umur`) и `ru-central1-d`; после остановки зоны A мёртвый endpoint оставался в сервисе `kube-dns` с 05:12:09 до 05:14:44 (около 2,5 минуты), пока узел не стал `Ready`. Sentinel у CloudPirates и официального чарта Valkey анонсирует себя и мастер по FQDN, разрешение имени шло на мёртвый адрес, и каждый вызов `getaddrinfo` блокировал поток Sentinel примерно на 20 с. Отсюда минимум 1 из 3 отвечавших Sentinel у CloudPirates, неотвечающие команды и 0 из 3 у официального чарта Valkey в окне, затем кворум вернулся к 3 из 3. `dnsConfig` (`timeout: 1`, `attempts: 2`, `ndots: 2`) у CloudPirates ограничивает один запрос примерно двумя секундами, но окно задаёт время удаления мёртвого endpoint. У groundhog2k адреса заданы IP, его DNS не затронул — но кворум подводит устаревший список Sentinel ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)). Практический вывод: для Sentinel-вариантов с FQDN смотрите не только на кворум, но и на DNS — при отказе зоны окно недоступности Sentinel длится, пока Kubernetes не уберёт мёртвый endpoint.
+**DNS как причина, а не кворум.** В обоих проходах реплика CoreDNS в
+`ru-central1-a` (`rc1a-redis-ohes`) уходила вместе с зоной: её IP оставался в
+Endpoints сервиса `kube-dns` до возврата узла (в первом проходе `10.112.0.179`
+виден в 23:06:05 и убран к 23:08:21, новый под `10.112.0.252` добавился
+23:09:10 и стал `Ready` 23:09:38; во втором `10.112.0.252` виден в 23:14:25 и
+убран к 23:16:21, новый `10.112.0.209` — 23:17:10 и 23:17:39). Sentinel у
+CloudPirates и официального чарта Valkey анонсирует себя и мастер по FQDN,
+разрешение имени шло на мёртвый адрес, и каждый вызов `getaddrinfo` блокировал
+поток Sentinel примерно на 20 с. Отсюда в окне висящие и падающие команды
+Sentinel, `ckquorum` `NOQUORUM` у CloudPirates и 0–1 из 3 отвечавших Sentinel у
+официального чарта Valkey, затем кворум вернулся к 3 из 3. `dnsConfig`
+(`timeout: 1`, `attempts: 2`, `ndots: 2`) у CloudPirates ограничивает один
+запрос примерно двумя секундами, но окно задаёт время удаления мёртвого
+endpoint. У groundhog2k адреса заданы IP, его DNS не затронул — но кворум
+подводит устаревший список Sentinel
+([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)).
+Практический вывод: для Sentinel-вариантов с FQDN смотрите не только на
+кворум, но и на DNS — при отказе зоны окно недоступности Sentinel длится, пока
+Kubernetes не уберёт мёртвый endpoint.
 
 ### DNS-матрица: NodeLocal DNSCache
 
-Повторный замер 2026-12-18 на `main` (`eba8c28`), стенд A/D/F: шесть узлов 2 vCPU / 8 ГиБ, Kubernetes 1.35.1, CoreDNS три реплики в зонах `ru-central1-a`, `ru-central1-d`, `ru-central1-f`, `kube-dns-autoscaler` на время ячейки остановлен. NodeLocal DNSCache 1.26.4 ставился официальным манифестом (`E2E_NODELOCALDNS_MANIFEST`) в `kube-system`, из манифеста убраны метки `addonmanager.kubernetes.io/mode: Reconcile` и `kubernetes.io/cluster-service: "true"`: Managed K8s удаляет с ними DaemonSet через 10–20 с после старта. Ячейки `dns` и `zone` прогнаны с NodeLocal и без него только для `redis-cloudpirates`. Окно — от первого отказа пробы Sentinel до восстановления, кворум — минимум `SENTINEL ckquorum`.
+Повторный замер 2026-12-21 (`20261221-adf-dns2`), стенд A/D/F: шесть узлов
+2 vCPU / 8 ГиБ, Kubernetes 1.35.1, CoreDNS три реплики в зонах
+`ru-central1-a`, `ru-central1-d`, `ru-central1-f`, `kube-dns-autoscaler` на
+время ячейки остановлен. NodeLocal DNSCache 1.26.4 ставился официальным
+манифестом (`E2E_NODELOCALDNS_MANIFEST`) в `kube-system`, из манифеста убраны
+метки `addonmanager.kubernetes.io/mode: Reconcile` и
+`kubernetes.io/cluster-service: "true"`: Managed K8s удаляет с ними DaemonSet
+через 10–20 с после старта. Ячейки `dns` и `zone` прогнаны с NodeLocal и без
+него только для `redis-cloudpirates`. Окно — от первого отказа пробы Sentinel
+до восстановления, кворум — минимум `SENTINEL ckquorum`.
 
 | Отказ | NodeLocal | DNS-окно, с | Кворум min |
 | --- | --- | ---: | ---: |
-| `dns`: CoreDNS `scale 0` на 180 с | выкл | 213,1 | 3 |
-| `dns`: CoreDNS `scale 0` на 180 с | вкл | 212,5 | 3 |
-| `zone`: остановлен узел с репликой CoreDNS | выкл | 70,2 | 1 |
-| `zone`: остановлен узел с репликой CoreDNS | вкл | 11,3 | 1 |
+| `dns`: CoreDNS `scale 0` на 180 с | выкл | 211,6 | 3 |
+| `dns`: CoreDNS `scale 0` на 180 с | вкл | 217,2 | 2 |
+| `zone`: остановлен узел с репликой CoreDNS | выкл | 125,1 | 2 |
+| `zone`: остановлен узел с репликой CoreDNS | вкл | 273,8 | 2 |
 
-Все четыре ячейки действительны: по три готовые реплики CoreDNS в трёх зонах, у ячеек с NodeLocal поды `k8s-app=node-local-dns` стояли в `kube-system` до и во время замера, до ячейки NodeLocal был выключен. В ячейке `zone` без NodeLocal остановлен узел `rc1a-redis-icod`, с NodeLocal — `rc1f-redis-igik`. Перед остановкой узла сценарий ждёт `Ready` всех реплик CoreDNS: без этого новая реплика не успевала попасть в Endpoints сервиса `kube-dns`, и окно получалось нулевым.
+Все четыре ячейки действительны: по три готовые реплики CoreDNS в трёх зонах,
+у ячеек с NodeLocal поды `k8s-app=node-local-dns` стояли в `kube-system` до и
+во время замера, до ячейки NodeLocal был выключен. В ячейке `zone` без
+NodeLocal остановлен узел `rc1d-redis-osor` (зона `ru-central1-d`), с
+NodeLocal — `rc1a-redis-ohes` (зона `ru-central1-a`). Перед остановкой узла
+сценарий ждёт `Ready` всех реплик CoreDNS: без этого новая реплика не успевала
+попасть в Endpoints сервиса `kube-dns`, и окно получалось нулевым.
 
 **Выводы.**
 
-- При полном отказе CoreDNS NodeLocal DNSCache окно не сокращает: 213,1 → 212,5 с у `redis-cloudpirates`, кворум 3 из 3 в обеих ячейках. NodeLocal — кэш перед тем же `kube-dns`: пока запись в кэше жива, ответ берётся локально, но на промахе или после истечения TTL запрос уходит в CoreDNS, который в этой ячейке погашен, и снова висит на мёртвом адресе. Модель из `e2e/DESIGN.md` о падении окна до единиц секунд при 2+ репликах CoreDNS на стенде не подтвердилась.
-- При остановке узла с репликой CoreDNS единичный замер с NodeLocal дал меньшее окно у `redis-cloudpirates` (70,2 → 11,3 с), но узлы и зоны разные, а кворум в обеих ячейках просел до 1 из 3. В прошлом прогоне было 162,7 → 21,5 с, в повторном — 70,2 → 11,3 с: цифры зависят от узла и зоны, стабильного сокращения до единичных секунд и сохранения кворума включение кэша не гарантирует.
-- `dnsConfig` в `helm/redis-cloudpirates/values.yaml` (`timeout: 1`, `attempts: 2`, `ndots: 2`) при включённом NodeLocal остаётся нужен: кэш не убирает зависание `getaddrinfo` на мёртвом адресе и перебор search-доменов для коротких имён. Он ограничивает худший случай одного запроса, а окно при отказе DNS всё равно определяется тем, когда Kubernetes уберёт мёртвый endpoint.
+- При полном отказе CoreDNS NodeLocal DNSCache окно не сокращает: 211,6 →
+  217,2 с у `redis-cloudpirates`, кворум 3 из 3 без кэша и 2 из 3 с ним.
+  NodeLocal — кэш перед тем же `kube-dns`: пока запись в кэше жива, ответ
+  берётся локально, но на промахе или после истечения TTL запрос уходит в
+  CoreDNS, который в этой ячейке погашен, и снова висит на мёртвом адресе.
+  Модель из `e2e/DESIGN.md` о падении окна до единиц секунд при 2+ репликах
+  CoreDNS на стенде не подтвердилась.
+- При остановке узла с репликой CoreDNS включение NodeLocal окно не сократило:
+  125,1 с без кэша и 273,8 с с кэшем, узлы и зоны разные (`ru-central1-d` и
+  `ru-central1-a`), кворум в обеих ячейках просел до 2 из 3. В прошлых прогонах
+  соотношение менялось на обратное: 162,7 → 21,5 с и 70,2 → 11,3 с (тогда
+  кворум падал до 1 из 3). Цифры зависят от узла и зоны, стабильного
+  сокращения включение кэша не даёт.
+- `dnsConfig` в `helm/redis-cloudpirates/values.yaml` (`timeout: 1`,
+  `attempts: 2`, `ndots: 2`) при включённом NodeLocal остаётся нужен: кэш не
+  убирает зависание `getaddrinfo` на мёртвом адресе и перебор search-доменов
+  для коротких имён. Он ограничивает худший случай одного запроса, а окно при
+  отказе DNS всё равно определяется тем, когда Kubernetes уберёт мёртвый
+  endpoint.
 
 ### Полный набор e2e
 
 Полный набор e2e на стенде A/D/F (шесть узлов 2 vCPU / 8 ГиБ, зоны A/D/F,
-Kubernetes 1.35.1, 2026-12-20) проходит четыре установки, четыре отказа мастера
+Kubernetes 1.35.1, 2026-12-21) проходит четыре установки, четыре отказа мастера
 под нагрузкой и проверку потери записей — 12 из 12. Отчёт складывается в
 `e2e/artifacts/<run-id>/` (каталог в `.gitignore`, в репозиторий отчёты не
 попадают); как запускать — в `e2e/README.md`.
@@ -688,13 +764,13 @@ Kubernetes 1.35.1, 2026-12-20) проходит четыре установки,
 
 | Вариант              | Установка | Новый мастер | Первая подтверждённая запись | Потеря подтверждённых |
 | -------------------- | --------- | ------------ | ---------------------------- | --------------------- |
-| `redis-cloudpirates` | pass      | 3,2 с        | 15,6 с                       | 0                     |
-| `redis-groundhog2k`  | pass      | 3,7 с        | 14,2 с                       | 0                     |
-| `valkey-official`    | pass      | 2,9 с        | 37,0 с                       | 0                     |
-| `valkey-operator`    | pass      | 7,1 с        | 7,8 с                        | 0                     |
+| `redis-cloudpirates` | pass      | 3,4 с        | 12,8 с                       | 0                     |
+| `redis-groundhog2k`  | pass      | 4,0 с        | 11,6 с                       | 0                     |
+| `valkey-official`    | pass      | 3,0 с        | 16,0 с                       | 0                     |
+| `valkey-operator`    | pass      | 8,1 с        | 8,8 с                        | 0                     |
 
 Версии стенда: Redis 8.12.2, Valkey 9.2.2, чарты groundhog2k 2.5.5,
-CloudPirates 0.42.8, официальный чарт Valkey 1.1.1, оператор 0.10.1. Подтверждённых
+CloudPirates 0.42.10, официальный чарт Valkey 1.1.1, оператор 0.10.1. Подтверждённых
 записей не теряет ни один вариант.
 
 ### Две копии в разных namespace
@@ -720,19 +796,21 @@ Helm-релизы и CR снимаются, namespace `<namespace>-b` удаля
 Общий оператор `valkey-operator` при этом остаётся. Общая посадка копий на
 одни узлы записывается в отчёт, но ошибкой не считается.
 
-Прогон A/D/F 2026-12-20 по каждому варианту отдельно: все инварианты
+Прогон A/D/F 2026-12-21 по каждому варианту отдельно: все инварианты
 выполняются у обеих копий. У Sentinel-вариантов по три пода на копию в трёх
 зонах и на трёх узлах, у кластера — по шесть подов, мастера в трёх зонах;
-маркеры и хеш-теги не пересекаются, отказ мастера копии `a` не меняет копию
-`b`, метрики приходят по одной серии на под без дублей. Копия `b` удаляется
-вместе с PVC и PV, копия `a` остаётся живой.
+в копии `a` оператора два пода данных разделили один узел (5 узлов из 6), это
+не нарушает инвариант — у оператора проверяются зоны мастеров, а не
+уникальность узлов всех подов. Маркеры и хеш-теги не пересекаются, отказ
+мастера копии `a` не меняет копию `b`, метрики приходят по одной серии на под
+без дублей. Копия `b` удаляется вместе с PVC и PV, копия `a` остаётся живой.
 
 | Вариант              | Поды a/b | Зоны a/b | Узлы данных a/b | Новый мастер a, с | Серии метрик a+b | Удалено копии b (PVC/PV) |
 | -------------------- | -------- | -------- | --------------- | ----------------- | ---------------- | ------------------------ |
 | `redis-cloudpirates` | 3/3      | 3/3      | 3/3             | 2,9               | 6 из 6           | 3/3                      |
-| `redis-groundhog2k`  | 3/3      | 3/3      | 3/3             | 4,4               | 6 из 6           | 3/3                      |
-| `valkey-official`    | 3/3      | 3/3      | 3/3             | 3,0               | 6 из 6           | 3/3                      |
-| `valkey-operator`    | 6/6      | 3/3      | 6/6             | 7,9               | 12 из 12         | 6/6                      |
+| `redis-groundhog2k`  | 3/3      | 3/3      | 3/3             | 3,8               | 6 из 6           | 3/3                      |
+| `valkey-official`    | 3/3      | 3/3      | 3/3             | 2,9               | 6 из 6           | 3/3                      |
+| `valkey-operator`    | 6/6      | 3/3      | 5/6             | 8,6               | 12 из 12         | 6/6                      |
 
 Ёмкость здесь упирается в квоту: восемь копий — это 30 PVC по 40 ГиБ, около
 1,2 ТиБ. Квота SSD в Yandex Cloud считается по зонам (400 ГиБ на зону), и
@@ -748,7 +826,7 @@ Helm-релизы и CR снимаются, namespace `<namespace>-b` удаля
 ### Плановое обслуживание: drain узла
 
 Сценарий `test_drain` на стенде A/D/F (шесть узлов 2 vCPU / 8 ГиБ, по два в
-зоне, 2026-12-20) выполняет по каждому узлу
+зоне, 2026-12-21) выполняет по каждому узлу
 `kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=120s` без
 `--dry-run`, а в `finally` возвращает узел через `kubectl uncordon`. На шести
 узлах у пода с зональным PVC есть второй узел своей зоны, и под переезжает туда,
@@ -758,34 +836,46 @@ Helm-релизы и CR снимаются, namespace `<namespace>-b` удаля
 
 | Узел              | Зона            | Подов до drain | Вытеснено | `drain_completed` | Время drain, с |
 | ----------------- | --------------- | -------------- | --------- | ----------------- | -------------- |
-| `rc1a-redis-acej` | `ru-central1-a` | 8              | 4         | да                | 5,7            |
-| `rc1a-redis-ynyt` | `ru-central1-a` | 16             | 12        | да                | 64,8           |
-| `rc1d-redis-oxep` | `ru-central1-d` | 9              | 5         | да                | 4,7            |
-| `rc1d-redis-oxur` | `ru-central1-d` | 11             | 7         | да                | 54,2           |
-| `rc1f-redis-ivez` | `ru-central1-f` | 8              | 4         | да                | 3,7            |
-| `rc1f-redis-ohyv` | `ru-central1-f` | 12             | 8         | да                | 38,9           |
+| `rc1a-redis-itin` | `ru-central1-a` | 14             | 9         | да                | 8,8            |
+| `rc1a-redis-ohes` | `ru-central1-a` | 15             | 10        | да                | 44,8           |
+| `rc1d-redis-ijar` | `ru-central1-d` | 17             | 12        | да                | 17,7           |
+| `rc1d-redis-osor` | `ru-central1-d` | 16             | 11        | да                | 63,5           |
+| `rc1f-redis-atap` | `ru-central1-f` | 14             | 9         | да                | 22,5           |
+| `rc1f-redis-yxyp` | `ru-central1-f` | 19             | 14        | да                | 58,7           |
 
 Восстановление после `uncordon` — по каждому варианту отдельно, секунды:
 
-| Вариант              | `rc1a-redis-acej` | `rc1a-redis-ynyt` | `rc1d-redis-oxep` | `rc1d-redis-oxur` | `rc1f-redis-ivez` | `rc1f-redis-ohyv` | Здоровье, пока узел в `cordon` |
+| Вариант              | `rc1a-redis-itin` | `rc1a-redis-ohes` | `rc1d-redis-ijar` | `rc1d-redis-osor` | `rc1f-redis-atap` | `rc1f-redis-yxyp` | Здоровье, пока узел в `cordon` |
 | -------------------- | ----------------- | ----------------- | ----------------- | ----------------- | ----------------- | ----------------- | ------------------------------ |
-| `redis-cloudpirates` | 5,6               | 6,0               | 5,9               | 6,0               | 5,7               | 5,7               | да на всех шести               |
-| `redis-groundhog2k`  | 5,3               | 5,3               | 5,2               | 5,3               | 5,3               | 5,2               | да на всех шести               |
-| `valkey-official`    | 5,6               | 5,5               | 5,6               | 5,5               | 5,9               | 5,6               | да на всех шести               |
-| `valkey-operator`    | 9,4               | 9,7               | 9,5               | 9,5               | 9,7               | 9,4               | да на всех шести               |
+| `redis-cloudpirates` | 6,3               | 5,5               | 5,9               | 5,6               | 5,8               | 5,7               | да на всех шести               |
+| `redis-groundhog2k`  | 5,7               | 5,1               | 5,1               | —                 | 5,1               | 5,1               | нет на `rc1d-redis-osor`       |
+| `valkey-official`    | 6,0               | 5,7               | 5,5               | 5,5               | 5,6               | 5,7               | да на всех шести               |
+| `valkey-operator`    | 11,0              | 9,9               | 9,8               | 9,7               | 9,7               | 9,6               | да на всех шести               |
 
 Остальные инварианты выполняются: узлы после `uncordon` `Ready` и не
 `cordoned`, поды вариантов вернулись, вытеснение не превысило бюджет PDB.
 Артефакт прогона хранит по каждому узлу список подов до drain, вытесненные
-поды, время, здоровье до и после и хвост вывода `kubectl drain`. Известное
-ограничение `redis-groundhog2k` с устаревшими IP в Sentinel
-([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)) в этом
-прогоне drain не проявилось: `healthy_after_drain` — да на всех узлах.
+поды, время, здоровье до и после и хвост вывода `kubectl drain`.
+
+`redis-groundhog2k` на `rc1d-redis-osor` не прошёл инвариант
+`healthy_after_drain` и не восстановился (`restored: false`, ожидание 300 с):
+после шести drain поды пересоздавались с новыми IP, и устаревшие записи
+Sentinel подняли порог кворума — это воспроизведение
+[#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) на стенде
+A/D/F. После прогона все три пода `Running`, но `SENTINEL master redisha` у
+`redis-groundhog2k-2` показывал `num-other-sentinels: 6` (ожидается 2) и
+`num-slaves: 6` (ожидается 2), `SENTINEL sentinels redisha` хранил четыре
+мёртвых адреса, а `SENTINEL ckquorum redisha` вернул `NOQUORUM 3 usable
+Sentinels`. У `redis-groundhog2k-1` — `num-other-sentinels: 4` и
+`num-slaves: 4`, у `redis-groundhog2k-0` — 2 и 2. `SENTINEL RESET redisha` на
+всех трёх подах вернул кворум: на каждом `num-other-sentinels: 2`,
+`num-slaves: 2`, `OK 3 usable Sentinels. Quorum and failover authorization can
+be reached`.
 
 ### Пропускная способность и задержка
 
 Замер `test_performance` шёл на стенде A/D/F: шесть узлов 2 vCPU / 8 ГиБ, по два
-в зоне `ru-central1-a`, `ru-central1-d` и `ru-central1-f`, 2026-12-20.
+в зоне `ru-central1-a`, `ru-central1-d` и `ru-central1-f`, 2026-12-21.
 Набор из девяти профилей: `pipeline-64b`, `pipeline-1kb`, `mixed-1kb`,
 `pipeline-8kb`, `payload-20kb`, `payload-100kb`, `payload-120kb`,
 `latency-1kb` и `saturation-1kb`. Все четыре варианта покрывают все девять
@@ -806,136 +896,137 @@ Helm-релизы и CR снимаются, namespace `<namespace>-b` удаля
 
 | Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
 | -------------------- | ---------- | ---------- | ----------- | ----------- |
-| `redis-cloudpirates` | 122,1      | 519,8      | 20,3        | 71          |
-| `redis-groundhog2k`  | 162,0      | 629,9      | 18,6        | 70          |
-| `valkey-official`    | 136,1      | 570,2      | 20,7        | 71          |
-| `valkey-operator`    | 333,7      | 943,5      | 46,8        | 72          |
+| `redis-cloudpirates` | 133,03     | 519,5      | 25,1        | 74          |
+| `redis-groundhog2k`  | 127,50     | 498,3      | 26,2        | 76          |
+| `valkey-official`    | 117,48     | 443,1      | 31,7        | 73          |
+| `valkey-operator`    | 320,87     | 921,5      | 42,8        | 76          |
 
 #### `pipeline-1kb` (1 КиБ)
 
 | Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
 | -------------------- | ---------- | ---------- | ----------- | ----------- |
-| `redis-cloudpirates` | 6,69       | 127,1      | 66,8        | 78          |
-| `redis-groundhog2k`  | 7,05       | 142,6      | 40,8        | 50          |
-| `valkey-official`    | 6,47       | 135,8      | 34,0        | 52          |
-| `valkey-operator`    | 17,8       | 350,8      | 75,6        | 201         |
+| `redis-cloudpirates` | 6,51       | 138,5      | 60,1        | 35          |
+| `redis-groundhog2k`  | 7,31       | 138,9      | 50,7        | 53          |
+| `valkey-official`    | 7,08       | 117,2      | 78,0        | 55          |
+| `valkey-operator`    | 16,67      | 331,8      | 93,4        | 70          |
 
 #### `mixed-1kb` (1 КиБ)
 
 | Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
 | -------------------- | ---------- | ---------- | ----------- | ----------- |
-| `redis-cloudpirates` | 7,00       | 128,7      | 22,0        | 48          |
-| `redis-groundhog2k`  | 7,49       | 137,5      | 17,2        | 32          |
-| `valkey-official`    | 7,22       | 132,9      | 18,4        | 43          |
-| `valkey-operator`    | 17,6       | 365,9      | 30,9        | 53          |
+| `redis-cloudpirates` | 6,64       | 128,5      | 22,6        | 35          |
+| `redis-groundhog2k`  | 7,30       | 128,8      | 21,8        | 46          |
+| `valkey-official`    | 7,23       | 124,8      | 23,9        | 57          |
+| `valkey-operator`    | 17,55      | 332,1      | 29,9        | 56          |
 
 #### `pipeline-8kb` (8 КиБ)
 
 | Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
 | -------------------- | ---------- | ---------- | ----------- | ----------- |
-| `redis-cloudpirates` | 2,06       | 21,8       | 27,4        | 57          |
-| `redis-groundhog2k`  | 2,29       | 27,9       | 20,0        | 50          |
-| `valkey-official`    | 2,23       | 22,6       | 21,1        | 48          |
-| `valkey-operator`    | 5,70       | 67,9       | 34,4        | 62          |
+| `redis-cloudpirates` | 1,86       | 23,4       | 32,1        | 118         |
+| `redis-groundhog2k`  | 2,21       | 23,0       | 24,0        | 51          |
+| `valkey-official`    | 2,21       | 22,6       | 34,7        | 55          |
+| `valkey-operator`    | 5,48       | 60,5       | 35,1        | 63          |
 
 #### `payload-20kb` (20 КиБ)
 
 | Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
 | -------------------- | ---------- | ---------- | ----------- | ----------- |
-| `redis-cloudpirates` | 0,28       | 6,80       | 8,9        | 38          |
-| `redis-groundhog2k`  | 0,28       | 7,13       | 7,3        | 35          |
-| `valkey-official`    | 0,31       | 6,97       | 7,0        | 33          |
-| `valkey-operator`    | 0,72       | 18,4       | 10,8        | 96          |
+| `redis-cloudpirates` | 0,30       | 6,4        | 9,2         | 33          |
+| `redis-groundhog2k`  | 0,29       | 7,1        | 8,2         | 28          |
+| `valkey-official`    | 0,30       | 7,1        | 8,3         | 38          |
+| `valkey-operator`    | 0,65       | 17,6       | 11,7        | 94          |
 
 #### `payload-100kb` (100 КиБ)
 
 | Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
 | -------------------- | ---------- | ---------- | ----------- | ----------- |
-| `redis-cloudpirates` | 0,18       | 1,43       | 7,1        | 39          |
-| `redis-groundhog2k`  | 0,21       | 1,58       | 6,6        | 23          |
-| `valkey-official`    | 0,21       | 1,54       | 7,4        | 28          |
-| `valkey-operator`    | 0,56       | 3,75       | 10,1        | 33          |
+| `redis-cloudpirates` | 0,20       | 1,3        | 8,4         | 31          |
+| `redis-groundhog2k`  | 0,21       | 1,5        | 8,0         | 33          |
+| `valkey-official`    | 0,20       | 1,4        | 8,8         | 48          |
+| `valkey-operator`    | 0,57       | 3,6        | 11,5        | 39          |
 
 #### `payload-120kb` (120 КиБ)
 
 | Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
 | -------------------- | ---------- | ---------- | ----------- | ----------- |
-| `redis-cloudpirates` | 0,18       | 1,33       | 9,0        | 32          |
-| `redis-groundhog2k`  | 0,21       | 1,44       | 7,5        | 30          |
-| `valkey-official`    | 0,21       | 1,50       | 7,9        | 33          |
-| `valkey-operator`    | 0,55       | 3,64       | 11,3        | 34          |
+| `redis-cloudpirates` | 0,17       | 1,2        | 9,6         | 29          |
+| `redis-groundhog2k`  | 0,21       | 1,4        | 8,2         | 40          |
+| `valkey-official`    | 0,20       | 1,4        | 9,1         | 36          |
+| `valkey-operator`    | 0,56       | 3,2        | 12,5        | 31          |
 
 #### `latency-1kb` (1 КиБ)
 
 | Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
 | -------------------- | ---------- | ---------- | ----------- | ----------- |
-| `redis-cloudpirates` | 0,33       | 0,34       | 4,2        | 7           |
-| `redis-groundhog2k`  | 0,36       | 0,31       | 3,8        | 6           |
-| `valkey-official`    | 0,35       | 0,36       | 4,1        | 8           |
-| `valkey-operator`    | 0,87       | 0,83       | 7,5        | 30          |
+| `redis-cloudpirates` | 0,26       | 0,3        | 5,5         | 10          |
+| `redis-groundhog2k`  | 0,34       | 0,4        | 4,3         | 10          |
+| `valkey-official`    | 0,34       | 0,3        | 4,7         | 10          |
+| `valkey-operator`    | 0,71       | 0,8        | 8,4         | 10          |
 
 #### `saturation-1kb` (1 КиБ)
 
 | Вариант              | SET, тыс/с | GET, тыс/с | GET p99, мс | CPU узла, % |
 | -------------------- | ---------- | ---------- | ----------- | ----------- |
-| `redis-cloudpirates` | 2,04       | 118,6      | 24,0        | 23          |
-| `redis-groundhog2k`  | 2,48       | 133,3      | 23,0        | 18          |
-| `valkey-official`    | 2,61       | 133,2      | 21,2        | 28          |
-| `valkey-operator`    | 6,43       | 352,5      | 40,4        | 27          |
+| `redis-cloudpirates` | 2,52       | 114,1      | 23,4        | 29          |
+| `redis-groundhog2k`  | 2,03       | 128,1      | 31,9        | 51          |
+| `valkey-official`    | 2,01       | 118,5      | 34,3        | 23          |
+| `valkey-operator`    | 6,96       | 336,1      | 39,7        | 104         |
 
 CPU узла — пиковая загрузка одного узла за замер по kubelet summary, процент от
-ёмкости узла (2 vCPU). Единственный показатель выше 100 % — 201 % у
-`valkey-operator` в `pipeline-1kb` (4,03 ядра при ёмкости 2): это единичный
-пиковый сэмпл, в выводы он не берётся.
+ёмкости узла (2 vCPU). Выше 100 % оказались два пика: 118 % у
+`redis-cloudpirates` в `pipeline-8kb` (2,36 ядра) и 104 % у `valkey-operator`
+в `saturation-1kb` (2,08 ядра); это единичные сэмплы, в выводы они не берутся.
 
 Что видно:
 
 - **Узел 2 vCPU близок к пределу на мелких пайплайнах.** Пик загрузки узла —
-32–78 % в большинстве профилей, а у `valkey-operator` на
-`payload-20kb` — 96 %. Серверная задержка при этом остаётся микросекундной:
-p50 на 64 Б — 1 мкс, p99 — 1–5 мкс на GET и SET; на крупных значениях
-серверная p99 SET растёт до 19–44 мкс, но запись там определяет сеть, а не
-разбор команд.
+  23–76 % в большинстве профилей, а у `valkey-operator` на `payload-20kb` —
+  94 %. Серверная задержка при этом остаётся микросекундной: p50 на 64 Б —
+  1 мкс, p99 — 3–8 мкс на SET и 1 мкс на GET; на крупных значениях серверная
+  p99 SET растёт до 24–32 мкс, но запись там определяет сеть, а не разбор
+  команд.
 - **Движок при одинаковой топологии даёт сопоставимые цифры, а не кратный
-выигрыш.** `redis-cloudpirates` (Redis 8.12.2) и `valkey-official` (Valkey
-9.2.2) — одна топология Sentinel с одним мастером. На 64 Б Valkey пишет
-136,1 против 122,1 тыс. SET (+11 %) и читает 570,2 против 519,8 тыс. GET
-(+10 %); на 1 КиБ запись практически одинаковая (6,47 против 6,69 тыс.), а
-чтение выше на 7 % (135,8 против 127,1 тыс.). На 8–120 КиБ разница в пределах
-10–20 %, на `mixed-1kb` — 3–7 %. Устойчивого преимущества движка эти замеры
-не показывают: замена Redis на Valkey сама по себе стенд не ускоряет.
-- **Упаковка чарта меняет цифры сильнее, чем движок.**
-`redis-cloudpirates` и `redis-groundhog2k` — один Redis и одна топология
-Sentinel, различается чарт. Groundhog2k на 64 Б даёт 162,0 против 122,1 тыс.
-SET (+33 %) и 629,9 против 519,8 тыс. GET (+21 %), на 1 КиБ — 7,05 против
-6,69 тыс. SET и 142,6 против 127,1 тыс. GET (+12 %), на `mixed-1kb` — +7 % по
-обоим запросам. Загрузка узла у обоих близкая (70–71 % на 64 Б). Это разница
-не движка, а сайдкаров и раскладки подов по узлам, и в этом прогоне она
-заметно больше разницы Redis против Valkey.
+  выигрыш.** `redis-cloudpirates` (Redis 8.12.2) и `valkey-official` (Valkey
+  9.2.2) — одна топология Sentinel с одним мастером. На 64 Б Valkey пишет
+  117,48 против 133,03 тыс. SET (−12 %) и читает 443,1 против 519,5 тыс. GET
+  (−15 %); на 1 КиБ запись выше на 9 % (7,08 против 6,51 тыс.), а чтение ниже
+  на 15 % (117,2 против 138,5 тыс.); на `mixed-1kb` запись выше на 9 % (7,23
+  против 6,64 тыс.), чтение ниже на 3 % (124,8 против 128,5 тыс.). На 8–120 КиБ
+  разница в пределах 20 %. Устойчивого преимущества движка эти замеры не
+  показывают: замена Redis на Valkey сама по себе стенд не ускоряет.
+- **Упаковка чарта меняет цифры не сильнее движка.**
+  `redis-cloudpirates` и `redis-groundhog2k` — один Redis и одна топология
+  Sentinel, различается чарт. Groundhog2k на 64 Б даёт 127,50 против 133,03 тыс.
+  SET (−4 %) и 498,3 против 519,5 тыс. GET (−4 %), на 1 КиБ — 7,31 против
+  6,51 тыс. SET (+12 %) и 138,9 против 138,5 тыс. GET (+0,3 %), на `mixed-1kb`
+  — +10 % по SET и +0,2 % по GET. Загрузка узла у обоих близкая (73–76 % на
+  64 Б). Это разница не движка, а сайдкаров и раскладки подов по узлам, и она
+  не превосходит разницу Redis против Valkey.
 - **Кластер складывает шарды, но на шард выходит меньше одного мастера.**
-Три шарда `valkey-operator` дали 333,7 тыс. SET и 943,5 тыс. GET на 64 Б
-против 162,0 тыс. и 629,9 тыс. у лучшего Sentinel-варианта — 2,1× и 1,5×.
-На шард это 111 тыс. SET и 315 тыс. GET, то есть меньше, чем даёт один мастер
-Sentinel (122–162 тыс. и 520–630 тыс.). На 1 КиБ кластер даёт 17,76 тыс. SET
-и 350,8 тыс. GET против 7,05 и 142,6 тыс. — 2,5×, но на шард снова ниже.
-Выигрыш даёт число мастеров, а не движок, и цена — клиент, который раскладывает
-ключи по слотам.
+  Три шарда `valkey-operator` дали 320,87 тыс. SET и 921,5 тыс. GET на 64 Б
+  против 133,03 тыс. и 519,5 тыс. у лучшего Sentinel-варианта — 2,4× и 1,8×.
+  На шард это 107 тыс. SET и 307 тыс. GET, то есть меньше любого одного мастера
+  Sentinel (117–133 тыс. и 443–520 тыс.). На 1 КиБ кластер даёт 16,67 тыс. SET
+  и 331,8 тыс. GET против 7,31 и 138,9 тыс. — 2,3× и 2,4×, но на шард снова
+  ниже (5,6 тыс. и 110,6 тыс.). Выигрыш даёт число мастеров, а не движок, и
+  цена — клиент, который раскладывает ключи по слотам.
 - **Запись упирается в число команд в полёте и RTT.** Для write-профилей
-rps ≈ (клиенты × пайплайн) / RTT: 48×16 и 6×4 дают 122–162 тыс. и
-6,5–7,5 тыс. на разных объёмах значения, потому что RTT между зонами —
-около 5 мс. AOF за диском успевал везде (`aof_kept_up = true`), то есть
-замерялась не перезапись. Поэтому «мощнее» в профилях записи растит объём
-выборки, а не число команд.
+  rps ≈ (клиенты × пайплайн) / RTT: у Sentinel-вариантов 48×16 и 6×4 дают
+  117–133 тыс. и 6,5–7,3 тыс. на разных объёмах значения, потому что RTT между
+  зонами — около 5 мс. AOF за диском успевал везде (`aof_kept_up = true`), то
+  есть замерялась не перезапись. Поэтому «мощнее» в профилях записи растит
+  объём выборки, а не число команд.
 - **`saturation-1kb` не про запись.** Две копии клиента бьют в один мастер
-одновременно, но с мелким пайплайном записи (2×2), поэтому SET в нём ниже,
-чем у одиночного клиента с 6×4, — сравнивать их нельзя. Профиль показывает
-предел чтения: 118,6–133,3 тыс. GET у Sentinel-вариантов и 352,5 тыс. у
-кластера из трёх шардов (2,6× к лучшему Sentinel).
+  одновременно, но с мелким пайплайном записи (2×2), поэтому SET в нём ниже,
+  чем у одиночного клиента с 6×4, — сравнивать их нельзя. Профиль показывает
+  предел чтения: 114,1–128,1 тыс. GET у Sentinel-вариантов и 336,1 тыс. у
+  кластера из трёх шардов (2,6× к лучшему Sentinel).
 - **Задержка без пайплайна — это RTT, а не движок.** Одиночный клиент даёт
-312–359 запросов в секунду (2,8–3,2 мс на запрос) при RTT между зонами около
-3–5 мс. У кластера в таблице 829–875 запросов в секунду — это сумма по трём
-шардам, то есть примерно 280 запросов на шард. Разницу движков показывает
-серверная p99 из `INFO latencystats` — единицы микросекунд.
+  346–357 запросов в секунду (2,8–2,9 мс на запрос) при RTT между зонами около
+  3–5 мс. У кластера в таблице 758 запросов в секунду — это сумма по трём
+  шардам, то есть примерно 253 запроса на шард. Разницу движков показывает
+  серверная p99 из `INFO latencystats` — единицы-десятки микросекунд.
 
 **Диск стенда.** `network-ssd` считает производительность блоками по 32 ГиБ:
 один блок — 1000 IOPS и 15 МБ/с на запись, два — вдвое больше. В values всех
@@ -945,8 +1036,8 @@ rps ≈ (клиенты × пайплайн) / RTT: 48×16 и 6×4 дают 122�
 профилям, а перезаписи AOF, RDB-снимку и загрузке датасета — они идут на том
 же диске и делят его пропускную способность с замерами.
 
-Память после профиля 20 КиБ — 468–478 МБ на мастер у Sentinel-вариантов и
-1437 МБ суммарно по трём мастерам у кластера (около 479 МБ на шард).
+Память после профиля 20 КиБ — 468–477 МБ на мастер у Sentinel-вариантов и
+1438 МБ суммарно по трём мастерам у кластера (около 479 МБ на шард).
 Вытеснений нет ни у кого. Методика, профили и переменные окружения — в
 `e2e/README.md`, раздел «performance-режим».
 
@@ -964,28 +1055,28 @@ rps ≈ (клиенты × пайплайн) / RTT: 48×16 и 6×4 дают 122�
 Да, все четыре варианта.
 
 **2. Сколько длится переключение мастера?**  
-В полном прогоне e2e на стенде A/D/F минимальное время до нового мастера у `valkey-official` — 2,9 с; второй вариант `redis-cloudpirates` +10 %, третий вариант `redis-groundhog2k` +28 %, четвёртый вариант `valkey-operator` +145 %. При отказе зоны с мастером Sentinel-варианты переключались примерно за секунду. При отказе узла с мастером на стенде A/D/F новый мастер появился через 5,4–6,5 с от начала остановки (`redis-cloudpirates` и `valkey-official`), а `valkey-operator` подхватил шард 2 репликой.
+В полном прогоне e2e на стенде A/D/F минимальное время до нового мастера у `valkey-official` — 3,0 с; второй вариант `redis-cloudpirates` +13 %, третий вариант `redis-groundhog2k` +33 %, четвёртый вариант `valkey-operator` +170 %. При отказе зоны с мастером Sentinel-варианты переключались примерно за секунду. При отказе узла с мастером на стенде A/D/F новый мастер появился через 5,4–6,5 с от начала остановки (`redis-cloudpirates` и `valkey-official`), а `valkey-operator` подхватил шард 2 репликой.
 
 **3. Как быстро проходит первая подтверждённая запись после обрыва?**  
-В полном прогоне e2e на стенде A/D/F первая подтверждённая запись после обрыва быстрее всего у `valkey-operator` — за 7,8 с; второй вариант `redis-groundhog2k` +82 %, третий вариант `redis-cloudpirates` +100 %, четвёртый вариант `valkey-official` +374 %. Writer ждёт подтверждения от каждой реплики (`WAIT N`), поэтому это дольше ручных замеров.
+В полном прогоне e2e на стенде A/D/F первая подтверждённая запись после обрыва быстрее всего у `valkey-operator` — за 8,8 с; второй вариант `redis-groundhog2k` +32 %, третий вариант `redis-cloudpirates` +45 %, четвёртый вариант `valkey-official` +82 %. Writer ждёт подтверждения от каждой реплики (`WAIT N`), поэтому это дольше ручных замеров.
 
 **4. Теряются ли записи, которые клиент получил подтверждёнными?**  
-Нет. В прогоне e2e на стенде A/D/F подтверждённые записи сохранили все четыре варианта — потерь 0 из 810 у `redis-cloudpirates`, 0 из 723 у `redis-groundhog2k`, 0 из 767 у `valkey-official` и 0 из 978 у `valkey-operator`. AOF включён везде (`appendonly yes`, `appendfsync everysec`), поэтому при отказе диска или всех копий граница потери — около секунды записей, а не всё с последнего RDB-снимка.
+Нет. В прогоне e2e на стенде A/D/F подтверждённые записи сохранили все четыре варианта — потерь 0 из 931 у `redis-cloudpirates`, 0 из 925 у `redis-groundhog2k`, 0 из 905 у `valkey-official` и 0 из 1227 у `valkey-operator`. AOF включён везде (`appendonly yes`, `appendfsync everysec`), поэтому при отказе диска или всех копий граница потери — около секунды записей, а не всё с последнего RDB-снимка.
 
 **5. Что происходит при отказе зоны?**  
-Замер на стенде A/D/F (шесть узлов 2 vCPU / 8 ГиБ, по два в зоне, Kubernetes 1.35.1, две реплики CoreDNS), отказ зоны `ru-central1-a`: `NotReady` через 3–9 с, обе ВМ перезапущены instance group и в `RUNNING` через 94 с, узлы `Ready` через 132 и 173 с. Шесть подов с зональными PVC оставались `Pending` с 11 по 189 с — планировщик не мог поставить их в чужие зоны из-за node affinity тома и пода, а в своей зоне не было `Ready`-узлов; все 18 подов вернулись в `Running` через 213 с (около 3,5 минуты), раскладка 1/1/1 и по два пода оператора на зону восстановилась. Кворум и слоты пережили отказ. Единственное переключение мастера — у `valkey-official`: на `valkey-official-0` за 1,4 с (`+switch-master`, около 9 с от остановки). `redis-cloudpirates` не переключался (мастер в `ru-central1-f`), но из-за DNS-окна отвечал 1 из 3 Sentinel. `redis-groundhog2k` мастер не менялся, но из-за устаревших записей Sentinel после прошлого отказа узла `ckquorum` показывал `NOQUORUM 2 usable Sentinels` ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)). `valkey-operator` подхватил шард 0 репликой в `ru-central1-d` при `cluster_state:ok` и `slots_fail:0`.
+Замер на стенде A/D/F (2026-12-21, шесть узлов 2 vCPU / 8 ГиБ, по два в зоне, Kubernetes 1.35.1, региональный мастер, две реплики CoreDNS в A и F), отказ зоны `ru-central1-a` в двух проходах: `NotReady` через 11,5–11,6 с, обе ВМ остановлены через 27,6–35,3 с и подняты instance group в `RUNNING` через 67,1–82,7 с, узлы `Ready` через 155,1–161,8 с. Шесть подов с зональными PVC висели в `Pending` до возврата узлов — планировщик не мог поставить их в чужие зоны из-за node affinity тома и пода, а в своей зоне не было `Ready`-узлов; все 18 подов вернулись в `Ready` через 250,8–265,2 с (около 4,2–4,4 минуты), раскладка 1/1/1 и по два пода оператора на зону восстановилась. API регионального мастера на всех 32–34 пробах за отказ отвечал 200, отказов 0; сам control plane и бэкапы не проверялись ([#153](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/153)). В первом проходе мастера `redis-groundhog2k-2` и `valkey-official-0` были в зоне A и переключились на `redis-groundhog2k-0` за 16,4 с и на `valkey-official-2` за 10,1 с (`+switch-master`), а `redis-cloudpirates` не переключался (мастер в F), но из-за DNS-окна его Sentinel отвечали с ошибками и `NOQUORUM`; после возврата везде 3 из 3. `valkey-operator` в первом проходе потерял двух мастеров из трёх (в A было `0-0-0` и `2-1-0` после прошлых failover) и показал `cluster_state:fail` при `slots_fail:0`; после возврата зоны `cluster_state:ok`. Во втором проходе после возврата мастеров по зонам через `CLUSTER FAILOVER` шард 0 подхватила реплика `0-1-0` в D за 10,1 с при `cluster_state:ok` всё время и `slots_fail:0`, вернувшийся мастер стал репликой. У `redis-groundhog2k` после возврата снова выросли `num-other-sentinels` из-за старых IP ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)), `SENTINEL RESET redisha` вернул 2/2.
 
 **6. Что даёт плановое обслуживание узла?**  
-Замер на стенде A/D/F (шесть узлов 2 vCPU / 8 ГиБ, по два в зоне): на шести узлах под с зональным PVC переезжает на второй узел своей зоны, поэтому все шесть `kubectl drain` завершились за 3,7–64,8 с без таймаута и без потери бюджета PDB. Минимальное время восстановления после `uncordon` у `redis-groundhog2k` — 5,2–5,3 с; второй вариант `valkey-official` +6 % к минимуму, третий вариант `redis-cloudpirates` +8 %, четвёртый вариант `valkey-operator` +81 %. Здоровье под `cordon` сохранили все четыре варианта на всех шести узлах; известное ограничение `redis-groundhog2k` с устаревшими IP в Sentinel ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)) в этом прогоне drain не проявилось.
+Замер на стенде A/D/F (2026-12-21, шесть узлов 2 vCPU / 8 ГиБ, по два в зоне): на шести узлах под с зональным PVC переезжает на второй узел своей зоны, поэтому все шесть `kubectl drain` завершились за 8,8–63,5 с без таймаута и без потери бюджета PDB. Минимальное время восстановления после `uncordon` у `redis-groundhog2k` — 5,1 с; второй вариант `valkey-official` +6 % к минимуму, третий вариант `redis-cloudpirates` +8 %, четвёртый вариант `valkey-operator` +88 %. Здоровье под `cordon` сохранили `redis-cloudpirates`, `valkey-official` и `valkey-operator` на всех шести узлах, а `redis-groundhog2k` на `rc1d-redis-osor` не прошёл `healthy_after_drain` и `restored`: после шести drain устаревшие записи Sentinel подняли порог кворума до `NOQUORUM 3 usable Sentinels` при `num-other-sentinels: 6` (#77); `SENTINEL RESET redisha` на всех трёх подах вернул `num-other-sentinels: 2` и `OK 3 usable Sentinels`.
 
 **7. Когда Sentinel теряет кворум при отказе зоны — виноват кворум или DNS?**  
-DNS. На стенде A/D/F с двумя репликами CoreDNS окно длилось с 05:12:09 до 05:14:44 (около 2,5 минуты), пока мёртвый endpoint не убрали из `kube-dns`: в окне отвечал минимум 1 из 3 Sentinel у CloudPirates и 0 из 3 у официального чарта Valkey. Sentinel у CloudPirates и официального чарта Valkey анонсирует себя и мастер по FQDN: `getaddrinfo` на мёртвый адрес блокировал поток Sentinel примерно на 20 с. У `redis-groundhog2k` адреса заданы IP, DNS его не затронул; кворум у него падает по другой причине — из-за устаревших записей Sentinel ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)). В values CloudPirates задан `dnsConfig` (`timeout: 1`, `attempts: 2`, `ndots: 2`), он сокращает худший случай одного запроса до ~2 с, но общий вывод — смотреть и на DNS, а не только на кворум. NodeLocal DNSCache по замерам DNS-матрицы окно не сокращает: при полном отказе CoreDNS минимальное окно 212,5 с с кэшем, без кэша +0,3 %, кворум 3 из 3 в обеих ячейках; при остановке узла с репликой CoreDNS единичный замер с кэшем — 11,3 с, без кэша +521 %, в прошлом прогоне 21,5 против 162,7 с (+657 %), но узлы и зоны разные, а кворум в обеих ячейках просел до 1 из 3. `dnsConfig` в values CloudPirates по-прежнему нужен (подробнее — раздел «DNS-матрица: NodeLocal DNSCache»).
+DNS. На стенде A/D/F (2026-12-21) с двумя репликами CoreDNS в A и F после остановки зоны A мёртвый endpoint CoreDNS (`10.112.0.252` на `rc1a-redis-ohes`) оставался в `kube-dns` до возврата узла (убран к 23:16:21, узлы `Ready` в 23:17:02), новый под стал Ready в 23:17:39: в окне у CloudPirates команды Sentinel висели или падали, `ckquorum` показывал `NOQUORUM`, у официального чарта Valkey отвечали 0–1 из 3 Sentinel. Sentinel у CloudPirates и официального чарта Valkey анонсирует себя и мастер по FQDN: `getaddrinfo` на мёртвый адрес блокировал поток Sentinel примерно на 20 с. У `redis-groundhog2k` адреса заданы IP, DNS его не затронул; кворум у него падает по другой причине — из-за устаревших записей Sentinel ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)). В values CloudPirates задан `dnsConfig` (`timeout: 1`, `attempts: 2`, `ndots: 2`), он сокращает худший случай одного запроса до ~2 с, но общий вывод — смотреть и на DNS, а не только на кворум. NodeLocal DNSCache по замерам DNS-матрицы (2026-12-21) окно не сокращает: при полном отказе CoreDNS окно 211,6 с без кэша и 217,2 с с кэшем (кворум 3 и 2 из 3), при остановке узла с репликой CoreDNS — 125,1 с без кэша и 273,8 с с кэшем (узлы и зоны разные, кворум 2 из 3 в обеих ячейках); в прошлых прогонах соотношение менялось на обратное (70,2 → 11,3 с и 162,7 → 21,5 с). `dnsConfig` в values CloudPirates по-прежнему нужен (подробнее — раздел «DNS-матрица: NodeLocal DNSCache»).
 
 **8. Даёт ли Valkey выигрыш в производительности и что важнее — движок (Redis или Valkey) или топология (Sentinel или шардированный кластер)?**  
-Движок здесь — Redis против Valkey, топология — один мастер с репликами и Sentinel против шардированного кластера из трёх мастеров; сам по себе движок выигрыша в разы не даёт. В замере на стенде A/D/F Valkey 9.2.2 с официальным чартом против Redis 8.12.2 CloudPirates при одинаковой топологии: на 64 Б максимальная запись у `valkey-official` — 136,1 тыс. SET, у `redis-cloudpirates` −10 % от максимума (122,1 тыс.); максимальное чтение тоже у `valkey-official` — 570,2 тыс. GET, у `redis-cloudpirates` −9 % (519,8 тыс.). На 1 КиБ запись практически одинаковая: максимальная у `redis-cloudpirates` — 6,69 тыс. SET, у `valkey-official` −3 % (6,47 тыс.); максимальное чтение у `valkey-official` — 135,8 тыс. GET, у `redis-cloudpirates` −6 % (127,1 тыс.). На 8–120 КиБ разница в пределах 10–20 %. Выигрыш даёт топология: максимальная пропускная способность на 64 Б у `valkey-operator` — 333,7 тыс. SET и 943,5 тыс. GET; второй вариант `redis-groundhog2k` −51 % по SET и −33 % по GET от максимума (162,0 и 629,9 тыс.), третий вариант `valkey-official` −59 % и −40 % (136,1 и 570,2 тыс.), четвёртый вариант `redis-cloudpirates` −63 % и −45 % (122,1 и 519,8 тыс.). Это 2,1× и 1,5× к лучшему Sentinel-варианту. Упаковка чарта меняет цифры сильнее движка: на 64 Б максимальная запись у `redis-groundhog2k` — 162,0 тыс. SET, у `redis-cloudpirates` −25 % (122,1 тыс.); максимальное чтение тоже у `redis-groundhog2k` — 629,9 тыс. GET, у `redis-cloudpirates` −17 % (519,8 тыс.).
+Движок здесь — Redis против Valkey, топология — один мастер с репликами и Sentinel против шардированного кластера из трёх мастеров; сам по себе движок выигрыша в разы не даёт. В замере на стенде A/D/F Valkey 9.2.2 с официальным чартом против Redis 8.12.2 CloudPirates при одинаковой топологии: на 64 Б максимальная запись у `redis-cloudpirates` — 133,03 тыс. SET, у `valkey-official` −12 % от максимума (117,48 тыс.); максимальное чтение тоже у `redis-cloudpirates` — 519,5 тыс. GET, у `valkey-official` −15 % (443,1 тыс.). На 1 КиБ запись практически одинаковая: максимальная у `valkey-official` — 7,08 тыс. SET, у `redis-cloudpirates` −8 % (6,51 тыс.); максимальное чтение у `redis-cloudpirates` — 138,5 тыс. GET, у `valkey-official` −15 % (117,2 тыс.). На 8–120 КиБ разница в пределах 20 %. Выигрыш даёт топология: максимальная пропускная способность на 64 Б у `valkey-operator` — 320,87 тыс. SET и 921,5 тыс. GET; второй вариант `redis-cloudpirates` −59 % по SET и −44 % по GET от максимума (133,03 и 519,5 тыс.), третий вариант `redis-groundhog2k` −60 % и −46 % (127,50 и 498,3 тыс.), четвёртый вариант `valkey-official` −63 % и −52 % (117,48 и 443,1 тыс.). Это 2,4× и 1,8× к лучшему Sentinel-варианту. Упаковка чарта меняет цифры не сильнее движка: на 64 Б максимальная запись у `redis-cloudpirates` — 133,03 тыс. SET, у `redis-groundhog2k` −4 % (127,50 тыс.); максимальное чтение тоже у `redis-cloudpirates` — 519,5 тыс. GET, у `redis-groundhog2k` −4 % (498,3 тыс.).
 
 **9. Когда `valkey-operator` выигрывает, а когда нет?**  
-Выигрыш `valkey-operator` в 2–3 раза — это сумма трёх мастеров, а не постоянное преимущество: на один шард кластер на 31 % медленнее по SET и на 50 % по GET лучшего мастера Sentinel (111 против 162,0 тыс. SET и 315 против 629,9 тыс. GET на 64 Б), то есть ниже любого Sentinel-варианта (122–162 и 520–630 тыс.). Горячий ключ и мультиключевые операции по шардам не раскладываются, данных подов вдвое больше (6 против 3), а переключение мастера дольше на 145 %, возврат после `uncordon` — на 81 %. Пик загрузки узла 2 vCPU — 32–78 % (96 % у `valkey-operator` на `payload-20kb`), то есть на мелких пайплайнах узел уже близок к пределу. Минимальная задержка p99 на `latency-1kb` у `redis-groundhog2k` — 3,8 мс; второй вариант `valkey-official` +8 % (4,1 мс), третий вариант `redis-cloudpirates` +11 % (4,2 мс), четвёртый вариант `valkey-operator` +97 % (7,5 мс).
+Выигрыш `valkey-operator` в 2–3 раза — это сумма трёх мастеров, а не постоянное преимущество: на один шард кластер на 20 % медленнее по SET и на 41 % по GET лучшего мастера Sentinel (107 против 133,03 тыс. SET и 307 против 519,5 тыс. GET на 64 Б), то есть ниже любого Sentinel-варианта (117–133 и 443–520 тыс.). Горячий ключ и мультиключевые операции по шардам не раскладываются, данных подов вдвое больше (6 против 3), а переключение мастера дольше на 170 %, возврат после `uncordon` — на 88 %. Пик загрузки узла 2 vCPU — 23–76 % в большинстве профилей (94 % у `valkey-operator` на `payload-20kb`, 118 % у `redis-cloudpirates` на `pipeline-8kb` и 104 % у `valkey-operator` на `saturation-1kb`), то есть на мелких пайплайнах узел уже близок к пределу. Минимальная задержка p99 на `latency-1kb` у `redis-groundhog2k` — 4,3 мс; второй вариант `valkey-official` +9 % (4,7 мс), третий вариант `redis-cloudpirates` +28 % (5,5 мс), четвёртый вариант `valkey-operator` +95 % (8,4 мс).
 
 
 ## Issue
@@ -995,7 +1086,7 @@ DNS. На стенде A/D/F с двумя репликами CoreDNS окно �
 **OT-CONTAINER-KIT/redis-operator**
 
 - [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) — после удаления пода мастера пересозданный под поднимается одиночным мастером с одним слотом, шард остаётся с `cluster_slots_fail`, а оператор зацикливается на `cluster create`. Открыт; из-за него оператор выведен из стенда.
-- [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985) — `RedisCluster` остаётся `Ready` после потери шарда: здоровье проверяется только при переходе в `Ready`, а не постоянно. Исправление в `main` (PR [#2031](https://github.com/OT-CONTAINER-KIT/redis-operator/pull/2031), смержен 2026-12-12; мейнтейнер заменил повторную проверку через `pods/exec` на прямой `CLUSTER INFO` по лидерам), issue закрыт. В релиз исправление не попало: 0.28.0 (2026-12-07) — последний, вышел до мержа, поэтому доступно только сборкой из `main`. На возврат оператора в стенд это не влияет — он выведен из-за [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978).
+- [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985) — `RedisCluster` остаётся `Ready` после потери шарда: здоровье проверяется только при переходе в `Ready`, а не постоянно. Исправление в `main` (PR [#2031](https://github.com/OT-CONTAINER-KIT/redis-operator/pull/2031), смержен 2026-12-12; мейнтейнер заменил повторную проверку через `pods/exec` на прямой `CLUSTER INFO` по лидерам), issue закрыт. Исправление вошло в релиз 0.28.1 (2026-12-21). На возврат оператора в стенд это не влияет — он выведен из-за [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978).
 
 **DataDog/redis-cluster-kubernetes-operator**
 
@@ -1008,8 +1099,8 @@ DNS. На стенде A/D/F с двумя репликами CoreDNS окно �
 
 **CloudPirates-io/helm-charts**
 
-- [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.8.
-- [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Открыт; в стенде скрейп с подов задан собственным `VMPodScrape`.
+- [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.10.
+- [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Закрыт 2026-12-21, исправлено в 0.42.10: `metrics.podMonitor` рендерит два endpoint, `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel (`scrape_target=sentinel`). В стенде `metrics.podMonitor.enabled: false`, скрейп с подов задан общим `VMPodScrape`: VM-оператор конвертирует `PodMonitor` в `VMPodScrape` своего namespace, и `redis_up` даёт 21 серию вместо 15 (по 3 на под CloudPirates), а `count by (namespace, pod)` равен 3 вместо 1.
 
 **valkey-io/valkey-operator**
 
@@ -1017,5 +1108,5 @@ DNS. На стенде A/D/F с двумя репликами CoreDNS окно �
 
 **patsevanton/k8s-redis-valkey-lab**
 
-- [#78](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/78) — воспроизведение дефекта OT-оператора на стенде, заменяет [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6): после отказа мастера пересозданный под не возвращается в кластер. На 0.28.0 не исправлено; логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978). Вариант выведен из стенда до появления upstream-исправления, повторить можно только после opt-in для `NODE_CONF_DIR`.
+- [#78](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/78) — воспроизведение дефекта OT-оператора на стенде, заменяет [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6): после отказа мастера пересозданный под не возвращается в кластер. На 0.28.1 не исправлено (релиз 2026-12-21 #1978 не затрагивает); логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978). Вариант выведен из стенда до появления upstream-исправления, повторить можно только после opt-in для `NODE_CONF_DIR`.
 - [#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) — `redis-groundhog2k`: после смены IP пода Sentinel помнит старый адрес, порог кворума растёт, и второй вытесненный под уже не переживается (`NOQUORUM`). Заменяет [#73](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/73); на чарте 2.5.5 кворум возвращает только `SENTINEL RESET`.
