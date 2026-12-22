@@ -105,6 +105,12 @@ metrics:
   exporter:
     image:
       tag: "v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
+  # PodMonitor из 1.1.1 не включаем: он дублирует скрейп нашего VMPodScrape
+  # (monitoring/redis-scrapes.yaml), ограничен только namespace релиза (копия в
+  # <namespace>-b не скрейпится), а сконвертированный VM-оператором VMPodScrape
+  # после выключения остаётся в namespace без ownerReferences.
+  podMonitor:
+    enabled: false
 
 # HAProxy умеет ходить в мастер через Sentinel. Включите, если нужен единый
 # стабильный адрес для записи вместо клиентского Sentinel-дискавери.
