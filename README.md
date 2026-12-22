@@ -558,7 +558,7 @@ spec:
 
 ## Chaos Mesh
 
-Для сетевых экспериментов — потери связи между зонами при живых узлах и kubelet ([issue #152](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/152)) — используется [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) 2.8.10. Он не входит в сравнение вариантов: controller-manager и `chaos-daemon` добавляют поды и память на узлах, поэтому перед чистыми замерами производительности его лучше не ставить.
+Для потери связи между зонами при живых узлах и kubelet ([issue #152](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/152)) — используется [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) 2.8.10. Он не входит в сравнение вариантов: controller-manager и `chaos-daemon` добавляют поды и память на узлах, поэтому он запускается после замеров производительности.
 
 Установка, namespace-scoped values для `redis-valkey-lab` и правила уборки — в [chaos/README.md](chaos/README.md), значения Helm — в [chaos/values.yaml](chaos/values.yaml). Controller-manager видит только namespace стенда, dashboard/DNS-сервер/Prometheus выключены, `chaos-daemon` настроен на containerd, `pod-failure` использует `registry.k8s.io/pause:3.10`. Сценарий `test_network_partition` создаёт `NetworkChaos` с явными именами подов варианта и проб; описание режимов и ограничений — в разделе «Потеря сети между зонами».
 
@@ -796,7 +796,7 @@ be reached`.
 
 #### Потеря сети между зонами
 
-При установленном Chaos Mesh (раздел «Chaos Mesh») поставить эксперимент `NetworkChaos` между одной зоной и остальными при живых узлах и дисках: `action: partition` (DROP в обе стороны) и `action: netem` (задержка и потери пакетов). По умолчанию сценарий `test_network_partition` отрезает зону с мастером у Sentinel или зону с большинством мастеров шардов у кластера, пишет из подов-проб в каждой зоне и снимает снимки `INFO replication`, Sentinel и `CLUSTER INFO`/`SHARDS`. Проверяются выборы мастера, кворум/слоты, запись из всех зон, split-brain, RPO. Не проверяются отказ узлов, диска и kubelet (правила только в network namespace подов варианта и проб) и недоступные DNS-endpoints CoreDNS.
+Сценарий режет или замедляет трафик между одной зоной и остальными при живых узлах и дисках через `NetworkChaos`: `action: partition` (DROP в обе стороны) и `action: netem` (задержка и потери пакетов). По умолчанию сценарий `test_network_partition` отрезает зону с мастером у Sentinel или зону с большинством мастеров шардов у кластера, пишет из подов-проб в каждой зоне и снимает снимки `INFO replication`, Sentinel и `CLUSTER INFO`/`SHARDS`. Проверяются выборы мастера, кворум/слоты, запись из всех зон, split-brain, RPO. Не проверяются отказ узлов, диска и kubelet (правила только в network namespace подов варианта и проб) и недоступные DNS-endpoints CoreDNS.
 
 Сценарий e2e `test_network_partition` проверяет другую сторону отказа, чем
 остановка ВМ узла: узлы, kubelet, API и диски `yc-network-ssd` живы, а трафик
