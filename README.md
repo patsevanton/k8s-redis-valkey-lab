@@ -624,7 +624,7 @@ kubectl exec -n redis-valkey-lab \
 
 #### Отказ мастера
 
-Удалить под текущего мастера (в e2e это `test_failover`) и замерить время до появления нового:
+Удаление пода текущего мастера (в e2e это `test_failover`) и замер времени до появления нового:
 ```bash
 # Sentinel: узнать, кто сейчас мастер
 kubectl exec -n redis-valkey-lab redis-cloudpirates-0 -c sentinel -- \
@@ -669,7 +669,7 @@ kubectl get pods -n redis-valkey-lab -w
 
 #### Отказ узла
 
-Остановить ВМ узла (`yc compute instance stop --name <узел>`, instance group пересоздаст её), затем проверить, что поды вернулись, а кворум Sentinel (2 из 3) сохранился. При `node_count = 3` в каждой зоне по одному узлу, поэтому отказ узла совпадает с отказом зоны; при `node_count = 6` в зоне два узла, и для отказа зоны останавливать нужно оба. Проверяются уход узла, kubelet и диска, `Pending` у пода с PVC, возврат узла; потеря самого диска не проверяется.
+Остановка ВМ узла (`yc compute instance stop --name <узел>`, instance group пересоздаст её) и проверка, что поды вернулись, а кворум Sentinel (2 из 3) сохранился. При `node_count = 3` в каждой зоне по одному узлу, поэтому отказ узла совпадает с отказом зоны; при `node_count = 6` в зоне два узла, и для отказа зоны нужна остановка обоих. Проверяются уход узла, kubelet и диска, `Pending` у пода с PVC, возврат узла; потеря самого диска не проверяется.
 
 **Замер (2026-12-20).** Две реплики CoreDNS (`rc1a-redis-umur` и `rc1d-redis-iwys`). Остановлена ВМ `rc1f-redis-udev` (зона `ru-central1-f`), на которой стояли мастер `redis-cloudpirates-1`, мастер `valkey-official-0` и мастер шарда 2 `valkey-valkey-cluster-2-0-0`; реплик CoreDNS там не было. Узел стал `NotReady` через 10 с, ВМ остановилась через 26 с; instance group пересоздала её: `STARTING` через 302 с, `RUNNING` через 310 с и узел `Ready` через 390 с. Пока узел был недоступен, в `Pending` побывали три пода — `redis-cloudpirates-1`, `valkey-official-0` и `valkey-valkey-cluster-2-0-0`. `valkey-official-0` и `valkey-valkey-cluster-2-0-0` поднялись на втором узле зоны `ru-central1-f` (`rc1f-redis-ytet`) к 66–74 с; `redis-cloudpirates-1` дольше висел в `Pending` из-за `Multi-Attach error` (диск ещё числился за остановленной ВМ), стал `Running` к 89 с и был готов к 98 с. Все 18 подов вернулись в `Running` и `Ready` через 98 с — ещё до возврата узла.
 
@@ -684,7 +684,7 @@ kubectl get pods -n redis-valkey-lab -w
 
 #### Отказ зоны
 
-Остановить все узлы одной зоны (например, `ru-central1-a`; при `node_count = 6` это два узла) и убедиться, что вариант пережил потерю зоны. Разложение по зонам задают `topologySpreadConstraints`: в values стоит `whenUnsatisfiable: DoNotSchedule` по `topology.kubernetes.io/zone` и по `kubernetes.io/hostname`, у `valkey-operator` — `scheduling.zone.pinning.zones` и `node.spread.shard.mode: Required`. У Helm-вариантов это даёт 1/1/1: под, которому не хватило места, остаётся `Pending`, а не садится рядом с парой. У `valkey-operator` pinning раздаёт зоны по кругу `zones[(shard + node) % 3]`: при трёх шардах мастера оказываются в разных зонах, а реплика каждого шарда — в соседней. Проверяются уход всех узлов зоны, `Pending` у подов с PVC и возврат зоны.
+Остановка всех узлов одной зоны (например, `ru-central1-a`; при `node_count = 6` это два узла) и проверка, что вариант пережил потерю зоны. Разложение по зонам задают `topologySpreadConstraints`: в values стоит `whenUnsatisfiable: DoNotSchedule` по `topology.kubernetes.io/zone` и по `kubernetes.io/hostname`, у `valkey-operator` — `scheduling.zone.pinning.zones` и `node.spread.shard.mode: Required`. У Helm-вариантов это даёт 1/1/1: под, которому не хватило места, остаётся `Pending`, а не садится рядом с парой. У `valkey-operator` pinning раздаёт зоны по кругу `zones[(shard + node) % 3]`: при трёх шардах мастера оказываются в разных зонах, а реплика каждого шарда — в соседней. Проверяются уход всех узлов зоны, `Pending` у подов с PVC и возврат зоны.
 
 Все четыре варианта поставлены по командам из README, без ручных правок.
 
