@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -164,6 +166,72 @@ def test_writer_script_is_valid_posix_shell(kind: str) -> None:
         ["sh", "-n"], input=script, text=True, capture_output=True, check=False
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("kind", ["sentinel", "cluster"])
+def test_writer_script_runs_redis_cli_under_timeout(kind: str, tmp_path) -> None:
+    """redis-cli в writer вызывается через timeout, а не как shell-функция."""
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_cli = bin_dir / "redis-cli"
+    fake_cli.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "args = sys.argv[1:]\n"
+        "if 'SENTINEL' in args:\n"
+        "    print('10.0.0.1')\n"
+        "    print('6379')\n"
+        "else:\n"
+        "    value = ''\n"
+        "    for line in sys.stdin.read().splitlines():\n"
+        "        if line.startswith('SET '):\n"
+        "            value = line.split(' ', 2)[2]\n"
+        "    if '-c' in args:\n"
+        "        print('-> Redirected to slot [6901] located at 10.0.0.1:6379')\n"
+        "    print('OK')\n"
+        "    print('1')\n"
+        "    print(value)\n",
+        encoding="utf-8",
+    )
+    fake_cli.chmod(0o755)
+    stop = tmp_path / "stop"
+    log = tmp_path / "writer.log"
+    script = tmp_path / "writer.sh"
+    script.write_text(
+        writer_script(
+            kind=kind,
+            zone="ru-central1-a",
+            key_prefix="{lab}:k:partition:run:a:k:",
+            sentinel_seeds=[("10.0.0.10", 26379)],
+            data_seeds=[("10.0.0.10", 6379)],
+            master_group="mymaster",
+            sentinel_auth_tokens=["--no-auth-warning"],
+            write_interval_s=0.02,
+            stop_file=str(stop),
+            log_file=str(log),
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    process = subprocess.Popen(["sh", str(script)], env=env)
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if log.exists() and "|confirmed|" in log.read_text(encoding="utf-8"):
+                break
+            time.sleep(0.05)
+        stop.touch()
+        process.wait(timeout=5)
+    finally:
+        stop.touch()
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    attempts = parse_writer_log(log.read_text(encoding="utf-8"))
+    assert attempts
+    assert any(item.confirmed for item in attempts)
 
 
 # --- Разбор лога writer -----------------------------------------------------

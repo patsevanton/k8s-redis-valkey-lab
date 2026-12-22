@@ -89,6 +89,13 @@ def test_cloudpirates_uses_own_pod_scrape() -> None:
     assert values["metrics"]["podMonitor"]["enabled"] is False
 
 
+def test_groundhog2k_uses_own_pod_scrape() -> None:
+    """PodMonitor чарта 2.5.6 не включаем: VM-оператор даёт дубли и не чистит его след."""
+
+    _, values = _values("redis-groundhog2k")
+    assert values["metrics"]["podMonitor"]["enabled"] is False
+
+
 def test_valkey_official_sentinel_has_password() -> None:
     _, values = _values("valkey-official")
     assert values["sentinel"]["password"]

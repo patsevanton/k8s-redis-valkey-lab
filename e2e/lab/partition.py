@@ -188,8 +188,9 @@ def _redis_function(name: str, tokens: Sequence[str]) -> str:
             f"{name}() {{",
             "  host=$1",
             "  port=$2",
-            "  shift 2",
-            f'  {quoted} -h "$host" -p "$port" "$@"',
+            "  timeout_s=$3",
+            "  shift 3",
+            f'  timeout "$timeout_s" {quoted} -h "$host" -p "$port" "$@"',
             "}",
         ]
     )
@@ -209,6 +210,8 @@ def writer_script(
     write_interval_s: float = 0.2,
     discovery_timeout_s: float = 1.0,
     command_timeout_s: float = 2.0,
+    stop_file: str = STOP_FILE,
+    log_file: str = LOG_FILE,
 ) -> str:
     """POSIX sh-цикл записи внутри пода-пробы.
 
@@ -241,8 +244,8 @@ def writer_script(
     cluster_fn = _redis_function("redis_cluster", ["--no-auth-warning", "-c"])
     lines = [
         "#!/bin/sh",
-        f"STOP_FILE={shlex.quote(STOP_FILE)}",
-        f"LOG_FILE={shlex.quote(LOG_FILE)}",
+        f"STOP_FILE={shlex.quote(stop_file)}",
+        f"LOG_FILE={shlex.quote(log_file)}",
         f"ZONE={shlex.quote(zone)}",
         f"KIND={shlex.quote(kind)}",
         f"KEY_PREFIX={shlex.quote(key_prefix)}",
@@ -295,7 +298,7 @@ while [ ! -f "$STOP_FILE" ]; do
     for seed in $SENTINEL_SEEDS; do
       h=${seed%%:*}
       p=${seed##*:}
-      out=$(timeout "$DISCOVERY_TIMEOUT_S" redis_sentinel "$h" "$p" \
+      out=$(redis_sentinel "$h" "$p" "$DISCOVERY_TIMEOUT_S" \
         SENTINEL get-master-addr-by-name "$GROUP" 2>/dev/null)
       drc=$?
       if [ "$drc" -ne 0 ]; then continue; fi
@@ -316,7 +319,7 @@ while [ ! -f "$STOP_FILE" ]; do
     master="$target"
     out=$(printf 'SET %s %s\nWAIT %s %s\nGET %s\n' \
       "$key" "$value" "$WAIT_REPLICAS" "$WAIT_TIMEOUT_MS" "$key" | \
-      timeout "$CMD_TIMEOUT_S" redis_data "$mh" "$mp" 2>&1)
+      redis_data "$mh" "$mp" "$CMD_TIMEOUT_S" 2>&1)
     rc=$?
   else
     found=0
@@ -325,8 +328,9 @@ while [ ! -f "$STOP_FILE" ]; do
       p=${seed##*:}
       out=$(printf 'SET %s %s\nWAIT %s %s\nGET %s\n' \
         "$key" "$value" "$WAIT_REPLICAS" "$WAIT_TIMEOUT_MS" "$key" | \
-        timeout "$CMD_TIMEOUT_S" redis_cluster "$h" "$p" 2>&1)
+        redis_cluster "$h" "$p" "$CMD_TIMEOUT_S" 2>&1)
       rc=$?
+      out=$(printf '%s\n' "$out" | sed '/^-> Redirected to slot /d')
       if [ "$rc" -eq 0 ] && [ -n "$out" ]; then
         target="$h:$p"
         found=1

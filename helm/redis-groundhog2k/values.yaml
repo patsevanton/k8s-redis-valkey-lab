@@ -43,10 +43,14 @@ metrics:
   exporter:
     image:
       tag: "v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
-  # ServiceMonitor чарта не включаем: скрейп с подов идёт через наш
-  # VMPodScrape (monitoring/redis-scrapes.yaml), одинаково у всех четырёх
-  # вариантов, а ServiceMonitor дал бы дубли тех же метрик.
+  # ServiceMonitor и PodMonitor чарта не включаем: скрейп с подов идёт через
+  # наш VMPodScrape (monitoring/redis-scrapes.yaml), одинаково у всех четырёх
+  # вариантов, а ServiceMonitor и PodMonitor дали бы дубли тех же метрик.
+  # VM-оператор конвертирует PodMonitor в VMPodScrape в namespace релиза, и
+  # после выключения оставляет его без ownerReferences.
   serviceMonitor:
+    enabled: false
+  podMonitor:
     enabled: false
 
 sentinelResources:
