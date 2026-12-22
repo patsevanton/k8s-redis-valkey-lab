@@ -741,6 +741,48 @@ namespace-scoped Chaos Mesh стенда, поэтому мёртвые DNS-endp
 `targetNamespace` фиксирован на `redis-valkey-lab`; правила `tc` на Cilium в
 туннельном режиме VxLAN требуют отдельной проверки на живом стенде.
 
+#### Как прогнать на стенде
+
+Автоматического запуска нет: это destructive-сценарий, а CI в репозитории не
+настроен. Порядок ручного прогона:
+
+1. Поднять стенд A/D/F и получить kubeconfig (раздел «Стенд»), проверить
+   `kubectl get nodes -o wide`. Если в kubeconfig несколько контекстов, задать
+   текущий или передать `--context` / `E2E_KUBE_CONTEXT`.
+2. Установить Chaos Mesh по [chaos/README.md](chaos/README.md) и убедиться, что
+   `chaos-daemon` запущен на всех шести рабочих узлах.
+3. Один раз поставить зависимости e2e:
+
+   ```bash
+   cd e2e
+   python3 -m pip install -e ".[dev]"
+   ```
+
+4. Запустить сценарий. Вариант ставится сам; если в кластере уже стоят
+   варианты прошлого прогона, это `helm upgrade --install`, а не чистая
+   установка:
+
+   ```bash
+   E2E_ALLOW_DESTRUCTIVE=1 pytest -m "cluster and destructive" -k network_partition
+   E2E_ALLOW_DESTRUCTIVE=1 pytest -m "cluster and destructive" -k network_partition \
+     --variant redis-cloudpirates
+   ```
+
+   По умолчанию каждый вариант проходит оба режима: `partition` (60 с) и
+   `degradation` (150 мс, джиттер 50 мс, потери 10 %). Окно и параметры
+   переопределяются переменными `E2E_NETWORK_OUTAGE_S`, `E2E_NETWORK_DELAY_MS`,
+   `E2E_NETWORK_JITTER_MS`, `E2E_NETWORK_LOSS_PERCENT`, зона —
+   `E2E_NETWORK_ZONE`.
+
+5. Забрать результат из `e2e/artifacts/<run-id>/`: `report.json`, `report.md`
+   и манифесты `*-networkchaos.yaml`. `run-id` можно задать через
+   `E2E_RUN_ID` или `--run-id`.
+
+6. После прогона проверить, что CR экспериментов удалены
+   (`kubectl -n redis-valkey-lab get podchaos,networkchaos,stresschaos,schedule`),
+   и заполнить замеры в разделе ниже. Процедура уборки Chaos Mesh — в
+   [chaos/README.md](chaos/README.md).
+
 **Результаты на стенде A/D/F.** Живой замер этого сценария ещё не снят: на
 2026-12-22 стенд недоступен, поэтому цифры здесь не приводятся и таблица не
 заполнена выдуманными значениями. После прогона на A/D/F сюда попадут время
