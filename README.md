@@ -522,6 +522,12 @@ spec:
 
 Открыл issue про отсутствие `PodMonitor` для чартов groundhog2k и CloudPirates и для сайдкара экспортёра в `valkey-operator`. `PodMonitor` нужен, чтобы скрейпить поды напрямую по порту 9121, независимо от `Service`, готовности пода и имён сервисов и портов. В CloudPirates 0.42.10 `metrics.podMonitor` появился (issue [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) закрыт), но чарт рендерит два endpoint на порт `metrics`: `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel. Оператор VictoriaMetrics конвертирует `PodMonitor` в `VMPodScrape`, и на стенде A/D/F 2026-12-21 `redis_up` по namespace дал 21 серию вместо 15: у каждого пода CloudPirates по три серии (`scrape_target=redis`, `scrape_target=sentinel` и наша от `VMPodScrape`), `count by (namespace, pod)` равен 3, проверка `== 1` в `test_coexistence` падает. После выключения `metrics.podMonitor` сконвертированный `VMPodScrape` остаётся без `ownerReferences` и удаляется вручную. Поэтому в values CloudPirates `metrics.podMonitor.enabled: false`, у groundhog2k `metrics.serviceMonitor.enabled: false`, а скрейп с подов задают собственные `VMPodScrape` в `monitoring/redis-scrapes.yaml`.
 
+## Chaos Mesh
+
+Для сетевых экспериментов — потери связи между зонами при живых узлах и kubelet ([issue #152](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/152)) — используется [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) 2.8.10. Он не входит в сравнение вариантов: controller-manager и `chaos-daemon` добавляют поды и память на узлах, поэтому перед чистыми замерами производительности его лучше не ставить.
+
+Установка, namespace-scoped values для `redis-valkey-lab` и правила уборки — в [chaos/README.md](chaos/README.md), значения Helm — в [chaos/values.yaml](chaos/values.yaml). Controller-manager видит только namespace стенда, dashboard/DNS-сервер/Prometheus выключены, `chaos-daemon` настроен на containerd, `pod-failure` использует `registry.k8s.io/pause:3.10`.
+
 ## Сценарии сравнения
 
 ### Функциональность и версия

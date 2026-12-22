@@ -1,0 +1,46 @@
+# Chaos Mesh 2.8.10 для сетевых экспериментов на стенде (issue #152).
+#
+# Установка:
+#   helm repo add chaos-mesh https://charts.chaos-mesh.org
+#   helm repo update chaos-mesh
+#   helm upgrade --install chaos-mesh chaos-mesh/chaos-mesh \
+#     --version 2.8.10 -n chaos-mesh --create-namespace \
+#     -f chaos/values.yaml
+#
+# В namespace-scoped режиме controller-manager видит только
+# controllerManager.targetNamespace, поэтому CR-эксперименты создаются в
+# namespace redis-valkey-lab, а не в chaos-mesh. ClusterRole чарт всё равно
+# создаёт: Role вместо него он не умеет. В 2.8.10 чарт сам выдаёт права на
+# cluster-scoped RemoteCluster, без которых controller-manager падал в
+# CrashLoop в 2.8.9.
+
+clusterScoped: false
+rbac:
+  create: true
+
+controllerManager:
+  targetNamespace: redis-valkey-lab
+  # Для экспериментов достаточно одного лидера: реплики controller-manager
+  # занимают память на узлах стенда, которую лучше отдать вариантам Redis и
+  # Valkey.
+  replicaCount: 1
+  podChaos:
+    podFailure:
+      # pod-failure подменяет контейнеры на pause. gcr.io в стенде недоступен,
+      # registry.k8s.io доступен через NAT-шлюз.
+      pauseImage: registry.k8s.io/pause:3.10
+
+chaosDaemon:
+  # Managed Kubernetes в Yandex Cloud работает на containerd.
+  runtime: containerd
+  socketPath: /run/containerd/containerd.sock
+
+# Dashboard и DNS-сервер нужны только для ручных экспериментов и DNSChaos;
+# в стенде они не используются и не должны занимать узлы.
+dashboard:
+  create: false
+dnsServer:
+  create: false
+
+prometheus:
+  create: false
