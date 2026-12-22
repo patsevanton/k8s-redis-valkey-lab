@@ -246,6 +246,11 @@ def _cleanup_copy(
     pvs_removed: list[bool] = []
 
     for namespace in namespaces:
+        if not kube.object_exists("namespace", namespace, namespace=""):
+            namespaces_removed.append(True)
+            pvcs_removed.append(True)
+            pvs_removed.append(True)
+            continue
         group = [name for name in names if variants[(name, copy)].namespace == namespace]
         pvc_items = kube.with_namespace(namespace).list_objects("pvc")
         pvc_names = sorted(
@@ -401,9 +406,6 @@ def test_coexistence(
         (name, copy): create(name, kube, copy=copy) for name in names for copy in copies
     }
 
-    for variant in variants.values():
-        _install(variant)
-
     details: dict[str, Any] = {
         "copies": {},
         "namespaces": {},
@@ -412,16 +414,20 @@ def test_coexistence(
     }
     per_name: dict[str, dict[str, Any]] = {}
     markers: dict[str, str] = {name: f"a-{name}" for name in names}
-    expected_pods: dict[str, int] = {}
+    expected_pods: dict[str, int] = {
+        name: variants[(name, copies[0])].spec.pods_expected for name in names
+    }
     expected_metric_keys: set[tuple[str, str]] = set()
 
-    for name in names:
-        for copy in copies:
-            variant = variants[(name, copy)]
-            expected_pods[name] = variant.spec.pods_expected
-            expected_metric_keys |= {(variant.namespace, pod.name) for pod in variant.pods()}
-
     try:
+        for variant in variants.values():
+            _install(variant)
+        for name in names:
+            for copy in copies:
+                variant = variants[(name, copy)]
+                expected_metric_keys |= {
+                    (variant.namespace, pod.name) for pod in variant.pods()
+                }
         details["metrics"] = _wait_metrics(kube, expected_metric_keys)
         metrics_state = details["metrics"]
         metric_up_counts = metrics_state.get("up_counts", {})
