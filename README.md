@@ -34,7 +34,7 @@
 
 ## Введение
 
-В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.6](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.10](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный чарт [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме.  Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
+В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.6](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.11](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный чарт [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме.  Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
 
 Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты замеров на стенде: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
 
@@ -200,11 +200,11 @@ podDisruptionBudget:
 
 ### Helm: Redis, чарт CloudPirates
 
-Репозиторий чарта: [https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis). Версия чарта — 0.42.10.
+Репозиторий чарта: [https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis). Версия чарта — 0.42.11.
 
 ```bash
 helm upgrade --install redis-cloudpirates oci://registry-1.docker.io/cloudpirates/redis \
-  --version 0.42.10 -n redis-valkey-lab --create-namespace \
+  --version 0.42.11 -n redis-valkey-lab --create-namespace \
   -f helm/redis-cloudpirates/values.yaml
 ```
 
@@ -1252,7 +1252,7 @@ DNS. В замере 2026-12-21 с двумя репликами CoreDNS пос�
 
 **CloudPirates-io/helm-charts**
 
-- [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.10.
+- [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.11.
 - [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Закрыт 2026-12-21, исправлено в 0.42.10: `metrics.podMonitor` рендерит два endpoint, `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel (`scrape_target=sentinel`). В стенде `metrics.podMonitor.enabled: false`, скрейп с подов задан общим `VMPodScrape`: VM-оператор конвертирует `PodMonitor` в `VMPodScrape` своего namespace, и `redis_up` даёт 21 серию вместо 15 (по 3 на под CloudPirates), а `count by (namespace, pod)` равен 3 вместо 1.
 
 **valkey-io/valkey-operator**

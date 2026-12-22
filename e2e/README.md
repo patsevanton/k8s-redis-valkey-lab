@@ -296,7 +296,7 @@ NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_M
 подразделе «Потеря данных» ([README.md](../README.md#отказоустойчивость)).
 
 Версии стенда: Redis 8.12.2, Valkey 9.2.2, чарты groundhog2k 2.5.6,
-CloudPirates 0.42.10, официальный чарт Valkey 1.1.1, оператор 0.10.1.
+CloudPirates 0.42.11, официальный чарт Valkey 1.1.1, оператор 0.10.1.
 
 ## performance-режим
 
