@@ -82,6 +82,13 @@ def test_cloudpirates_keeps_dns_tuning() -> None:
     assert options == {"ndots": "2", "timeout": "1", "attempts": "2"}
 
 
+def test_cloudpirates_uses_own_pod_scrape() -> None:
+    """PodMonitor чарта 0.42.10 не включаем: он дублирует скрейп и цепляет Sentinel."""
+
+    _, values = _values("redis-cloudpirates")
+    assert values["metrics"]["podMonitor"]["enabled"] is False
+
+
 def test_valkey_official_sentinel_has_password() -> None:
     _, values = _values("valkey-official")
     assert values["sentinel"]["password"]
