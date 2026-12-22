@@ -33,17 +33,30 @@ kubectl get crd networkchaos.chaos-mesh.org
 
 В namespace-scoped режиме CR-эксперименты (`NetworkChaos`, `PodChaos`, `StressChaos`) создаются в namespace `redis-valkey-lab`, а не в `chaos-mesh`. Применять их можно только на одноразовом стенде и только с чисткой после прогона.
 
-- Для выбора подов по зоне используется `nodeSelectors: {topology.kubernetes.io/zone: <зона>}`: добавлять метку зоны в шаблон подов не нужно.
+- Сценарий `test_network_partition` выбирает поды по точным именам (`selector.pods` и `target.selector.pods`), а не по зоне: так эксперимент одного варианта не задевает остальные три, у которых те же зоны и похожие метки релизов. В селектор и цель попадают поды данных, Sentinel и пробы всех зон этого варианта.
 - У `NetworkChaos` с `target` в Chaos Mesh 2.8 обязателен `spec.target.mode`, а периодические эксперименты `PodChaos` задаются через `Schedule`: поля `spec.scheduler` у `PodChaos` больше нет.
-- `NetworkChaos` работает через `tc` в network namespace пода. На Cilium в туннельном режиме VxLAN это надо проверить коротким экспериментом; если `tc` не видит трафик до инкапсуляции, для #152 остаётся запасной вариант с привилегированным DaemonSet.
+- `NetworkChaos` работает через `tc` в network namespace пода. На Cilium в туннельном режиме VXLAN это надо проверить коротким экспериментом; если `tc` не видит трафик до инкапсуляции, для #152 остаётся запасной вариант с привилегированным DaemonSet. Правила действуют только в сетевом пространстве имён выбранных подов, поэтому не затрагивают kubelet, API и I/O диска `yc-network-ssd`.
+- CoreDNS живёт в `kube-system` вне namespace-scoped Chaos Mesh стенда (`controllerManager.targetNamespace: redis-valkey-lab`), поэтому недоступные DNS-endpoints здесь не моделируются — это отдельный сценарий DNS-матрицы.
 
-Пример разрыва сети подов зоны `ru-central1-a` с подом в другой зоне (шаблон, не готовый сценарий #152):
+### Сценарий `test_network_partition`
+
+Сценарий разрушительный и запускается только с `E2E_ALLOW_DESTRUCTIVE=1` и установленным Chaos Mesh:
+
+```bash
+E2E_ALLOW_DESTRUCTIVE=1 pytest -m "cluster and destructive" -k network_partition
+```
+
+Параметры `network_partition` и `network_degradation` — два прогона на вариант: `partition` ставит DROP в обе стороны между одной зоной и остальными, `degradation` ставит `action: netem` с задержкой и потерями (`delay.latency`, `jitter`, `loss`). Значения по умолчанию: 60 с, задержка 150 мс, джиттер 50 мс, потери 10 %; переопределяются переменными `E2E_NETWORK_OUTAGE_S`, `E2E_NETWORK_DELAY_MS`, `E2E_NETWORK_JITTER_MS`, `E2E_NETWORK_LOSS_PERCENT`. CR удаляется в `finally` до остановки writer и уборки проб.
+
+Флаг `--copy` для сценария не работает: `targetNamespace` у namespace-scoped Chaos Mesh один — `redis-valkey-lab`, копия в `<namespace>-b` сценарием не изолируется.
+
+Пример разрыва сети между явными подами на время ручного опыта:
 
 ```yaml
 apiVersion: chaos-mesh.org/v1alpha1
 kind: NetworkChaos
 metadata:
-  name: zone-partition-a-d
+  name: partition-a-d
   namespace: redis-valkey-lab
 spec:
   action: partition
@@ -52,17 +65,30 @@ spec:
   direction: both
   selector:
     namespaces: [redis-valkey-lab]
-    nodeSelectors:
-      topology.kubernetes.io/zone: ru-central1-a
+    pods:
+      redis-valkey-lab: [redis-groundhog2k-0, e2e-netprobe-redis-groundhog2k-partition-a]
   target:
     mode: all
     selector:
       namespaces: [redis-valkey-lab]
-      nodeSelectors:
-        topology.kubernetes.io/zone: ru-central1-d
+      pods:
+        redis-valkey-lab: [redis-groundhog2k-1, redis-groundhog2k-2, e2e-netprobe-redis-groundhog2k-partition-d, e2e-netprobe-redis-groundhog2k-partition-f]
 ```
 
-Задержка и потери задаются так же, но с `action: delay` (`delay.latency`, `jitter`, `correlation`) или `action: loss` (`loss`, `correlation`).
+Деградация сети задаётся одним экспериментом с `action: netem` и обоими блоками `delay` и `loss` в `spec`:
+
+```yaml
+spec:
+  action: netem
+  direction: both
+  delay:
+    latency: 150ms
+    jitter: 50ms
+    correlation: "0"
+  loss:
+    loss: "10"
+    correlation: "0"
+```
 
 ## Уборка
 

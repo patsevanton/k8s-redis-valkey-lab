@@ -26,10 +26,10 @@
 | `pr` (по умолчанию) | без кластера | `helm template` всех четырёх чартов, `kubeconform`, `yamllint`, проверка CR по CRD, юнит-тесты | каждый pull request |
 | `cluster` | существующий стенд | установка, отказ мастера, RPO | при отладке |
 | `performance` | существующий стенд | профили пропускной способности и задержки | отдельным маркером |
-| `destructive` | существующий стенд | `kubectl drain` узла | только с `E2E_ALLOW_DESTRUCTIVE=1` на эфемерном стенде |
+| `destructive` | существующий стенд | `kubectl drain` узла, сетевой `partition`/`degradation` через Chaos Mesh | только с `E2E_ALLOW_DESTRUCTIVE=1` на эфемерном стенде |
 | `dns_matrix` | существующий стенд | отказ CoreDNS и узла с NodeLocal DNSCache и без | с `E2E_DNS_MATRIX=1` и `E2E_ALLOW_DESTRUCTIVE=1`, отдельно |
 | `coexistence` | существующий стенд | две копии каждого варианта в разных namespace | отдельным маркером |
-| `nightly` (план) | эфемерный стенд | полный набор, включая отказ узла и зоны | по расписанию |
+| `nightly` (план) | эфемерный стенд | обычный набор без `destructive`; сеть, drain, DNS и отказ узла/зоны — отдельными проходами | по расписанию |
 
 Сценарии делятся на две группы по разрушительности, и это деление — главное
 ограничение дизайна:
@@ -61,6 +61,8 @@ e2e/
     report.py               # JSON + markdown
     stand.py                # флаги разрушительных сценариев, stop_node/start_node
     dns.py                  # CoreDNS: реплики, NodeLocal DNSCache, проба
+    chaos.py                # Chaos Mesh: NetworkChaos, статус Injected и уборка CR
+    partition.py            # writer в поде, снимки, split-brain, потеря ключей
   variants/
     base.py                 # интерфейс Variant + общие проверки
     cloudpirates.py
@@ -76,6 +78,7 @@ e2e/
     test_node_failure.py    # план
     test_zone_failure.py    # план
     test_dns_matrix.py      # отказ CoreDNS и узла, с NodeLocal DNSCache и без
+    test_network_partition.py  # сетевой partition и деградация через Chaos Mesh
     test_drain.py           # настоящий kubectl drain, за E2E_ALLOW_DESTRUCTIVE=1
     test_coexistence.py     # две копии каждого варианта в разных namespace
     test_pod_return.py      # план
@@ -355,6 +358,76 @@ API: `metrics-server` в Managed Kubernetes нет, а summary есть у kubel
 топологией. Глубина пайплайна подобрана так, чтобы замер не срывался: 100
 клиентов × пайплайн 32 переключали Sentinel-вариант посреди прогона.
 
+### 5.9 Сетевой partition и деградация (`test_network_partition`)
+
+Разрушительный сценарий с маркером `destructive`, отдельно от ночного прогона:
+узлы, kubelet, API и диски живы, а между зонами режется или замедляется только
+трафик подов варианта и проб. Для каждого варианта выполняются два режима:
+
+| Режим | Что делает | Параметры по умолчанию |
+|---|---|---|
+| `partition` (`network_partition`) | `NetworkChaos` с `action: partition`: DROP в обе стороны между одной зоной и остальными | окно 60 с (`E2E_NETWORK_OUTAGE_S`) |
+| `degradation` (`network_degradation`) | `NetworkChaos` с `action: netem`: задержка и потери в одном эксперименте | 60 с, задержка 150 мс (`E2E_NETWORK_DELAY_MS`), джиттер 50 мс (`E2E_NETWORK_JITTER_MS`), потери 10 % (`E2E_NETWORK_LOSS_PERCENT`) |
+
+Порядок внутри прогона:
+
+1. Проверить, что Chaos Mesh установлен (CRD `networkchaos.chaos-mesh.org`,
+   controller и `chaos-daemon` на всех узлах), вариант здоров, а для Sentinel-
+   варианта раскладка подов по зонам корректна. Без `E2E_ALLOW_DESTRUCTIVE=1`
+   сценарий пропускается, без Chaos Mesh — тоже.
+2. Поднять по поду-пробе с `redis-cli` в каждой зоне через `ensure_bench_pods`.
+   Writer и пробы должны жить в pod network: запись через `kubectl port-forward`
+   идёт мимо `tc`/iptables пода и разрыва не увидела бы.
+3. Отрезать одну зону от остальных. По умолчанию у Sentinel это зона текущего
+   мастера, у кластера — зона с большинством мастеров шардов (при равенстве
+   зона мастера шарда writer-ключа); `E2E_NETWORK_ZONE` задаёт зону явно. В
+   `selector` попадают поды данных, Sentinel и проба отрезанной зоны, в
+   `target` — поды и пробы остальных зон. Явные имена подов, а не метки и зоны,
+   нужны, чтобы эксперимент одного варианта не задел остальные три.
+4. Writer в каждой пробе пишет `SET`/`WAIT`/`GET` на одном соединении. У
+   Sentinel-вариантов `WAIT` по умолчанию `1`, а не `2`: после отрезания зоны с
+   мастером на живой стороне остаётся мастер и одна реплика, и `WAIT 2` не
+   подтвердится никогда. Ключи зоны и режима — с общим хеш-тегом копии,
+   `seq` растёт только после `SET OK`, `WAIT >= 1` и совпадения `GET`;
+   ошибки классифицируются (`READONLY`, `MOVED`, `CLUSTERDOWN`, `WAIT`,
+   `MISMATCH`, `timeout`, `connection`, `discovery` и др.).
+5. До включения эксперимента, во время окна отказа и после снятия снимаются
+   снимки: `INFO replication` по каждому поду данных, `SENTINEL
+   get-master-addr-by-name`/`ckquorum` по каждому Sentinel, `CLUSTER
+   INFO`/`CLUSTER NODES`/`CLUSTER SHARDS` у кластера, а из проб — ответы
+   Sentinel или `CLUSTER NODES` с точки зрения каждой зоны.
+6. CR удаляется в `finally` с `--wait=true`, чтобы дождаться finalizer recovery;
+   восстановление измеряется от опорных меток времени проб после удаления CR,
+   смена мастера — от момента `Injected`. Пробы и writer убираются в `finally`.
+
+Снимки дают `masters_max`, `split_brain_seen`, `sentinel_disagree_seen`,
+`quorum_min`, `cluster_fail_seen`, `slots_fail_max`, `slots_assigned_min`,
+`conflicts_max`, `probe_multi_view_seen`; writer — подтверждённые записи,
+ошибки и потерю подтверждённых ключей. Инварианты: `health_ok`,
+`write_resumed`, `replication_restored` (все реплики на месте и
+`master_link_status:up`, у Sentinel один мастер, у кластера — половина подов
+мастера), `no_split_brain` (по финальному снимку и `master_agreement`),
+`rpo_ok`, плюс `quorum_restored` у Sentinel и `slots_ok` у кластера. Время
+пишется метриками: `t_master_changed_s`, `t_first_write_after_fault_s`,
+`t_isolated_zone_write_s`, `t_write_resumed_s`, `t_replication_restored_s`,
+`t_health_restored_s`, `t_chaos_inject_s`, `t_chaos_delete_s`.
+
+Ограничения методики:
+
+- `NetworkChaos` действует в network namespace подов, поэтому не проверяет
+  потерю диска `yc-network-ssd`, связь kubelet→API и отказ самих узлов: это
+  отдельные сценарии отказа узла и зоны;
+- namespace-scoped Chaos Mesh (`targetNamespace: redis-valkey-lab`) не видит
+  поды CoreDNS в `kube-system`, поэтому недоступные DNS-endpoints здесь не
+  моделируются — это DNS-матрица (5.7);
+- `--copy` для сценария пропускается: `targetNamespace` фиксирован на
+  `redis-valkey-lab`, и копия в `<namespace>-b` не изолируется;
+- на Cilium в туннельном режиме VXLAN `tc` в network namespace пода надо
+  проверить коротким живым экспериментом; если он не видит трафик до
+  инкапсуляции, остаётся запасной вариант с привилегированным DaemonSet;
+- writer в поде — shell-цикл с паузой `E2E_NETWORK_WRITE_INTERVAL_S` (0.2 с),
+  он проверяет непрерывность записи и RPO, а не пропускную способность.
+
 ## 6. Инварианты
 
 Общие для всех вариантов и всех сценариев:
@@ -442,14 +515,17 @@ Markdown-генератор собирает из этого таблицы по
 1. `pr`-проверки (без кластера) — быстро, до создания стенда.
 2. Создание стенда, установка четырёх вариантов, `wait_ready`.
 3. По вариантам: install, затем failover и data loss (порядок задан в
-   `conftest.py`, а не алфавитом файлов), затем coexistence и drain.
+   `conftest.py`, а не алфавитом файлов), затем coexistence.
 4. Последовательно по вариантам: замер пропускной способности и задержки
    (`test_performance`), без параллельной нагрузки на узлы.
 5. Последовательно (план): отказ узла, затем отказ зоны (каждый — на свежем
    стенде или с полным восстановлением между ними).
 6. DNS-матрица (5.7) — отдельный проход по четырём ячейкам (`dns`/`zone` ×
    NodeLocal вкл/выкл); состояние стенда возвращается в `finally` каждой ячейки.
-7. Сбор артефактов, удаление стенда, чистка дисков (план: стенд удаляется
+7. Сетевой `partition`/`degradation` (5.9) — отдельный проход вне ночного
+   прогона, только с установленным Chaos Mesh и `E2E_ALLOW_DESTRUCTIVE=1`;
+   CR и пробы снимаются в `finally`, состояние стенда возвращается к исходному.
+8. Сбор артефактов, удаление стенда, чистка дисков (план: стенд удаляется
    вручную или Terraform-пайплайном).
 
 Правила:
@@ -465,6 +541,10 @@ Markdown-генератор собирает из этого таблицы по
   флагом `E2E_ALLOW_DESTRUCTIVE=1`;
 - DNS-матрица запускается только с `E2E_DNS_MATRIX=1`, никогда не смешивается
   с 5.4/5.5 и измеряет только `redis-cloudpirates`;
+- сетевой `partition`/`degradation` идёт отдельным проходом после performance и
+  coexistence, вне ночного прогона: он не вытесняет поды, но режет связь между
+  зонами на время опыта; CR снимается в `finally` до уборки проб, перед
+  `helm uninstall` Chaos Mesh эксперименты должны быть удалены;
 - перед разрушительной фазой проверяется, что стенд «свой»: нужен явный
   `E2E_ALLOW_DESTRUCTIVE=1`, иначе сценарий пропускается. Проверка по имени
   кластера не годится: стенд пересоздаётся с тем же именем, и суффикс в имени
@@ -524,6 +604,10 @@ nightly. Секреты: сервисный аккаунт YC в CI-переме
   реплик, их зоны и состояние NodeLocal DNSCache перечитываются и пишутся в
   отчёт; если состояние не совпало с заданным, ячейка получает `valid: false`,
   а не считается измеренной.
+- **Сетевой эксперимент на Cilium VXLAN** — достоверность `tc` в network
+  namespace пода нужно подтвердить на живом стенде; dead DNS-endpoints
+  namespace-scoped Chaos Mesh не моделирует, поэтому сетевой сценарий отвечает
+  за связь Redis/Valkey между зонами, а не за DNS.
 - **Пересоздание подов при смене NodeLocal DNSCache** — обязательный шаг:
   `resolv.conf` читается при старте контейнера, поэтому включение/выключение
   NodeLocal DNSCache без пересоздания подов даёт замер по старой конфигурации.
@@ -543,3 +627,5 @@ nightly. Секреты: сервисный аккаунт YC в CI-переме
    `dns_window_s`/`dns_quorum_min`/`t_switch_s`.
 6. CI: `pr`-проверки, ночной прогон, сравнение с прошлым запуском.
 7. `e2e/README.md`: раздел «Как воспроизвести замеры» со ссылкой на отчёт.
+8. `test_network_partition`: Chaos Mesh `NetworkChaos` (DROP и `netem`),
+   writer и пробы в подах, снимки и разбор split-brain/потери для сети.

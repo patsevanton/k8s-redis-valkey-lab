@@ -7,7 +7,7 @@
 |---|---|---|
 | `pr` (по умолчанию) | `helm template` всех четырёх чартов, `kubeconform -strict`, CRD-схемы, `yamllint`, юнит-тесты парсеров, `rpo.py`, `report.py`, writer-клиента | нет |
 | `cluster` | установка вариантов, отказ мастера под нагрузкой, RPO | да |
-| `cluster` + `destructive` | настоящий `kubectl drain` узла, DNS-матрица и отказ зоны; вытесняет поды всех вариантов и только по `E2E_ALLOW_DESTRUCTIVE=1` | да |
+| `cluster` + `destructive` | настоящий `kubectl drain` узла, сетевой `partition`/`degradation` через Chaos Mesh, DNS-матрица; drain вытесняет поды всех вариантов; только по `E2E_ALLOW_DESTRUCTIVE=1` | да |
 | `performance` | пропускная способность и задержка по девяти профилям нагрузки | да |
 
 ## pr-режим
@@ -68,6 +68,7 @@ pytest -m cluster                       # все четыре варианта
 pytest -m cluster --variant redis-cloudpirates
 pytest -m "cluster and not destructive and not performance" -n 5 --dist loadgroup  # параллельно, без drain и замеров
 E2E_ALLOW_DESTRUCTIVE=1 pytest -m cluster -k drain  # только drain, последовательно
+E2E_ALLOW_DESTRUCTIVE=1 pytest -m "cluster and destructive" -k network_partition  # сеть, Chaos Mesh
 ```
 
 `--dist loadgroup` обязателен: сценарии одного варианта помечены группой
@@ -102,7 +103,7 @@ Performance в параллельный прогон не входит: заме
 | `E2E_PERF_LATENCY_REQUESTS` | `20000` | запросов в отдельном замере задержки (один клиент, без пайплайна) |
 | `E2E_DRAIN_TIMEOUT_S` | `120` | таймаут одного `kubectl drain` |
 | `E2E_DRAIN_HEALTH_SETTLE_S` | `60` | сколько держать проверку здоровья, пока узел в `cordon` |
-| `E2E_ALLOW_DESTRUCTIVE` | не задана | `1` разрешает `drain` и DNS-матрицу; без неё сценарии пропускаются |
+| `E2E_ALLOW_DESTRUCTIVE` | не задана | `1` разрешает `drain`, сетевой `partition`/`degradation` и DNS-матрицу; без неё сценарии пропускаются |
 | `E2E_DNS_MATRIX` | не задана | `1` разрешает `test_dns_matrix` (долгий прогон, отдельно от ночного) |
 | `E2E_DNS_COREDNS_REPLICAS` | `3` | сколько реплик CoreDNS ставить на время ячейки |
 | `E2E_DNS_OUTAGE_S` | `180` | сколько секунд держать CoreDNS выключенным в ячейке `dns` |
@@ -111,6 +112,23 @@ Performance в параллельный прогон не входит: заме
 | `E2E_DNS_PROBE_INTERVAL_S` | `0.2` | интервал пробы Sentinel в DNS-матрице |
 | `E2E_DNS_NODE_TIMEOUT_S` | `900` | таймаут ожидания узла после остановки/возврата в DNS-матрице |
 | `E2E_NODELOCALDNS_MANIFEST` | не задана | путь к локальной копии `nodelocaldns.yaml` для ячеек с NodeLocal |
+| `E2E_NETWORK_OUTAGE_S` | `60` | длительность сетевого разрыва или деградации, с (диапазон из issue #152 — 60–120) |
+| `E2E_NETWORK_DELAY_MS` | `150` | задержка `tc netem` в режиме `degradation`, мс |
+| `E2E_NETWORK_JITTER_MS` | `50` | джиттер `tc netem`, мс |
+| `E2E_NETWORK_LOSS_PERCENT` | `10` | потери пакетов в режиме `degradation`, % |
+| `E2E_NETWORK_ZONE` | не задана | какую зону отрезать (`a` или `ru-central1-a`); по умолчанию зона мастера/большинства мастеров |
+| `E2E_NETWORK_WAIT_REPLICAS` | `1` | число реплик для `WAIT` в writer сетевого сценария |
+| `E2E_NETWORK_WAIT_TIMEOUT_MS` | `1000` | таймаут `WAIT`, мс |
+| `E2E_NETWORK_WRITE_INTERVAL_S` | `0.2` | пауза между попытками записи writer, с |
+| `E2E_NETWORK_STABILIZE_S` | `5` | сколько писать до включения эксперимента, с |
+| `E2E_NETWORK_SAMPLE_INTERVAL_S` | `5` | интервал снимков примерно во время отказа, с |
+| `E2E_NETWORK_INJECT_TIMEOUT_S` | `90` | ожидание статуса `Injected` у `NetworkChaos`, с |
+| `E2E_NETWORK_DELETE_TIMEOUT_S` | `120` | ожидание удаления CR и снятия правил, с |
+| `E2E_NETWORK_RECOVERY_TIMEOUT_S` | `300` | ожидание восстановления после снятия эксперимента, с |
+| `E2E_NETWORK_RECOVERY_POLL_S` | `2` | интервал опроса восстановления, с |
+| `E2E_NETWORK_RECOVERY_SETTLE_S` | `3` | пауза перед финальным снимком после восстановления, с |
+| `E2E_NETWORK_WRITER_WAIT_S` | `90` | ожидание первой подтверждённой записи во всех зонах, с |
+| `E2E_NETWORK_RPO_WINDOW_S` | `1` | окно RPO для сетевого сценария, с |
 | `YC_FOLDER_ID` | из профиля `yc` | каталог стенда для `yc compute` при отказе зоны |
 
 Флаги pytest: `--variant NAME` (можно несколько), `--copy LABEL` (можно
@@ -130,6 +148,42 @@ Performance в параллельный прогон не входит: заме
 в строй). Сценарий вытесняет поды всех четырёх вариантов, поэтому не
 запускается параллельно с остальными: `pytest -m "cluster and not destructive"`
 для прогона без него.
+
+### Сетевой partition и деградация
+
+`test_network_partition` — разрушительный сценарий, отдельный от ночного прогона:
+нужен установленный Chaos Mesh (`chaos/README.md`) и `E2E_ALLOW_DESTRUCTIVE=1`. Для каждого варианта он гоняет два
+режима: DROP между одной зоной и остальными (`network_partition`) и `tc netem` с
+задержкой и потерями (`network_degradation`). Поды данных и Sentinel, kubelet, API и
+диск `yc-network-ssd` остаются живы: `NetworkChaos` действует только в network
+namespace выбранных подов варианта и подов-проб.
+
+```bash
+E2E_ALLOW_DESTRUCTIVE=1 pytest -m "cluster and destructive" -k network_partition
+E2E_ALLOW_DESTRUCTIVE=1 pytest -m "cluster and destructive" -k network_partition \
+  --variant redis-cloudpirates
+```
+
+Writer и пробы живут в отдельных подах-пробах с `redis-cli` в каждой зоне: запись
+через `kubectl port-forward` идёт мимо правил пода и разрыва не увидела бы. По
+умолчанию отрезается зона с мастером у Sentinel или зона с большинством мастеров
+шардов у кластера; `E2E_NETWORK_ZONE` (например, `a` или `ru-central1-a`) задаёт
+зону явно. У Sentinel-вариантов `WAIT` по умолчанию `1`, а не `2`: после отрезания
+одной зоны на живой стороне остаются мастер и одна реплика, и `WAIT 2` не
+подтвердится уже никогда. Окно отказа, задержка, джиттер и потери задаются
+переменными `E2E_NETWORK_*`.
+
+Что пишется в отчёт: смены мастера, `master_link_status`, `SENTINEL
+get-master-addr-by-name`/`ckquorum`, `CLUSTER INFO`/`CLUSTER SHARDS`/`CLUSTER NODES`,
+ответы проб из каждой зоны, ошибки writer, split-brain, потеря подтверждённых записей
+и времена восстановления. Инварианты: `health_ok`, `write_resumed`,
+`replication_restored`, `no_split_brain`, `rpo_ok`, плюс `quorum_restored` у Sentinel
+или `slots_ok` у кластера.
+
+Ограничения: CoreDNS в `kube-system` вне namespace-scoped Chaos Mesh, поэтому
+недоступные DNS-endpoints здесь не моделируются (это DNS-матрица); `--copy`
+пропускается, потому что `targetNamespace` фиксирован на `redis-valkey-lab`; правила
+`tc` на Cilium в туннельном режиме VxLAN требуют отдельной проверки на стенде.
 
 ### Две копии в разных namespace
 
@@ -294,9 +348,10 @@ CPU узла, процент памяти, самый нагруженный п�
 `test_failover` + RPO, `test_performance` (девять профилей нагрузки, включая
 насыщение двумя клиентами и сэмплер загрузки узлов), `test_drain` за флагом
 `E2E_ALLOW_DESTRUCTIVE=1`, `test_dns_matrix` (`lab/dns.py`, за флагами
-`E2E_DNS_MATRIX=1` и `E2E_ALLOW_DESTRUCTIVE=1`), `test_coexistence` (две копии
-каждого варианта в разных namespace), разрешение разрушительных сценариев в
-`lab/stand.py`, pr-режим.
+`E2E_DNS_MATRIX=1` и `E2E_ALLOW_DESTRUCTIVE=1`), `test_network_partition`
+(`lab/chaos.py`, `lab/partition.py`, за `E2E_ALLOW_DESTRUCTIVE=1` и установленным
+Chaos Mesh), `test_coexistence` (две копии каждого варианта в разных namespace),
+разрешение разрушительных сценариев в `lab/stand.py`, pr-режим.
 
 Пока нет (по вехам из `e2e/DESIGN.md`):
 

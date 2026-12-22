@@ -48,9 +48,18 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 # зонам и готовность подов, поэтому должен идти первым; после `failover`
 # мастером шарда становится реплика из соседней зоны, и инвариант «мастера в
 # разных зонах» законно перестаёт выполняться — тогда установка измеряет
-# последствия предыдущего сценария, а не свежую установку. `drain` — последним:
-# он вытесняет поды всех четырёх вариантов сразу.
-SCENARIO_ORDER = {"install": 0, "failover": 1, "performance": 2, "coexistence": 3, "drain": 9}
+# последствия предыдущего сценария, а не свежую установку. `network_partition`
+# идёт после неразрушительных сценариев и перед `drain`: сетевой эксперимент
+# не вытесняет поды, но на время опыта режет связь между зонами. `drain` —
+# последним: он вытесняет поды всех четырёх вариантов сразу.
+SCENARIO_ORDER = {
+    "install": 0,
+    "failover": 1,
+    "performance": 2,
+    "coexistence": 3,
+    "network_partition": 8,
+    "drain": 9,
+}
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
