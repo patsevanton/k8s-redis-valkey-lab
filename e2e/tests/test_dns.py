@@ -14,11 +14,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from lab.dns import AUTOSCALER_DEPLOYMENT, CoreDns, NodeLocalDns, ProbeSample
+from lab.dns import (
+    AUTOSCALER_DEPLOYMENT,
+    CoreDns,
+    EndpointSample,
+    EndpointsWatch,
+    NodeLocalDns,
+    ProbeSample,
+    select_stop_node,
+)
 from lab.models import LabError, Pod
 from scenarios.test_dns_matrix import (
     DNS_MATRIX_VARIANTS,
     _ask,
+    _metric_delta,
     _probe_pods,
     _wait_outage_and_recovery,
 )
@@ -401,3 +410,129 @@ def test_nodelocal_apply_and_delete_go_to_kube_system(tmp_path, monkeypatch) -> 
     node_local.set_enabled(False)
 
     assert kube.state["deleted"] == ["kube-system"]
+
+
+def test_select_stop_node_respects_zone_and_node() -> None:
+    kube = FakeCoreDnsKube(replicas=3)
+    coredns = CoreDns(kube)
+
+    assert select_stop_node(kube, coredns, zone="zone-2") == "node-2"
+    assert select_stop_node(kube, coredns, node="node-2", zone="zone-2") == "node-2"
+    # Узел в запрошенной зоне возвращается детерминированно, даже если реплики
+    # CoreDNS на нём сейчас нет: сценарий перенесёт её перед остановкой.
+    assert select_stop_node(kube, coredns, zone="zone-3") == "node-3"
+
+    with pytest.raises(LabError, match="запрошена зона"):
+        select_stop_node(kube, coredns, node="node-1", zone="zone-2")
+    with pytest.raises(LabError, match="не найдена в кластере"):
+        select_stop_node(kube, coredns, zone="zone-x")
+    with pytest.raises(LabError, match="не найден в кластере"):
+        select_stop_node(kube, coredns, node="node-x")
+
+
+class FakeEndpointsKube:
+    def __init__(self, ips: list[str]) -> None:
+        self.ips = ips
+
+    def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
+        assert kind == "endpoints" and name == "kube-dns" and namespace == "kube-system"
+        return {
+            "subsets": [
+                {"addresses": [{"ip": ip} for ip in self.ips]},
+            ]
+        }
+
+
+def test_endpoints_watch_reads_and_finds_removal() -> None:
+    watch = EndpointsWatch(FakeEndpointsKube(["10.0.0.1", "10.0.0.2"]))
+    assert watch._read() == ("10.0.0.1", "10.0.0.2")
+
+    watch.samples = [
+        EndpointSample(at=10.0, ips=("10.0.0.1", "10.0.0.2")),
+        EndpointSample(at=11.0, ips=("10.0.0.1",)),
+        EndpointSample(at=12.0, ips=("10.0.0.1",)),
+    ]
+    assert watch.removal_after(9.5, ["10.0.0.2"]) == 1.5
+    assert watch.removal_after(11.5, ["10.0.0.2"]) == 0.5
+    assert watch.removal_after(9.5, ["10.0.0.9"]) == 0.5
+    assert watch.removal_after(9.5, []) is None
+
+
+class FakeNodeLocalMetricsKube:
+    def __init__(self, metrics: dict[str, str]) -> None:
+        self.metrics = metrics
+
+    def get_pods(self, selector: str, *, namespace: str | None = None) -> list[Pod]:
+        return [
+            Pod(name=name, ip="", node=f"node-{i}", phase="Running", ready=True)
+            for i, name in enumerate(self.metrics)
+        ]
+
+    def pod_metrics(
+        self, pod: str, port: int, *, namespace: str | None = None, path: str = "metrics"
+    ) -> str:
+        assert port == 9253 and namespace == "kube-system"
+        return self.metrics[pod]
+
+
+def test_nodelocal_metrics_and_ttl_are_parsed() -> None:
+    kube = FakeNodeLocalMetricsKube(
+        {
+            "node-local-dns-a": (
+                "# TYPE coredns_cache_misses_total counter\n"
+                'coredns_cache_misses_total{server="dns://:53"} 10\n'
+                'coredns_cache_hits_total{server="dns://:53"} 40\n'
+                'coredns_cache_entries{server="dns://:53",type="success"} 7\n'
+            ),
+            "node-local-dns-b": (
+                'coredns_cache_misses_total{server="dns://:53"} 5\n'
+                'coredns_cache_hits_total{server="dns://:53"} 2\n'
+            ),
+        }
+    )
+    node_local = NodeLocalDns(kube)
+
+    by_pod = node_local.metrics_by_pod()
+    assert by_pod["node-local-dns-a"]["coredns_cache_misses_total"] == 10.0
+    assert node_local.metrics()["coredns_cache_hits_total"] == 42.0
+    assert (
+        _metric_delta(
+            by_pod,
+            {
+                **by_pod,
+                "node-local-dns-a": {"coredns_cache_misses_total": 17.0},
+                "node-local-dns-b": {"coredns_cache_misses_total": 8.0},
+            },
+            "misses_total",
+        )
+        == 10
+    )
+
+
+class FakeNodeLocalConfigKube:
+    def __init__(self, corefile: str) -> None:
+        self.corefile = corefile
+
+    def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
+        assert kind == "configmap" and name == "node-local-dns" and namespace == "kube-system"
+        return {"data": {"Corefile": self.corefile}}
+
+
+def test_nodelocal_corefile_ttl() -> None:
+    corefile = (
+        "cluster.local:53 {\n"
+        "    cache {\n"
+        "        success 9984 30\n"
+        "        denial 9984 5\n"
+        "    }\n"
+        "}\n"
+    )
+    assert NodeLocalDns(FakeNodeLocalConfigKube(corefile)).corefile_ttl() == {
+        "ttl_s": 30,
+        "denial_ttl_s": 5,
+    }
+    plain = ".:53 {\n    cache 30\n}\n"
+    assert NodeLocalDns(FakeNodeLocalConfigKube(plain)).corefile_ttl() == {
+        "ttl_s": 30,
+        "denial_ttl_s": None,
+    }

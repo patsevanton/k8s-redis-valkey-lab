@@ -81,20 +81,34 @@ class Report:
         core_dns_zones: Sequence[str],
         node_local_dns: bool,
         killed_zone: str,
+        killed_node: str | None = None,
         outage: str = "zone",
         valid: bool = True,
+        repeat: int | None = None,
+        node_local_ttl_s: int | None = None,
+        node_local_denial_ttl_s: int | None = None,
+        placement: Mapping[str, Any] | None = None,
     ) -> int:
-        self._dns_cells.append(
-            {
-                "core_dns_replicas": core_dns_replicas,
-                "core_dns_zones": list(core_dns_zones),
-                "node_local_dns": node_local_dns,
-                "killed_zone": killed_zone,
-                "outage": outage,
-                "valid": valid,
-                "variants": {},
-            }
-        )
+        cell: dict[str, Any] = {
+            "core_dns_replicas": core_dns_replicas,
+            "core_dns_zones": list(core_dns_zones),
+            "node_local_dns": node_local_dns,
+            "killed_zone": killed_zone,
+            "outage": outage,
+            "valid": valid,
+            "variants": {},
+        }
+        if killed_node:
+            cell["killed_node"] = killed_node
+        if repeat is not None:
+            cell["repeat"] = repeat
+        if node_local_ttl_s is not None:
+            cell["node_local_ttl_s"] = node_local_ttl_s
+        if node_local_denial_ttl_s is not None:
+            cell["node_local_denial_ttl_s"] = node_local_denial_ttl_s
+        if placement:
+            cell["placement"] = dict(placement)
+        self._dns_cells.append(cell)
         return len(self._dns_cells) - 1
 
     def record_dns(
@@ -107,6 +121,10 @@ class Report:
         t_switch_s: float | None = None,
         t_first_write_s: float | None = None,
         t_endpoint_removed_s: float | None = None,
+        t_coredns_ready_s: float | None = None,
+        node_local_misses: float | None = None,
+        node_local_hits: float | None = None,
+        samples: int | None = None,
     ) -> None:
         self._dns_cells[cell]["variants"][variant] = {
             "dns_window_s": dns_window_s,
@@ -114,6 +132,10 @@ class Report:
             "t_switch_s": t_switch_s,
             "t_first_write_s": t_first_write_s,
             "t_endpoint_removed_s": t_endpoint_removed_s,
+            "t_coredns_ready_s": t_coredns_ready_s,
+            "node_local_misses": node_local_misses,
+            "node_local_hits": node_local_hits,
+            "samples": samples,
         }
 
     def variants(self) -> dict[str, dict[str, Any]]:
@@ -248,17 +270,33 @@ class Report:
         for cell in self._dns_cells:
             state = "измерена" if cell.get("valid", True) else "недействительна"
             outage = "отказ зоны" if cell.get("outage", "zone") == "zone" else "отказ CoreDNS"
+            title = (
+                f"### CoreDNS ×{cell['core_dns_replicas']}, "
+                f"{outage}, "
+                f"зоны {', '.join(cell['core_dns_zones'])}, "
+                f"NodeLocal DNSCache: {'вкл' if cell['node_local_dns'] else 'выкл'} "
+                f"({state})"
+            )
+            details: list[str] = []
+            if cell.get("repeat") is not None:
+                details.append(f"повтор {cell['repeat']}")
+            if cell.get("killed_node"):
+                details.append(f"узел `{cell['killed_node']}`")
+            if cell.get("killed_zone"):
+                details.append(f"зона `{cell['killed_zone']}`")
+            if cell.get("node_local_ttl_s") is not None:
+                details.append(f"TTL NodeLocal {cell['node_local_ttl_s']} с")
+            if details:
+                title += " — " + ", ".join(details)
             lines += [
-                (
-                    f"### CoreDNS ×{cell['core_dns_replicas']}, "
-                    f"{outage}, "
-                    f"зоны {', '.join(cell['core_dns_zones'])}, "
-                    f"NodeLocal DNSCache: {'вкл' if cell['node_local_dns'] else 'выкл'} "
-                    f"({state})"
-                ),
+                title,
                 "",
-                "| Вариант | DNS-окно, с | Кворум min | Переключение, с | Первая запись, с | Endpoint убран, с |",
-                "|---|---|---|---|---|---|",
+                (
+                    "| Вариант | DNS-окно, с | Кворум min | Переключение, с | "
+                    "Первая запись, с | Endpoint убран, с | CoreDNS готов, с | "
+                    "Промахи NodeLocal | Сэмплов |"
+                ),
+                "|---|---|---|---|---|---|---|---|---|",
             ]
             for name, data in cell["variants"].items():
                 lines.append(
@@ -271,6 +309,9 @@ class Report:
                             _cell(data.get("t_switch_s")),
                             _cell(data.get("t_first_write_s")),
                             _cell(data.get("t_endpoint_removed_s")),
+                            _cell(data.get("t_coredns_ready_s")),
+                            _cell(data.get("node_local_misses")),
+                            _cell(data.get("samples")),
                         ]
                     )
                     + " |"

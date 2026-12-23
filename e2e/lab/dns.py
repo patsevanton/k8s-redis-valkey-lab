@@ -32,6 +32,7 @@ AUTOSCALER_DEPLOYMENT = "kube-dns-autoscaler"
 # под на каждом узле, а не сервис kube-dns.
 NODELOCAL_DNS_IP = "169.254.20.10"
 NODELOCAL_MANIFEST_ENV = "E2E_NODELOCALDNS_MANIFEST"
+NODELOCAL_METRICS_PORT = 9253
 
 
 @dataclass(frozen=True)
@@ -138,7 +139,13 @@ class CoreDns:
             time.sleep(1)
 
     @contextmanager
-    def outage(self, *, seconds: float, timeout_s: float = 120) -> Iterator[None]:
+    def outage(
+        self,
+        *,
+        seconds: float,
+        timeout_s: float = 120,
+        on_started: Callable[[], None] | None = None,
+    ) -> Iterator[None]:
         """Погасить все поды CoreDNS на `seconds`, не трогая узлы и данные.
 
         `kube-dns-autoscaler` пересчитывает реплики CoreDNS по числу узлов и
@@ -161,6 +168,8 @@ class CoreDns:
             self.wait_autoscaler_stopped()
         self.set_replicas(0)
         try:
+            if on_started is not None:
+                on_started()
             self.wait_replicas(0, timeout_s=timeout_s)
             time.sleep(seconds)
             yield
@@ -182,8 +191,77 @@ class NodeLocalDns:
     def __init__(self, kube: Kube) -> None:
         self.kube = kube
 
+    def pods(self):
+        return self.kube.get_pods(NODELOCAL_SELECTOR, namespace=KUBE_SYSTEM)
+
     def installed(self) -> bool:
-        return bool(self.kube.get_pods(NODELOCAL_SELECTOR, namespace=KUBE_SYSTEM))
+        return bool(self.pods())
+
+    def wait_ready(self, *, timeout_s: float = 180) -> None:
+        self.kube.wait_pods_ready(
+            NODELOCAL_SELECTOR, timeout_s=timeout_s, namespace=KUBE_SYSTEM
+        )
+
+    def corefile_ttl(self) -> dict[str, int | None]:
+        """TTL кэша из Corefile NodeLocal DNSCache (success и denial)."""
+
+        try:
+            configmap = self.kube.get_object("configmap", "node-local-dns", namespace=KUBE_SYSTEM)
+        except LabError:
+            return {"ttl_s": None, "denial_ttl_s": None}
+        corefile = str((configmap.get("data") or {}).get("Corefile", ""))
+        success = re.search(r"^\s*success\s+\d+\s+(\d+)", corefile, re.MULTILINE)
+        denial = re.search(r"^\s*denial\s+\d+\s+(\d+)", corefile, re.MULTILINE)
+        plain = re.search(r"^\s*cache\s+(\d+)", corefile, re.MULTILINE)
+        return {
+            "ttl_s": int(success.group(1))
+            if success
+            else (int(plain.group(1)) if plain else None),
+            "denial_ttl_s": int(denial.group(1)) if denial else None,
+        }
+
+    def metrics_by_pod(self) -> dict[str, dict[str, float]]:
+        """Кэш-метрики NodeLocal DNSCache по подам (порт 9253).
+
+        Метрики CoreDNS cache plugin отдаются на порту 9253; берём их через
+        proxy API-сервера, чтобы не поднимать port-forward на каждый под.
+        Разбиение по подам нужно, чтобы при пересоздании пода на
+        остановленном узле сброс счётчика не искажал разницу за ячейку.
+        """
+
+        result: dict[str, dict[str, float]] = {}
+        for pod in self.pods():
+            try:
+                text = self.kube.pod_metrics(
+                    pod.name, NODELOCAL_METRICS_PORT, namespace=KUBE_SYSTEM
+                )
+            except (LabError, AttributeError):
+                continue
+            values: dict[str, float] = {}
+            for line in text.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                metric_part, _, raw_value = line.rpartition(" ")
+                metric = metric_part.split("{", 1)[0]
+                if "cache_" not in metric:
+                    continue
+                try:
+                    value = float(raw_value)
+                except ValueError:
+                    continue
+                values[metric] = values.get(metric, 0.0) + value
+            result[pod.name] = values
+        return result
+
+    def metrics(self) -> dict[str, float]:
+        """Сумма кэш-метрик по всем подам NodeLocal DNSCache."""
+
+        totals: dict[str, float] = {}
+        for values in self.metrics_by_pod().values():
+            for metric, value in values.items():
+                totals[metric] = totals.get(metric, 0.0) + value
+        return totals
 
     def manifest_path(self) -> Path:
         raw = os.environ.get(NODELOCAL_MANIFEST_ENV, "").strip()
@@ -268,6 +346,122 @@ class NodeLocalDns:
             if time.monotonic() > deadline:
                 raise LabError(f"поды NodeLocal DNSCache не удалились за {timeout_s:.0f} с")
             time.sleep(1)
+
+
+def select_stop_node(
+    kube: Kube,
+    coredns: CoreDns,
+    *,
+    node: str | None = None,
+    zone: str | None = None,
+) -> str:
+    """Выбрать узел с репликой CoreDNS для остановки.
+
+    Явный узел (`node`) или зона (`zone`) фиксируют пару ячеек plain/nodelocal
+    на одних и тех же условиях: иначе первая реплика в списке меняется после
+    пересоздания пода и пары сравнивают разные зоны.
+    """
+
+    zones = kube.node_zones()
+    pods = coredns.pods()
+    with_coredns = sorted({pod.node for pod in pods if pod.node in zones})
+    if node:
+        if node not in zones:
+            raise LabError(f"узел {node!r} не найден в кластере; узлы: {sorted(zones)}")
+        if zone and zones[node] != zone:
+            raise LabError(
+                f"узел {node!r} в зоне {zones[node]!r}, а запрошена зона {zone!r}"
+            )
+        return node
+    if zone:
+        known_zones = sorted(set(zones.values()))
+        if zone not in known_zones:
+            raise LabError(f"зона {zone!r} не найдена в кластере; зоны: {known_zones}")
+        # Узел выбирается детерминированно по имени, даже если реплика CoreDNS
+        # сейчас на соседнем узле той же зоны: сценарий переносит реплику на
+        # выбранный узел перед остановкой, чтобы пара и повторы совпадали.
+        return min(name for name, value in zones.items() if value == zone)
+    if not with_coredns:
+        raise LabError("не нашёл под CoreDNS с узлом: останавливать нечего")
+    return with_coredns[0]
+
+
+@dataclass(frozen=True)
+class EndpointSample:
+    """Снимок адресов Endpoints `kube-dns`: когда и какие IP в них были."""
+
+    at: float
+    ips: tuple[str, ...]
+
+
+class EndpointsWatch:
+    """Фоновая запись Endpoints `kube-dns`: когда мёртвый адрес убрали.
+
+    В ячейке `zone` окно DNS во многом определяется тем, как долго мёртвая
+    реплика CoreDNS остаётся в Endpoints сервиса `kube-dns`. Снимки пишутся в
+    фоне, чтобы не тормозить пробу и точно зафиксировать удаление адреса.
+    """
+
+    def __init__(
+        self,
+        kube: Kube,
+        *,
+        name: str = "kube-dns",
+        namespace: str = KUBE_SYSTEM,
+        interval_s: float = 0.5,
+    ) -> None:
+        self.kube = kube
+        self.name = name
+        self.namespace = namespace
+        self.interval_s = interval_s
+        self.samples: list[EndpointSample] = []
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="endpoints-watch", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            at = time.monotonic()
+            try:
+                ips = self._read()
+            except Exception:  # noqa: BLE001 — во время отказа API может не ответить
+                ips = None
+            if ips is not None:
+                with self._lock:
+                    self.samples.append(EndpointSample(at=at, ips=ips))
+            self._stop.wait(self.interval_s)
+
+    def _read(self) -> tuple[str, ...]:
+        item = self.kube.get_object("endpoints", self.name, namespace=self.namespace)
+        ips: set[str] = set()
+        for subset in item.get("subsets") or []:
+            for address in subset.get("addresses") or []:
+                ip = address.get("ip")
+                if ip:
+                    ips.add(str(ip))
+        return tuple(sorted(ips))
+
+    def removal_after(self, since: float, targets: Sequence[str]) -> float | None:
+        """Через сколько после `since` ни одного адреса из `targets` нет в Endpoints."""
+
+        wanted = set(targets)
+        if not wanted:
+            return None
+        with self._lock:
+            samples = list(self.samples)
+        for sample in samples:
+            if sample.at < since:
+                continue
+            if not (wanted & set(sample.ips)):
+                return round(sample.at - since, 1)
+        return None
 
 
 @dataclass(frozen=True)

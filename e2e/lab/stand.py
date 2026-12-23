@@ -113,12 +113,13 @@ def stop_node(name: str) -> None:
 def start_node(name: str) -> None:
     """Поднять узел обратно, если он всё ещё выключен.
 
-    Уже работающий инстанс — не ошибка: у Managed K8s группа возвращает узел
-    в RUNNING сама, и к моменту восстановления он может быть уже поднят.
+    Уже работающий или запускающийся инстанс — не ошибка: у Managed K8s
+    группа возвращает узел в RUNNING сама, и к моменту восстановления он
+    может быть уже поднят или в состоянии STARTING.
     """
 
     instance_id, status = instance_id_and_status(name)
-    if status == "RUNNING":
+    if status in {"RUNNING", "STARTING"}:
         return
     run_command(
         ["yc", "compute", "instance", "start", "--id", instance_id],

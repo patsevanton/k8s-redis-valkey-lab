@@ -91,6 +91,9 @@ def test_dns_matrix_block() -> None:
         core_dns_zones=["a", "d"],
         node_local_dns=False,
         killed_zone="a",
+        killed_node="node-a-1",
+        repeat=2,
+        placement={"core_dns": [], "variants": {}},
     )
     report.record_dns(
         cell,
@@ -99,14 +102,23 @@ def test_dns_matrix_block() -> None:
         dns_quorum_min=1,
         t_switch_s=1.0,
         t_first_write_s=1.2,
+        t_endpoint_removed_s=42.5,
+        t_coredns_ready_s=63.0,
+        node_local_misses=12,
+        samples=48,
     )
     payload = report.to_dict()
     assert payload["dns_matrix"][0]["core_dns_zones"] == ["a", "d"]
+    assert payload["dns_matrix"][0]["killed_node"] == "node-a-1"
+    assert payload["dns_matrix"][0]["repeat"] == 2
+    assert payload["dns_matrix"][0]["placement"] == {"core_dns": [], "variants": {}}
     assert payload["dns_matrix"][0]["variants"]["redis-cloudpirates"]["dns_window_s"] == 95.0
+    assert payload["dns_matrix"][0]["variants"]["redis-cloudpirates"]["t_coredns_ready_s"] == 63.0
     markdown = report.to_markdown()
     assert "DNS-матрица" in markdown
     assert "NodeLocal DNSCache: выкл" in markdown
-    assert "| `redis-cloudpirates` | 95.0 | 1 | 1.0 | 1.2 | — |" in markdown
+    assert "повтор 2" in markdown and "node-a-1" in markdown
+    assert "| `redis-cloudpirates` | 95.0 | 1 | 1.0 | 1.2 | 42.5 | 63.0 | 12 | 48 |" in markdown
 
 
 def test_unknown_status_rejected() -> None:

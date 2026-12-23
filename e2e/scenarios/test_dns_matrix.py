@@ -12,6 +12,12 @@ DNSCache на другие варианты не требуется. Два от
 NodeLocal DNSCache совпали с заданными: managed-аддон может откатить `scale`,
 и тогда замер идёт не по той конфигурации.
 
+Ячейки `zone` можно зафиксировать на одном узле или зоне через
+`E2E_DNS_STOP_NODE` / `E2E_DNS_ZONE`, а повторить пару на одном стенде через
+`E2E_DNS_REPEATS`. Для каждой ячейки сохраняются размещение CoreDNS, Sentinel
+и проб, время удаления адреса из Endpoints `kube-dns`, время готовности новой
+реплики CoreDNS, TTL и счётчики кэша NodeLocal DNSCache.
+
 Запуск — отдельным проходом, никогда вместе с drain и отказом зоны:
 
     E2E_DNS_MATRIX=1 E2E_ALLOW_DESTRUCTIVE=1 pytest -m dns_matrix
@@ -30,12 +36,15 @@ import pytest
 
 from lab.cluster import Kube
 from lab.dns import (
+    KUBE_SYSTEM,
     CommandProbe,
     CoreDns,
+    EndpointsWatch,
     NodeLocalDns,
     QuorumWatch,
     first_change,
     outage_window,
+    select_stop_node,
 )
 from lab.models import LabError
 from lab.parsing import parse_ckquorum_usable
@@ -70,6 +79,12 @@ RECOVERY_TIMEOUT_S = env_float("E2E_RECOVERY_TIMEOUT_S", 300.0)
 NODE_TIMEOUT_S = env_float("E2E_DNS_NODE_TIMEOUT_S", 900.0)
 # Сколько наблюдать отказ, прежде чем признать, что DNS его пережил.
 QUIET_AFTER_S = env_float("E2E_DNS_QUIET_AFTER_S", 120.0)
+# Фиксация узла/зоны и повторы: иначе пары ячеек сравнивают разные узлы.
+STOP_NODE = os.environ.get("E2E_DNS_STOP_NODE", "").strip() or None
+STOP_ZONE = os.environ.get("E2E_DNS_ZONE", "").strip() or None
+REPEATS = max(1, env_int("E2E_DNS_REPEATS", 1))
+ENDPOINTS_INTERVAL_S = env_float("E2E_DNS_ENDPOINTS_INTERVAL_S", 0.5)
+COREDNS_READY_TIMEOUT_S = env_float("E2E_DNS_COREDNS_READY_TIMEOUT_S", 600.0)
 
 
 def _measured_variants(kube: Kube) -> list[Variant]:
@@ -102,13 +117,154 @@ def _zone(kube: Kube, node: str) -> str:
     return kube.node_zones().get(node, "") if node else ""
 
 
-def _node_with_coredns(coredns: CoreDns) -> str:
-    """Узел с репликой CoreDNS: в ячейке `zone` его останавливаем."""
+def _ensure_coredns_on_node(kube: Kube, coredns: CoreDns, node: str) -> None:
+    """Переместить реплику CoreDNS на заданный узел, если её там нет.
 
-    for pod in coredns.pods():
-        if pod.node:
-            return pod.node
-    raise LabError("не нашёл под CoreDNS с узлом: останавливать нечего")
+    После остановки узла managed-контроллер может поставить новую реплику на
+    соседний узел той же зоны; чтобы следующая ячейка остановила тот же узел,
+    удаляем реплику с другого узла (сначала той же зоны) и ждём, пока
+    планировщик выберет нужный. Число попыток ограничено, ошибка не маскируется.
+    """
+
+    zones = kube.node_zones()
+    target_zone = zones.get(node, "")
+    for _ in range(6):
+        pods = coredns.pods()
+        nodes = {pod.node for pod in pods if pod.node}
+        if node in nodes:
+            return
+        if not pods:
+            raise LabError("нет подов CoreDNS: переносить нечего")
+        wrong = next(
+            (
+                pod
+                for pod in pods
+                if pod.node and pod.node != node and zones.get(pod.node) == target_zone
+            ),
+            None,
+        )
+        if wrong is None:
+            wrong = next((pod for pod in pods if pod.node and pod.node != node), None)
+        if wrong is None:
+            raise LabError("у подов CoreDNS не проставлены узлы")
+        kube.with_namespace(KUBE_SYSTEM).delete_pod(wrong.name, wait=False, grace=0)
+        coredns.wait_replicas(CORE_DNS_REPLICAS)
+    if node not in {pod.node for pod in coredns.pods()}:
+        raise LabError(f"не удалось поставить реплику CoreDNS на узел {node}")
+
+
+def _pod_entry(pod, zones: Mapping[str, str]) -> dict:
+    return {
+        "pod": pod.name,
+        "node": pod.node,
+        "zone": zones.get(pod.node, ""),
+        "ip": pod.ip,
+        "ready": pod.ready,
+    }
+
+
+def _placement_snapshot(
+    kube: Kube,
+    coredns: CoreDns,
+    variants: list[Variant],
+    probe_pods: Mapping[str, list[str]],
+) -> dict:
+    """Размещение CoreDNS, данных, Sentinel и проб на момент начала ячейки."""
+
+    zones = kube.node_zones()
+    result: dict = {
+        "core_dns": [_pod_entry(pod, zones) for pod in coredns.pods()],
+        "variants": {},
+    }
+    for variant in variants:
+        entry: dict = {"probe_pods": []}
+        for key, getter in (
+            ("data", variant.data_pods),
+            ("sentinel", variant.sentinel_pods),
+        ):
+            try:
+                pods = getter()
+            except Exception:  # noqa: BLE001 — размещение не должно ронять замер
+                pods = []
+            entry[key] = [_pod_entry(pod, zones) for pod in pods]
+        sentinel_by_name = {pod["pod"]: pod for pod in entry["sentinel"]}
+        data_by_name = {pod["pod"]: pod for pod in entry["data"]}
+        try:
+            master = variant.master().pod
+        except LabError:
+            master = None
+        master_entry = data_by_name.get(master) or sentinel_by_name.get(master)
+        entry["master_pod"] = master
+        entry["master_node"] = master_entry["node"] if master_entry else None
+        entry["master_zone"] = master_entry["zone"] if master_entry else None
+        entry["probe_pods"] = [
+            {
+                "pod": name,
+                "node": (
+                    sentinel_by_name.get(name) or data_by_name.get(name) or {}
+                ).get("node"),
+                "zone": (
+                    sentinel_by_name.get(name) or data_by_name.get(name) or {}
+                ).get("zone"),
+            }
+            for name in probe_pods.get(variant.name, [])
+        ]
+        result["variants"][variant.name] = entry
+    return result
+
+
+def _coredns_target_ips(coredns: CoreDns, node: str | None = None) -> list[str]:
+    return [
+        pod.ip
+        for pod in coredns.pods()
+        if pod.ip and (node is None or pod.node == node)
+    ]
+
+
+def _wait_coredns_ready_after(
+    coredns: CoreDns,
+    stopped_node: str,
+    replicas: int,
+    *,
+    since: float,
+    timeout_s: float,
+) -> float | None:
+    """Дождаться новой реплики CoreDNS вместо остановленной, вернуть время."""
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        pods = coredns.pods()
+        ready_elsewhere = [
+            pod for pod in pods if pod.ready and pod.node and pod.node != stopped_node
+        ]
+        if len(ready_elsewhere) >= replicas:
+            return round(time.monotonic() - since, 1)
+        time.sleep(1)
+    return None
+
+
+def _metric_delta(
+    before: Mapping[str, Mapping[str, float]],
+    after: Mapping[str, Mapping[str, float]],
+    needle: str,
+) -> float | int | None:
+    """Прирост счётчиков кэша по подам с учётом пересоздания пода."""
+
+    found = False
+    total = 0.0
+    for pod, values in after.items():
+        for metric, value in values.items():
+            if needle not in metric or not metric.endswith("_total"):
+                continue
+            found = True
+            previous = before.get(pod, {}).get(metric)
+            if previous is None:
+                total += value
+            else:
+                total += max(0.0, value - previous)
+    if not found:
+        return None
+    return int(total) if float(total).is_integer() else round(total, 1)
 
 
 def _is_ip(address: str) -> bool:
@@ -255,6 +411,7 @@ def _run_cell(
     *,
     outage: str,
     node_local_dns: bool,
+    repeat: int | None = None,
 ) -> dict:
     coredns = CoreDns(kube)
     node_local = NodeLocalDns(kube)
@@ -275,7 +432,15 @@ def _run_cell(
     autoscaler_replicas = coredns.autoscaler_replicas()
     stopped_node = ""
     probes: dict[str, tuple[CommandProbe, QuorumWatch]] = {}
+    endpoints: EndpointsWatch | None = None
+    endpoint_removed_s: float | None = None
+    coredns_ready_s: float | None = None
+    nodelocal_ttl = {"ttl_s": None, "denial_ttl_s": None}
+    nodelocal_before: dict[str, dict[str, float]] = {}
+    nodelocal_after: dict[str, dict[str, float]] = {}
     cell_result: dict = {"outage": outage, "node_local_dns": node_local_dns}
+    if repeat is not None:
+        cell_result["repeat"] = repeat
     try:
         if autoscaler_replicas:
             coredns.set_autoscaler_replicas(0)
@@ -283,17 +448,11 @@ def _run_cell(
         coredns.set_replicas(CORE_DNS_REPLICAS)
         state = coredns.wait_replicas(CORE_DNS_REPLICAS)
         if outage == "zone":
-            stopped_node = _node_with_coredns(coredns)
+            stopped_node = select_stop_node(kube, coredns, node=STOP_NODE, zone=STOP_ZONE)
+            _ensure_coredns_on_node(kube, coredns, stopped_node)
+            state = coredns.wait_replicas(CORE_DNS_REPLICAS)
         node_local.set_enabled(node_local_dns)
         valid = state.matches(CORE_DNS_REPLICAS) and node_local.installed() == node_local_dns
-        cell = report.add_dns_cell(
-            core_dns_replicas=state.replicas,
-            core_dns_zones=list(state.zones),
-            node_local_dns=node_local_dns,
-            killed_zone=_zone(kube, stopped_node),
-            outage=outage,
-            valid=valid,
-        )
 
         if restart_needed:
             for variant in variants:
@@ -308,30 +467,91 @@ def _run_cell(
                 f"получили {node_local.installed()}"
             )
 
+        probe_pods: dict[str, list[str]] = {}
         for variant in variants:
             targets = {target.pod: target for target in variant.sentinel_targets()}
             pods = _probe_pods(variant, targets, stopped_node=stopped_node)
+            probe_pods[variant.name] = pods
             probe = CommandProbe(
                 _ask(variant, targets), pods, interval_s=PROBE_INTERVAL_S, timeout_s=PROBE_TIMEOUT_S
             )
             quorum = QuorumWatch(_quorum(variant, targets, pods))
-            probe.start()
-            quorum.start()
             probes[variant.name] = (probe, quorum)
 
+        placement = _placement_snapshot(kube, coredns, variants, probe_pods)
+        if node_local_dns:
+            nodelocal_ttl = node_local.corefile_ttl()
+            nodelocal_before = node_local.metrics_by_pod()
+        cell = report.add_dns_cell(
+            core_dns_replicas=state.replicas,
+            core_dns_zones=list(state.zones),
+            node_local_dns=node_local_dns,
+            killed_zone=_zone(kube, stopped_node),
+            killed_node=stopped_node or None,
+            outage=outage,
+            valid=valid,
+            repeat=repeat,
+            node_local_ttl_s=nodelocal_ttl["ttl_s"],
+            node_local_denial_ttl_s=nodelocal_ttl["denial_ttl_s"],
+            placement=placement,
+        )
+
+        for probe, quorum in probes.values():
+            probe.start()
+            quorum.start()
+
+        endpoints = EndpointsWatch(kube, interval_s=ENDPOINTS_INTERVAL_S)
+        endpoints.start()
+
         if outage == "dns":
-            with coredns.outage(seconds=DNS_OUTAGE_S):
-                pass
+            target_ips = _coredns_target_ips(coredns)
+            outage_started: list[float] = []
+            restore_started = 0.0
+            with coredns.outage(
+                seconds=DNS_OUTAGE_S,
+                on_started=lambda: outage_started.append(time.monotonic()),
+            ):
+                # Тело выполняется после паузы, прямо перед восстановлением
+                # реплик: по этой метке считается готовность CoreDNS.
+                restore_started = time.monotonic()
+            triggered = outage_started[0] if outage_started else restore_started
+            coredns_ready_s = round(time.monotonic() - restore_started, 1)
             recovered = _wait_outage_and_recovery(
                 probes, timeout_s=RECOVERY_TIMEOUT_S, quiet_after_s=QUIET_AFTER_S
             )
         else:
+            target_ips = _coredns_target_ips(coredns, stopped_node)
+            triggered = time.monotonic()
             stop_node(stopped_node)
+            coredns_ready_s = _wait_coredns_ready_after(
+                coredns,
+                stopped_node,
+                CORE_DNS_REPLICAS,
+                since=triggered,
+                timeout_s=COREDNS_READY_TIMEOUT_S,
+            )
             recovered = _wait_outage_and_recovery(
                 probes, timeout_s=NODE_TIMEOUT_S, quiet_after_s=QUIET_AFTER_S
             )
             start_node(stopped_node)
             _wait_node_up(kube, stopped_node)
+            if node_local_dns:
+                node_local.wait_ready(timeout_s=NODE_TIMEOUT_S)
+
+        endpoints.stop()
+        endpoint_removed_s = endpoints.removal_after(triggered, target_ips)
+        if node_local_dns:
+            nodelocal_after = node_local.metrics_by_pod()
+        nodelocal_misses = (
+            _metric_delta(nodelocal_before, nodelocal_after, "misses_total")
+            if node_local_dns
+            else None
+        )
+        nodelocal_hits = (
+            _metric_delta(nodelocal_before, nodelocal_after, "hits_total")
+            if node_local_dns
+            else None
+        )
 
         for variant in variants:
             variant.wait_ready(timeout_s=RECOVERY_TIMEOUT_S)
@@ -339,13 +559,27 @@ def _run_cell(
         for name, (probe, quorum) in probes.items():
             probe.stop()
             quorum.stop()
+            window = outage_window(probe.samples)
+            quorum_min = quorum.minimum()
+            switch = first_change(probe.samples)
             report.record_dns(
                 cell,
                 name,
-                dns_window_s=outage_window(probe.samples),
-                dns_quorum_min=quorum.minimum(),
-                t_switch_s=first_change(probe.samples),
+                dns_window_s=window,
+                dns_quorum_min=quorum_min,
+                t_switch_s=switch,
+                t_endpoint_removed_s=endpoint_removed_s,
+                t_coredns_ready_s=coredns_ready_s,
+                node_local_misses=nodelocal_misses,
+                node_local_hits=nodelocal_hits,
+                samples=len(probe.samples),
             )
+            cell_result.setdefault("variants", {})[name] = {
+                "dns_window_s": window,
+                "dns_quorum_min": quorum_min,
+                "t_switch_s": switch,
+                "samples": len(probe.samples),
+            }
         cell_result.update(
             {
                 "valid": valid,
@@ -353,19 +587,24 @@ def _run_cell(
                 "core_dns_zones": list(state.zones),
                 "node_local_dns_before": node_local_before,
                 "killed_node": stopped_node,
+                "killed_zone": _zone(kube, stopped_node),
+                "repeat": repeat,
+                "t_endpoint_removed_s": endpoint_removed_s,
+                "t_coredns_ready_s": coredns_ready_s,
+                "endpoint_ips": target_ips,
+                "node_local_ttl_s": nodelocal_ttl["ttl_s"],
+                "node_local_denial_ttl_s": nodelocal_ttl["denial_ttl_s"],
+                "node_local_misses": nodelocal_misses,
+                "node_local_hits": nodelocal_hits,
+                "node_local_metrics": nodelocal_after if node_local_dns else {},
+                "placement": placement,
+                "endpoint_samples": len(endpoints.samples) if endpoints else 0,
                 "recovered": recovered,
-                "variants": {
-                    name: {
-                        "dns_window_s": outage_window(probe.samples),
-                        "dns_quorum_min": quorum.minimum(),
-                        "t_switch_s": first_change(probe.samples),
-                        "samples": len(probe.samples),
-                    }
-                    for name, (probe, quorum) in probes.items()
-                },
             }
         )
     finally:
+        if endpoints is not None:
+            endpoints.stop()
         for probe, quorum in probes.values():
             probe.stop()
             quorum.stop()
@@ -387,12 +626,14 @@ def _run_cell(
     "node_local_dns", NODE_LOCAL_CELLS, ids=["plain", "nodelocal"]
 )
 @pytest.mark.parametrize("outage", OUTAGE_MODES, ids=["dns", "zone"])
+@pytest.mark.parametrize("repeat", range(REPEATS), ids=[f"r{i + 1}" for i in range(REPEATS)])
 def test_dns_matrix(
     kube: Kube,
     report: Report,
     artifacts_dir: Path,
     outage: str,
     node_local_dns: bool,
+    repeat: int,
 ) -> None:
     try:
         assert_dns_matrix_allowed()
@@ -404,6 +645,15 @@ def test_dns_matrix(
     if outage == "zone" and shutil.which("yc") is None:
         pytest.skip("нет yc: узел не остановить")
 
-    result = _run_cell(kube, report, outage=outage, node_local_dns=node_local_dns)
+    result = _run_cell(
+        kube,
+        report,
+        outage=outage,
+        node_local_dns=node_local_dns,
+        repeat=repeat + 1 if REPEATS > 1 else None,
+    )
     suffix = "nodelocal" if node_local_dns else "plain"
-    dump_artifact(artifacts_dir, f"dns-{outage}-{suffix}", result)
+    name = f"dns-{outage}-{suffix}"
+    if REPEATS > 1:
+        name += f"-r{repeat + 1}"
+    dump_artifact(artifacts_dir, name, result)

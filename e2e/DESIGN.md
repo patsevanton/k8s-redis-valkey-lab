@@ -228,6 +228,14 @@ Redis/Valkey-варианты не требуется.
 Число реплик CoreDNS задаёт `E2E_DNS_COREDNS_REPLICAS` (по умолчанию 3);
 patch `topologySpreadConstraints`/`nodeSelector` не делается.
 
+Чтобы пары ячеек и повторы сравнивали один и тот же узел и зону, узел для
+отказа `zone` фиксируется: `E2E_DNS_STOP_NODE` задаёт узел напрямую,
+`E2E_DNS_ZONE` — зону, в которой узел выбирается детерминированно (минимальное
+имя узла в зоне). Если на выбранном узле нет реплики CoreDNS, сценарий
+переносит её туда удалением реплики с другого узла (сначала той же зоны) и не
+больше чем за 6 попыток. `E2E_DNS_REPEATS` повторяет каждую ячейку на одном
+стенде; артефакт и ячейка отчёта получают номер повтора.
+
 Порядок внутри ячейки:
 
 1. Если есть `kube-dns-autoscaler`, остановить его: в Managed K8s он сам
@@ -235,8 +243,11 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
    `kubectl -n kube-system scale deploy coredns --replicas=N` и дождаться
    нужного числа готовых (`Ready`) реплик: не готовая реплика ещё не попала в
    Endpoints `kube-dns`, и остановка её узла не даёт окна отказа. Для `zone`
-   выбрать узел, на котором стоит под CoreDNS. Фактическое число реплик и их
-   зоны пишутся в отчёт (`core_dns_replicas`, `core_dns_zones`).
+   выбрать узел (при `E2E_DNS_STOP_NODE`/`E2E_DNS_ZONE` — зафиксированный) и
+   перенести на него реплику CoreDNS, если её там нет. Фактическое число
+   реплик, их зоны, имя остановленного узла и снимок размещения CoreDNS, данных,
+   Sentinel, проб и мастера перед ячейкой пишутся в отчёт (`core_dns_replicas`,
+   `core_dns_zones`, `killed_node`, `placement`).
 2. Включить или выключить NodeLocal DNSCache: apply/delete официального
    манифеста `nodelocaldns.yaml` в namespace `kube-system` с подстановкой
    `__PILLAR__LOCAL__DNS__` (`169.254.20.10`), `__PILLAR__DNS__SERVER__` из
@@ -261,16 +272,25 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
    секунду — `SENTINEL ckquorum` на уцелевших подах. Обе пробы пишут время и
    результат.
 6. Отказ: для `dns` — `scale 0` на `E2E_DNS_OUTAGE_S`; для `zone` —
-   `stop_node` узла с репликой CoreDNS. Ждём, пока все пробы упадут и
+   `stop_node` выбранного узла с репликой CoreDNS. Параллельно опрашиваются
+   Endpoints `kube-dns` (`E2E_DNS_ENDPOINTS_INTERVAL_S`, по умолчанию 0,5 с),
+   чтобы получить `t_endpoint_removed_s` — когда адрес остановленного или
+   погашенного пода CoreDNS исчез из Endpoints. Ждём, пока все пробы упадут и
    восстановятся, или `E2E_DNS_QUIET_AFTER_S` (120 с) при живых пробах:
    отказ зоны не обязан ломать DNS.
 7. Метрики по варианту: `dns_window_s` (первый неуспешный ответ пробы →
    первый успешный), `t_switch_s` (смена адреса мастера), `dns_quorum_min`
-   (минимум по `ckquorum`). Поля `t_first_write_s` и `t_endpoint_removed_s`
-   есть в схеме отчёта и в markdown-таблице, но сценарий их сейчас не
-   заполняет (в отчёте `null` / «—»).
-8. Восстановить стенд: поднять узел, дождаться `Ready` и готовности
-   вариантов, вернуть CoreDNS к исходному числу реплик и автоскейлеру,
+   (минимум по `ckquorum`), `t_coredns_ready_s` (для `dns` — от конца паузы
+   до восстановления реплик, для `zone` — от остановки узла до появления
+   `E2E_DNS_COREDNS_REPLICAS` готовых реплик вне остановленного узла). Для
+   NodeLocal DNSCache через API proxy снимаются метрики порта 9253: TTL из
+   Corefile (`node_local_ttl_s`, `node_local_denial_ttl_s` в ячейке) и прирост
+   `coredns_cache_misses_total` / `coredns_cache_hits_total` за окно с учётом
+   пересоздания подов (`node_local_misses`, `node_local_hits` у варианта). Поле
+   `t_first_write_s` остаётся в схеме и markdown-таблице и не заполняется
+   (в отчёте `null` / «—»).
+8. Восстановить стенд: поднять узел, дождаться `Ready`, готовности NodeLocal
+   и вариантов, вернуть CoreDNS к исходному числу реплик и автоскейлеру,
    вернуть NodeLocal DNSCache в исходное состояние и при смене состояния снова
    пересоздать поды.
 
@@ -283,15 +303,27 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
 мёртвый адрес ~20 с; с NodeLocal окно определяется только промахами кэша и при
 2+ разнесённых репликах падает до единиц секунд.
 
-Проверка на стенде A/D/F 2026-12-21 модель не подтвердила: NodeLocal DNSCache
-остаётся кэшем и на промахе или истечении TTL идёт в тот же `kube-dns`
-(CoreDNS), поэтому при полном отказе CoreDNS окно не сократилось
-(`redis-cloudpirates` 211,6 с без NodeLocal и 217,2 с с ним, кворум 3 и 2 из
-3). При остановке узла с репликой CoreDNS включение NodeLocal окно не
-сократило: 125,1 с без кэша и 273,8 с с кэшем на разных узлах и зонах, кворум
-в обеих ячейках просел до 2 из 3; в прошлых прогонах было 162,7 → 21,5 с и
-70,2 → 11,3 с. Стабильного сокращения до единичных секунд и сохранения кворума
-включение кэша не гарантирует. Подробности — в README, раздел «DNS-матрица».
+Проверка на стенде A/D/F 2026-12-21 модель не подтвердила: при полном отказе
+CoreDNS окно не сократилось (`redis-cloudpirates` 211,6 с без NodeLocal и
+217,2 с с ним, кворум 3 и 2 из 3), при остановке узла с репликой CoreDNS —
+125,1 с без кэша и 273,8 с с кэшем на разных узлах и зонах. На стенде Cilium
+с `kube-proxy-replacement: strict` сервисный `kube-dns` (`10.96.0.2`)
+DNAT-ится BPF-картой Cilium сразу в поды CoreDNS, поэтому NodeLocal DNSCache
+(`169.254.20.10`) в DNS-трафик подов не попадает. Проверено 2026-12-23 при
+установленном NodeLocal: четыре `getent hosts` из пода не изменили
+`coredns_cache_requests_total` пода NodeLocal (1/1/10/10), а у CoreDNS счётчик
+вырос с 4632 до 4919. Значит, ячейки с NodeLocal и без него меряют один и тот
+же путь через CoreDNS; `valid` проверяет только наличие подов NodeLocal, а не
+перехват трафика.
+
+Повторный замер 2026-12-23 с фиксированным узлом и двумя повторами
+(`E2E_DNS_ZONE=ru-central1-a`, `E2E_DNS_REPEATS=2`) показал, что разброс окна
+`zone` не связан с узлом и зоной: на одном узле `rc1a-redis-ekaq` повтор 1 дал
+280,4 с без NodeLocal и 287,5 с с ним, повтор 2 — 20,9 и 19,8 с. Время
+удаления endpoint из `kube-dns` (304,6–313,0 с) и готовности CoreDNS
+(337,3–346,8 с) при этом стабильно: в повторе 2 проба восстановилась раньше
+удаления мёртвого endpoint. Для `dns` окно 215,3 с без NodeLocal и 216,5 с с
+ним (кворум 3 и 2 из 3). Подробности — в README, раздел «DNS-матрица».
 
 В отчёт ячейка попадает элементом списка `dns_matrix`:
 
@@ -299,12 +331,17 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
 "dns_matrix": [
   {
     "core_dns_replicas": 3, "core_dns_zones": ["a", "d", "f"],
-    "node_local_dns": false, "killed_zone": "a", "outage": "zone",
-    "valid": true,
+    "node_local_dns": false, "killed_zone": "a", "killed_node": "node-a-1",
+    "outage": "zone", "repeat": 1, "valid": true,
+    "node_local_ttl_s": 30, "node_local_denial_ttl_s": 5,
+    "placement": {"core_dns": [], "variants": {}},
     "variants": {
       "redis-cloudpirates": {"dns_window_s": 95, "dns_quorum_min": 1,
                              "t_switch_s": 1.0, "t_first_write_s": null,
-                             "t_endpoint_removed_s": null}
+                             "t_endpoint_removed_s": 42.5,
+                             "t_coredns_ready_s": 63.0,
+                             "node_local_misses": 12,
+                             "node_local_hits": 480}
     }
   }
 ]
