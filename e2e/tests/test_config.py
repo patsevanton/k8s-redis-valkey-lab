@@ -96,6 +96,13 @@ def test_groundhog2k_uses_own_pod_scrape() -> None:
     assert values["metrics"]["podMonitor"]["enabled"] is False
 
 
+def test_valkey_official_uses_own_pod_scrape() -> None:
+    """PodMonitor чарта 1.1.1 не включаем: дубли, только свой namespace и след VM."""
+
+    _, values = _values("valkey-official")
+    assert values["metrics"]["podMonitor"]["enabled"] is False
+
+
 def test_valkey_official_sentinel_has_password() -> None:
     _, values = _values("valkey-official")
     assert values["sentinel"]["password"]
