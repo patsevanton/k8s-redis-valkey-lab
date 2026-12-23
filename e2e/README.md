@@ -97,7 +97,7 @@ Performance в параллельный прогон не входит: заме
 | `E2E_RECOVERY_TIMEOUT_S` | `300` | предел восстановления здоровья варианта |
 | `E2E_INSTALL_TIMEOUT_S` | `900` | таймаут установки копии в `test_coexistence` |
 | `E2E_COEXISTENCE_METRICS_TIMEOUT_S` | `180` | ожидание метрик обеих копий в `test_coexistence` |
-| `E2E_COEXISTENCE_CLEANUP_TIMEOUT_S` | `240` | ожидание удаления namespace и PV копии `b` |
+| `E2E_COEXISTENCE_CLEANUP_TIMEOUT_S` | `240` | ожидание удаления namespace и PV копии (`b`, затем `a`) |
 | `E2E_RPO_WINDOW_S` | `1` | окно RPO; предел в записях = скорость × окно |
 | `E2E_PERF_PROFILES` | все девять | профили нагрузки через запятую: `pipeline-64b,pipeline-1kb,mixed-1kb,pipeline-8kb,payload-20kb,payload-100kb,payload-120kb,latency-1kb,saturation-1kb` |
 | `E2E_PERF_LATENCY_REQUESTS` | `20000` | запросов в отдельном замере задержки (один клиент, без пайплайна) |
@@ -210,7 +210,10 @@ spread-ограничения тоже считаются по namespace, поэ
   `count by (namespace, pod)` равен единице, дублей и лишних серий нет;
 - после проверки копия `b` удаляется: её релизы и CR снимаются, namespace
   `<namespace>-b` удаляется, PVC и PV исчезают, а копия `a` остаётся живой с
-  маркерным ключом. Общий оператор `valkey-operator` не трогается.
+  маркерным ключом. Затем снимается и копия `a` вместе с namespace, PVC и PV:
+  стенд возвращается к исходному набору, поэтому варианты можно прогонять по
+  одному через `--variant` без чужих подов и метрик в общем namespace
+  `<namespace>-a`. Общий оператор `valkey-operator` не трогается.
 
 ```bash
 pytest -m coexistence                                   # все четыре варианта

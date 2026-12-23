@@ -12,8 +12,10 @@ redis-cloudpirates`). Kubernetes выбирает поды по метке в п
 проверяется на живом стенде, а не на рендере. Отказ мастера `a` не должен
 менять мастер `b`, рвать запись в `b` и трогать ключи `b`. Метрики обеих копий
 собираются в VictoriaMetrics по namespace и pod, по одной серии на под, без
-дублей. После проверки копия `b` удаляется вместе с namespace, PVC и PV:
-вторая копия не должна оставаться на стенде и занимать квоту SSD.
+дублей. После проверки копия `b` удаляется вместе с namespace, PVC и PV,
+проверяется, что копия `a` с маркерным ключом жива, а затем удаляется и она:
+лишние копии не должны оставаться на стенде и занимать квоту SSD, иначе
+следующий `--variant` увидит чужие метрики в общем namespace `<namespace>-a`.
 """
 
 from __future__ import annotations
@@ -221,32 +223,36 @@ def _wait_metrics(kube: Kube, expected: set[tuple[str, str]]) -> dict[str, Any]:
         time.sleep(METRICS_POLL_S)
 
 
-def _cleanup_copy_b(
+def _cleanup_copy(
     kube: Kube,
     variants: dict[tuple[str, str], Variant],
     names: list[str],
-    expected_pods: dict[str, int],
-    markers: dict[str, str],
+    copy: str,
 ) -> dict[str, Any]:
-    """Снять копии `b`, удалить их namespace и проверить очистку дисков."""
+    """Снять релизы/CR копии `copy`, удалить её namespace и проверить диски."""
 
     errors: list[str] = []
-    namespaces = sorted({variants[(name, "b")].namespace for name in names})
+    namespaces = sorted({variants[(name, copy)].namespace for name in names})
     metrics = {
-        "pvc_b_before": 0,
-        "pv_b_before": 0,
-        "pvc_b_removed": 0,
-        "pv_b_removed": 0,
-        "remaining_pvcs": 0,
-        "remaining_pvs": 0,
+        f"pvc_{copy}_before": 0,
+        f"pv_{copy}_before": 0,
+        f"pvc_{copy}_removed": 0,
+        f"pv_{copy}_removed": 0,
+        f"remaining_pvcs_{copy}": 0,
+        f"remaining_pvs_{copy}": 0,
     }
     namespaces_removed: list[bool] = []
     pvcs_removed: list[bool] = []
     pvs_removed: list[bool] = []
 
-    for namespace_b in namespaces:
-        group = [name for name in names if variants[(name, "b")].namespace == namespace_b]
-        pvc_items = kube.with_namespace(namespace_b).list_objects("pvc")
+    for namespace in namespaces:
+        if not kube.object_exists("namespace", namespace, namespace=""):
+            namespaces_removed.append(True)
+            pvcs_removed.append(True)
+            pvs_removed.append(True)
+            continue
+        group = [name for name in names if variants[(name, copy)].namespace == namespace]
+        pvc_items = kube.with_namespace(namespace).list_objects("pvc")
         pvc_names = sorted(
             str(item.get("metadata", {}).get("name", "")) for item in pvc_items
         )
@@ -257,34 +263,34 @@ def _cleanup_copy_b(
                 if item.get("spec", {}).get("volumeName")
             }
         )
-        metrics["pvc_b_before"] += len(pvc_names)
-        metrics["pv_b_before"] += len(pv_names)
+        metrics[f"pvc_{copy}_before"] += len(pvc_names)
+        metrics[f"pv_{copy}_before"] += len(pv_names)
 
         for name in group:
             try:
                 # У valkey-operator оператор ставится один раз на все копии и
-                # живёт в valkey-operator: снимать его вместе с копией `b`
-                # нельзя, иначе без оператора останется копия `a`.
-                variants[(name, "b")].uninstall(include_operator=False)
+                # живёт в valkey-operator: снимать его вместе с копией
+                # нельзя, иначе без оператора останется другая копия.
+                variants[(name, copy)].uninstall(include_operator=False)
             except Exception as exc:  # noqa: BLE001 — namespace всё равно удалим
-                errors.append(f"{name}: снятие копии b: {exc}")
+                errors.append(f"{name}: снятие копии {copy}: {exc}")
 
         try:
-            kube.delete_namespace(namespace_b, timeout_s=CLEANUP_TIMEOUT_S)
+            kube.delete_namespace(namespace, timeout_s=CLEANUP_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001 — проверим фактическое состояние ниже
-            errors.append(f"удаление namespace {namespace_b}: {exc}")
+            errors.append(f"удаление namespace {namespace}: {exc}")
 
-        namespace_removed = not kube.object_exists("namespace", namespace_b, namespace="")
+        namespace_removed = not kube.object_exists("namespace", namespace, namespace="")
         namespaces_removed.append(namespace_removed)
         remaining_pvcs = [
             str(item.get("metadata", {}).get("name"))
             for item in kube.list_objects("pvc", namespace="")
-            if item.get("metadata", {}).get("namespace") == namespace_b
+            if item.get("metadata", {}).get("namespace") == namespace
             and item.get("metadata", {}).get("name") in pvc_names
         ]
         pvcs_removed.append(not remaining_pvcs)
-        metrics["remaining_pvcs"] += len(remaining_pvcs)
-        metrics["pvc_b_removed"] += len(pvc_names) - len(remaining_pvcs)
+        metrics[f"remaining_pvcs_{copy}"] += len(remaining_pvcs)
+        metrics[f"pvc_{copy}_removed"] += len(pvc_names) - len(remaining_pvcs)
 
         try:
             wait_for(
@@ -293,7 +299,7 @@ def _cleanup_copy_b(
                 ),
                 timeout_s=CLEANUP_TIMEOUT_S if namespace_removed else 5.0,
                 interval_s=2.0,
-                message=f"PV копии b не удалены: {pv_names}",
+                message=f"PV копии {copy} не удалены: {pv_names}",
             )
             pvs_removed.append(True)
         except ScenarioTimeout:
@@ -301,8 +307,36 @@ def _cleanup_copy_b(
         remaining_pvs = [
             pv_name for pv_name in pv_names if kube.object_exists("pv", pv_name, namespace="")
         ]
-        metrics["remaining_pvs"] += len(remaining_pvs)
-        metrics["pv_b_removed"] += len(pv_names) - len(remaining_pvs)
+        metrics[f"remaining_pvs_{copy}"] += len(remaining_pvs)
+        metrics[f"pv_{copy}_removed"] += len(pv_names) - len(remaining_pvs)
+
+    return {
+        "namespace": ", ".join(namespaces),
+        "namespace_removed": all(namespaces_removed),
+        "pvc_removed": all(pvcs_removed),
+        "pv_removed": all(pvs_removed),
+        "metrics": metrics,
+        "errors": errors,
+    }
+
+
+def _cleanup_copies(
+    kube: Kube,
+    variants: dict[tuple[str, str], Variant],
+    names: list[str],
+    expected_pods: dict[str, int],
+    markers: dict[str, str],
+) -> dict[str, Any]:
+    """Снять копию `b`, проверить выжившую `a` и снять её тоже.
+
+    Сначала удаляется `b`, чтобы проверить, что `a` не пострадала и её маркер
+    на месте. После этой проверки снимается и `a`: иначе следующий прогон с
+    `--variant` увидит в общем namespace `<namespace>-a` поды прошлого
+    варианта (лишние серии метрик) и упрётся в квоту SSD.
+    """
+
+    copy_b = _cleanup_copy(kube, variants, names, "b")
+    errors = list(copy_b["errors"])
 
     survived: dict[str, bool] = {}
     for name in names:
@@ -317,12 +351,16 @@ def _cleanup_copy_b(
             errors.append(f"{name}: проверка копии a: {exc}")
             survived[name] = False
 
+    copy_a = _cleanup_copy(kube, variants, names, "a")
+    errors.extend(copy_a["errors"])
+    metrics = {**copy_b["metrics"], **copy_a["metrics"]}
     return {
-        "namespace": ", ".join(namespaces),
-        "namespace_removed": all(namespaces_removed),
-        "pvc_removed": all(pvcs_removed),
-        "pv_removed": all(pvs_removed),
+        "namespace": copy_b["namespace"],
+        "namespace_removed": copy_b["namespace_removed"],
+        "pvc_removed": copy_b["pvc_removed"],
+        "pv_removed": copy_b["pv_removed"],
         "survived": survived,
+        "a": copy_a,
         "metrics": metrics,
         "errors": errors,
     }
@@ -368,9 +406,6 @@ def test_coexistence(
         (name, copy): create(name, kube, copy=copy) for name in names for copy in copies
     }
 
-    for variant in variants.values():
-        _install(variant)
-
     details: dict[str, Any] = {
         "copies": {},
         "namespaces": {},
@@ -379,16 +414,20 @@ def test_coexistence(
     }
     per_name: dict[str, dict[str, Any]] = {}
     markers: dict[str, str] = {name: f"a-{name}" for name in names}
-    expected_pods: dict[str, int] = {}
+    expected_pods: dict[str, int] = {
+        name: variants[(name, copies[0])].spec.pods_expected for name in names
+    }
     expected_metric_keys: set[tuple[str, str]] = set()
 
-    for name in names:
-        for copy in copies:
-            variant = variants[(name, copy)]
-            expected_pods[name] = variant.spec.pods_expected
-            expected_metric_keys |= {(variant.namespace, pod.name) for pod in variant.pods()}
-
     try:
+        for variant in variants.values():
+            _install(variant)
+        for name in names:
+            for copy in copies:
+                variant = variants[(name, copy)]
+                expected_metric_keys |= {
+                    (variant.namespace, pod.name) for pod in variant.pods()
+                }
         details["metrics"] = _wait_metrics(kube, expected_metric_keys)
         metrics_state = details["metrics"]
         metric_up_counts = metrics_state.get("up_counts", {})
@@ -547,7 +586,7 @@ def test_coexistence(
                 },
             }
     finally:
-        cleanup = _cleanup_copy_b(kube, variants, names, expected_pods, markers)
+        cleanup = _cleanup_copies(kube, variants, names, expected_pods, markers)
 
     details["cleanup"] = cleanup
     failed: list[str] = []
@@ -559,6 +598,7 @@ def test_coexistence(
             continue
         variant_failures = list(data["variant_failures"]) + list(cleanup.get("errors", []))
         invariants = dict(data["invariants"])
+        cleanup_a = cleanup.get("a", {})
         invariants.update(
             {
                 "cleanup_b_namespace_removed": bool(cleanup.get("namespace_removed")),
@@ -566,6 +606,10 @@ def test_coexistence(
                 "cleanup_b_pv_removed": bool(cleanup.get("pv_removed")),
                 "cleanup_b_had_storage": bool(cleanup.get("metrics", {}).get("pvc_b_before")),
                 "cleanup_a_survived": bool(cleanup.get("survived", {}).get(name)),
+                "cleanup_a_namespace_removed": bool(cleanup_a.get("namespace_removed")),
+                "cleanup_a_pvc_removed": bool(cleanup_a.get("pvc_removed")),
+                "cleanup_a_pv_removed": bool(cleanup_a.get("pv_removed")),
+                "cleanup_a_had_storage": bool(cleanup_a.get("metrics", {}).get("pvc_a_before")),
             }
         )
         metrics = dict(data["metrics"])
