@@ -83,7 +83,7 @@ def test_cloudpirates_keeps_dns_tuning() -> None:
 
 
 def test_cloudpirates_uses_own_pod_scrape() -> None:
-    """PodMonitor чарта 0.42.10 не включаем: он дублирует скрейп и цепляет Sentinel."""
+    """PodMonitor чарта 0.42.11 не включаем: он дублирует скрейп и цепляет Sentinel."""
 
     _, values = _values("redis-cloudpirates")
     assert values["metrics"]["podMonitor"]["enabled"] is False

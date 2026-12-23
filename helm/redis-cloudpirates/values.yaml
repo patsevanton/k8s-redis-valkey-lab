@@ -1,6 +1,6 @@
 # Redis 8.12.2 через community-чарт CloudPirates: репликация + Sentinel-сайдкар.
 #
-# Чарт 0.42.10 несёт appVersion 8.12.2, но образ всё равно задан явно:
+# Чарт 0.42.11 несёт appVersion 8.12.2, но образ всё равно задан явно:
 # тег без digest может переехать, поэтому фиксируем оба.
 
 architecture: replication
@@ -57,7 +57,7 @@ metrics:
   image:
     tag: "v1.100.0-alpine@sha256:a6fbd5a676ba44e02261aec7796a8e3a8ac53868204133cbaf6d475bac73be77"
     pullPolicy: IfNotPresent
-  # PodMonitor из 0.42.10 не включаем: кроме порта exporter он рендерит
+  # PodMonitor чарта (появился в 0.42.10) не включаем: кроме порта exporter он рендерит
   # второй endpoint /scrape для Sentinel через тот же порт metrics, а скрейп
   # с подов уже задан нашим VMPodScrape (monitoring/redis-scrapes.yaml).
   podMonitor:

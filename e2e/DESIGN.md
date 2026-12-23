@@ -471,7 +471,7 @@ Writer — один процесс на вариант, N потоков (по �
   "run": {"id": "...", "started": "...", "git_sha": "..."},
   "variants": {
     "redis-cloudpirates": {
-      "chart": "0.42.10", "image": "redis:8.12.2",
+      "chart": "0.42.11", "image": "redis:8.12.2",
       "server_version": "8.12.2", "mode": "replication",
       "scenarios": {
         "failover": {
