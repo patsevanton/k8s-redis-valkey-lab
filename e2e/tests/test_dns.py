@@ -21,6 +21,7 @@ from lab.dns import (
     EndpointsWatch,
     NodeLocalDns,
     ProbeSample,
+    ProbeStage,
     select_stop_node,
 )
 from lab.models import LabError, Pod
@@ -36,12 +37,18 @@ from variants.base import SentinelTarget
 
 class FakeCoreDnsKube:
     def __init__(
-        self, *, replicas: int = 2, autoscaler: int | None = 1, ready: bool = True
+        self,
+        *,
+        replicas: int = 2,
+        autoscaler: int | None = 1,
+        ready: bool = True,
+        pod_nodes: list[str] | None = None,
     ) -> None:
         self.coredns = replicas
         self.autoscaler = autoscaler
         self.ready = ready
         self.calls: list[tuple[str, str, int]] = []
+        self.pod_nodes = pod_nodes
         self.zones = {f"node-{i}": f"zone-{i}" for i in range(4)}
 
     def base(self, namespace: str | None = None) -> list[str]:
@@ -69,11 +76,12 @@ class FakeCoreDnsKube:
         raise LabError(f"нет {kind}/{name}")
 
     def get_pods(self, selector: str, *, namespace: str | None = None) -> list[Pod]:
+        nodes = self.pod_nodes or [f"node-{i % 4}" for i in range(self.coredns)]
         return [
             Pod(
                 name=f"coredns-{i}",
                 ip="",
-                node=f"node-{i % 4}",
+                node=nodes[i % len(nodes)],
                 phase="Running",
                 ready=self.ready,
             )
@@ -232,8 +240,61 @@ def test_ask_fails_when_hostname_does_not_resolve() -> None:
     )
     ask = _ask(variant, {"pod-0": SentinelTarget("pod-0", "sentinel")})
 
-    with pytest.raises(LabError):
+    with pytest.raises(LabError) as exc_info:
         ask("pod-0")
+    stages = exc_info.value.stages
+    assert [stage.stage for stage in stages] == ["sentinel", "getent"]
+    assert stages[0].ok is True
+    assert stages[1].ok is False
+    assert "getent: not found" in stages[1].error
+
+
+def test_ask_records_stages_for_success() -> None:
+    variant = FakeAskVariant("redis-0.ns.svc.cluster.local\n6379")
+    ask = _ask(variant, {"pod-0": SentinelTarget("pod-0", "sentinel")})
+
+    answer = ask("pod-0")
+
+    assert [stage.stage for stage in answer.stages] == ["sentinel", "getent"]
+    assert all(stage.ok for stage in answer.stages)
+    assert answer.stages[0].command == "SENTINEL get-master-addr-by-name mymaster"
+    assert answer.stages[1].command == "getent hosts redis-0.ns.svc.cluster.local"
+
+
+def test_command_probe_keeps_pod_and_error_stage() -> None:
+    from lab.dns import CommandProbe
+
+    def ask(pod: str) -> str:
+        if pod == "pod-0":
+            stage = ProbeStage(
+                at=0.0,
+                stage="getent",
+                command="getent hosts redis-0",
+                ok=False,
+                latency_s=1.0,
+                error="LabError: timed out",
+            )
+            error = LabError("timed out")
+            error.stages = (stage,)
+            raise error
+        return "10.0.0.1\n6379"
+
+    probe = CommandProbe(
+        ask,
+        ["pod-0", "pod-1"],
+        pod_meta={"pod-1": ("node-1", "zone-1")},
+    )
+    sample = probe._sample_once()
+
+    assert sample.ok is True
+    assert sample.pod == "pod-1"
+    assert sample.zone == "zone-1"
+    assert sample.value == "10.0.0.1\n6379"
+    assert [attempt.pod for attempt in sample.attempts] == ["pod-0", "pod-1"]
+    assert [attempt.ok for attempt in sample.attempts] == [False, True]
+    assert [item.stage for item in sample.attempts[0].stages] == ["getent"]
+    assert sample.attempts[0].stages[0].ok is False
+    assert "LabError: timed out" in sample.attempts[0].error
 
 
 class FakeProbeVariant:
@@ -418,8 +479,8 @@ def test_select_stop_node_respects_zone_and_node() -> None:
 
     assert select_stop_node(kube, coredns, zone="zone-2") == "node-2"
     assert select_stop_node(kube, coredns, node="node-2", zone="zone-2") == "node-2"
-    # Узел в запрошенной зоне возвращается детерминированно, даже если реплики
-    # CoreDNS на нём сейчас нет: сценарий перенесёт её перед остановкой.
+    # Если реплики CoreDNS в зоне нет, узел выбирается детерминированно:
+    # сценарий перенесёт реплику на него перед остановкой.
     assert select_stop_node(kube, coredns, zone="zone-3") == "node-3"
 
     with pytest.raises(LabError, match="запрошена зона"):
@@ -428,6 +489,16 @@ def test_select_stop_node_respects_zone_and_node() -> None:
         select_stop_node(kube, coredns, zone="zone-x")
     with pytest.raises(LabError, match="не найден в кластере"):
         select_stop_node(kube, coredns, node="node-x")
+
+
+def test_select_stop_node_prefers_zone_node_with_coredns() -> None:
+    """Не переносим реплику, если в зоне уже есть узел с CoreDNS."""
+
+    kube = FakeCoreDnsKube(replicas=1, pod_nodes=["node-b"])
+    kube.zones = {"node-a": "zone-x", "node-b": "zone-x"}
+    coredns = CoreDns(kube)
+
+    assert select_stop_node(kube, coredns, zone="zone-x") == "node-b"
 
 
 class FakeEndpointsKube:

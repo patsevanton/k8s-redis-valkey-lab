@@ -14,10 +14,11 @@ import re
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
 from .cluster import Kube
 from .models import LabError
@@ -377,10 +378,13 @@ def select_stop_node(
         known_zones = sorted(set(zones.values()))
         if zone not in known_zones:
             raise LabError(f"зона {zone!r} не найдена в кластере; зоны: {known_zones}")
-        # Узел выбирается детерминированно по имени, даже если реплика CoreDNS
-        # сейчас на соседнем узле той же зоны: сценарий переносит реплику на
-        # выбранный узел перед остановкой, чтобы пара и повторы совпадали.
-        return min(name for name, value in zones.items() if value == zone)
+        zone_nodes = sorted(name for name, value in zones.items() if value == zone)
+        # Если реплика CoreDNS уже стоит в этой зоне, останавливаем её узел:
+        # так не нужно угадывать, куда планировщик поставит перенесённую
+        # реплику, и пара/повторы не падают из-за выбора соседнего узла.
+        # Если реплики в зоне нет, берём минимальное имя и переносим её туда.
+        in_zone_with_coredns = sorted(set(zone_nodes) & set(with_coredns))
+        return (in_zone_with_coredns or zone_nodes)[0]
     if not with_coredns:
         raise LabError("не нашёл под CoreDNS с узлом: останавливать нечего")
     return with_coredns[0]
@@ -465,6 +469,43 @@ class EndpointsWatch:
 
 
 @dataclass(frozen=True)
+class ProbeStage:
+    """Один шаг пробы: команда, её результат, ответ и ошибка."""
+
+    at: float
+    stage: str
+    command: str
+    ok: bool
+    latency_s: float
+    answer: str | None = None
+    error: str | None = None
+
+
+class ProbeCall(str):
+    """Строковый результат `_ask` с трассировкой этапов для issue #168."""
+
+    stages: tuple[ProbeStage, ...]
+
+    def __new__(cls, value: str, stages: Sequence[ProbeStage] = ()) -> Self:
+        instance = super().__new__(cls, value)
+        instance.stages = tuple(stages)
+        return instance
+
+
+@dataclass(frozen=True)
+class ProbeAttempt:
+    """Попытка пробы в одном поде: какие этапы прошли и чем закончилась."""
+
+    at: float
+    pod: str
+    ok: bool
+    latency_s: float
+    value: str | None = None
+    stages: tuple[ProbeStage, ...] = ()
+    error: str | None = None
+
+
+@dataclass(frozen=True)
 class ProbeSample:
     """Один вызов пробы: когда, получилось ли, сколько занял и что ответили."""
 
@@ -472,6 +513,11 @@ class ProbeSample:
     ok: bool
     latency_s: float
     value: str | None = None
+    pod: str | None = None
+    node: str | None = None
+    zone: str | None = None
+    stages: tuple[ProbeStage, ...] = ()
+    attempts: tuple[ProbeAttempt, ...] = ()
 
 
 class CommandProbe:
@@ -489,11 +535,13 @@ class CommandProbe:
         *,
         interval_s: float = 0.2,
         timeout_s: float = 1.0,
+        pod_meta: Mapping[str, tuple[str, str]] | None = None,
     ) -> None:
         self.ask = ask
         self.pods = list(pods)
         self.interval_s = interval_s
         self.timeout_s = timeout_s
+        self.pod_meta = dict(pod_meta or {})
         self.samples: list[ProbeSample] = []
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="dns-probe", daemon=True)
@@ -515,18 +563,57 @@ class CommandProbe:
     def _sample_once(self) -> ProbeSample:
         started = time.monotonic()
         value: str | None = None
+        used_pod: str | None = None
+        stages: tuple[ProbeStage, ...] = ()
+        errors: list[str] = []
+        attempts: list[ProbeAttempt] = []
         for pod in self.pods:
+            attempt_started = time.monotonic()
             try:
-                value = self.ask(pod)
-            except Exception:  # noqa: BLE001 — проба считает любой отказ падением
+                result = self.ask(pod)
+            except Exception as exc:  # noqa: BLE001 — проба считает любой отказ падением
                 value = None
-            if value is not None:
-                break
+                used_pod = pod
+                stages = tuple(getattr(exc, "stages", ()))
+                error = f"{pod}: {type(exc).__name__}: {exc}"
+                attempts.append(
+                    ProbeAttempt(
+                        at=attempt_started,
+                        pod=pod,
+                        ok=False,
+                        latency_s=round(time.monotonic() - attempt_started, 3),
+                        stages=stages,
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+                )
+                errors.append(error)
+                continue
+            value = str(result)
+            used_pod = pod
+            stages = tuple(getattr(result, "stages", ()))
+            attempts.append(
+                ProbeAttempt(
+                    at=attempt_started,
+                    pod=pod,
+                    ok=True,
+                    latency_s=round(time.monotonic() - attempt_started, 3),
+                    value=value,
+                    stages=stages,
+                )
+            )
+            errors.clear()
+            break
+        node, zone = self.pod_meta.get(used_pod or "", ("", ""))
         return ProbeSample(
             at=started,
             ok=value is not None,
             latency_s=round(time.monotonic() - started, 3),
-            value=value,
+            value=value if value is not None else ("; ".join(errors) or None),
+            pod=used_pod,
+            node=node or None,
+            zone=zone or None,
+            stages=stages,
+            attempts=tuple(attempts),
         )
 
 

@@ -28,6 +28,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import shutil
+import threading
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -41,6 +42,10 @@ from lab.dns import (
     CoreDns,
     EndpointsWatch,
     NodeLocalDns,
+    ProbeAttempt,
+    ProbeCall,
+    ProbeSample,
+    ProbeStage,
     QuorumWatch,
     first_change,
     outage_window,
@@ -275,17 +280,48 @@ def _is_ip(address: str) -> bool:
     return True
 
 
+def _error_text(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
 def _ask(variant: Variant, targets: Mapping[str, SentinelTarget]) -> Callable[[str], str]:
     group = str(variant.spec.master_group)
 
     def ask(pod: str) -> str:
         target = targets[pod]
-        answer = variant.ask_sentinel(
-            target,
-            "SENTINEL",
-            "get-master-addr-by-name",
-            group,
-            timeout=PROBE_TIMEOUT_S,
+        stages: list[ProbeStage] = []
+        sentinel_command = f"SENTINEL get-master-addr-by-name {group}"
+        sentinel_started = time.monotonic()
+        try:
+            answer = variant.ask_sentinel(
+                target,
+                "SENTINEL",
+                "get-master-addr-by-name",
+                group,
+                timeout=PROBE_TIMEOUT_S,
+            )
+        except Exception as exc:
+            stages.append(
+                ProbeStage(
+                    at=sentinel_started,
+                    stage="sentinel",
+                    command=sentinel_command,
+                    ok=False,
+                    latency_s=round(time.monotonic() - sentinel_started, 3),
+                    error=_error_text(exc),
+                )
+            )
+            exc.stages = tuple(stages)  # type: ignore[attr-defined]
+            raise
+        stages.append(
+            ProbeStage(
+                at=sentinel_started,
+                stage="sentinel",
+                command=sentinel_command,
+                ok=True,
+                latency_s=round(time.monotonic() - sentinel_started, 3),
+                answer=answer,
+            )
         )
         address = answer.splitlines()[0].strip() if answer else ""
         # Sentinel отдаёт клиенту адрес мастера. Если это имя, клиент
@@ -294,15 +330,215 @@ def _ask(variant: Variant, targets: Mapping[str, SentinelTarget]) -> Callable[[s
         # разрешать не нужно. Проверка идёт в том же поде и контейнере, что
         # и запрос.
         if address and not _is_ip(address):
-            variant.kube.exec(
+            resolve_started = time.monotonic()
+            resolve_command = f"getent hosts {address}"
+            try:
+                resolved = variant.kube.exec(
+                    target.pod,
+                    ["getent", "hosts", address],
+                    container=target.container,
+                    timeout=PROBE_TIMEOUT_S,
+                )
+            except Exception as exc:
+                stages.append(
+                    ProbeStage(
+                        at=resolve_started,
+                        stage="getent",
+                        command=resolve_command,
+                        ok=False,
+                        latency_s=round(time.monotonic() - resolve_started, 3),
+                        error=_error_text(exc),
+                    )
+                )
+                exc.stages = tuple(stages)  # type: ignore[attr-defined]
+                raise
+            stages.append(
+                ProbeStage(
+                    at=resolve_started,
+                    stage="getent",
+                    command=resolve_command,
+                    ok=True,
+                    latency_s=round(time.monotonic() - resolve_started, 3),
+                    answer=resolved,
+                )
+            )
+        return ProbeCall(answer, stages)
+
+    return ask
+
+
+def _sentinel_snapshot(
+    variant: Variant,
+    targets: Mapping[str, SentinelTarget],
+    pods: list[str],
+) -> dict:
+    """Ответы каждого живого Sentinel: мастер и кворум."""
+
+    group = str(variant.spec.master_group)
+    result: dict = {}
+    for pod in pods:
+        target = targets[pod]
+        entry: dict = {}
+        for label, args in (
+            ("get_master", ("SENTINEL", "get-master-addr-by-name", group)),
+            ("ckquorum", ("SENTINEL", "ckquorum", group)),
+        ):
+            command = " ".join(args)
+            try:
+                answer = variant.ask_sentinel(target, *args, timeout=PROBE_TIMEOUT_S)
+            except Exception as exc:  # noqa: BLE001 — под может быть уже недоступен
+                entry[label] = {"command": command, "ok": False, "error": _error_text(exc)}
+            else:
+                entry[label] = {"command": command, "ok": True, "answer": answer}
+        result[pod] = entry
+    return result
+
+
+class _SentinelStateWatch:
+    """Снимает состояние Sentinel во время ячейки, не блокируя пробу."""
+
+    def __init__(
+        self,
+        variant: Variant,
+        targets: Mapping[str, SentinelTarget],
+        pods: list[str],
+        *,
+        interval_s: float = 10.0,
+    ) -> None:
+        self.variant = variant
+        self.targets = targets
+        self.pods = list(pods)
+        self.interval_s = interval_s
+        self.samples: list[dict] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="sentinel-watch", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=PROBE_TIMEOUT_S * max(1, len(self.pods)) * 2 + 5)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            at = time.monotonic()
+            states = _sentinel_snapshot(self.variant, self.targets, self.pods)
+            self.samples.append({"at": at, "states": states})
+            self._stop.wait(self.interval_s)
+
+
+def _resolv_conf(variant: Variant, targets: Mapping[str, SentinelTarget], pods: list[str]) -> dict:
+    result: dict = {}
+    for pod in pods:
+        target = targets[pod]
+        try:
+            content = variant.kube.exec(
                 target.pod,
-                ["getent", "hosts", address],
+                ["cat", "/etc/resolv.conf"],
                 container=target.container,
                 timeout=PROBE_TIMEOUT_S,
             )
-        return answer
+        except Exception as exc:  # noqa: BLE001 — снимок не должен ронять замер
+            result[pod] = {"ok": False, "error": _error_text(exc)}
+        else:
+            result[pod] = {"ok": True, "content": content}
+    return result
 
-    return ask
+
+def _cilium_snapshot(kube: Kube, needles: list[str]) -> dict:
+    """Backend-адреса Cilium для kube-dns, если в кластере есть cilium-dbg."""
+
+    attempts: list[dict] = []
+    for binary in ("cilium-dbg", "cilium"):
+        args = kube.base("kube-system") + [
+            "exec",
+            "ds/cilium",
+            "-c",
+            "cilium-agent",
+            "--",
+            binary,
+            "service",
+            "list",
+        ]
+        try:
+            output = kube.run(args, timeout=30)
+        except Exception as exc:  # noqa: BLE001 — утилита может отсутствовать
+            attempts.append({"binary": binary, "ok": False, "error": _error_text(exc)})
+            continue
+        lines = [
+            line
+            for line in output.splitlines()
+            if not needles or any(needle in line for needle in needles)
+        ]
+        return {"binary": binary, "ok": True, "filtered_lines": lines, "attempts": attempts}
+    return {"ok": False, "attempts": attempts}
+
+
+def _serialize_stage(stage: ProbeStage, triggered: float) -> dict:
+    entry: dict = {
+        "at": round(stage.at, 3),
+        "t_s": round(stage.at - triggered, 3),
+        "stage": stage.stage,
+        "command": stage.command,
+        "ok": stage.ok,
+        "latency_s": stage.latency_s,
+    }
+    if stage.answer is not None:
+        entry["answer"] = stage.answer
+    if stage.error is not None:
+        entry["error"] = stage.error
+    return entry
+
+
+def _serialize_attempt(attempt: ProbeAttempt, triggered: float) -> dict:
+    entry: dict = {
+        "at": round(attempt.at, 3),
+        "t_s": round(attempt.at - triggered, 3),
+        "pod": attempt.pod,
+        "ok": attempt.ok,
+        "latency_s": attempt.latency_s,
+    }
+    if attempt.value is not None:
+        entry["value"] = attempt.value
+    if attempt.error is not None:
+        entry["error"] = attempt.error
+    if attempt.stages:
+        entry["stages"] = [_serialize_stage(stage, triggered) for stage in attempt.stages]
+    return entry
+
+
+def _serialize_sample(sample: ProbeSample, triggered: float) -> dict:
+    entry: dict = {
+        "at": round(sample.at, 3),
+        "t_s": round(sample.at - triggered, 3),
+        "ok": sample.ok,
+        "latency_s": sample.latency_s,
+    }
+    for key in ("value", "pod", "node", "zone"):
+        value = getattr(sample, key)
+        if value is not None:
+            entry[key] = value
+    if sample.stages:
+        entry["stages"] = [_serialize_stage(stage, triggered) for stage in sample.stages]
+    if sample.attempts:
+        entry["attempts"] = [
+            _serialize_attempt(attempt, triggered) for attempt in sample.attempts
+        ]
+    return entry
+
+
+def _failure_bounds(samples: list[ProbeSample], triggered: float) -> tuple[float | None, float | None]:
+    failed = next((sample for sample in samples if not sample.ok), None)
+    if failed is None:
+        return None, None
+    recovered = next(
+        (sample for sample in samples if sample.ok and sample.at > failed.at), None
+    )
+    return (
+        round(failed.at - triggered, 3),
+        None if recovered is None else round(recovered.at - triggered, 3),
+    )
 
 
 def _quorum(
@@ -432,6 +668,13 @@ def _run_cell(
     autoscaler_replicas = coredns.autoscaler_replicas()
     stopped_node = ""
     probes: dict[str, tuple[CommandProbe, QuorumWatch]] = {}
+    watches: dict[str, _SentinelStateWatch] = {}
+    variant_targets: dict[str, dict[str, SentinelTarget]] = {}
+    resolv_conf: dict[str, dict] = {}
+    sentinel_before: dict[str, dict] = {}
+    sentinel_after: dict[str, dict] = {}
+    cilium_before: dict = {}
+    cilium_after: dict = {}
     endpoints: EndpointsWatch | None = None
     endpoint_removed_s: float | None = None
     coredns_ready_s: float | None = None
@@ -467,17 +710,35 @@ def _run_cell(
                 f"получили {node_local.installed()}"
             )
 
+        zones = kube.node_zones()
         probe_pods: dict[str, list[str]] = {}
         for variant in variants:
             targets = {target.pod: target for target in variant.sentinel_targets()}
+            variant_targets[variant.name] = targets
             pods = _probe_pods(variant, targets, stopped_node=stopped_node)
             probe_pods[variant.name] = pods
+            pod_meta = {
+                pod.name: (pod.node, zones.get(pod.node, ""))
+                for pod in variant.sentinel_pods()
+            }
             probe = CommandProbe(
-                _ask(variant, targets), pods, interval_s=PROBE_INTERVAL_S, timeout_s=PROBE_TIMEOUT_S
+                _ask(variant, targets),
+                pods,
+                interval_s=PROBE_INTERVAL_S,
+                timeout_s=PROBE_TIMEOUT_S,
+                pod_meta=pod_meta,
             )
             quorum = QuorumWatch(_quorum(variant, targets, pods))
             probes[variant.name] = (probe, quorum)
+            watches[variant.name] = _SentinelStateWatch(variant, targets, pods)
+            resolv_conf[variant.name] = _resolv_conf(variant, targets, pods)
+            sentinel_before[variant.name] = {
+                "at": round(time.monotonic(), 3),
+                "states": _sentinel_snapshot(variant, targets, pods),
+            }
 
+        cilium_needles = ["10.96.0.2", *[pod.ip for pod in coredns.pods() if pod.ip]]
+        cilium_before = _cilium_snapshot(kube, cilium_needles)
         placement = _placement_snapshot(kube, coredns, variants, probe_pods)
         if node_local_dns:
             nodelocal_ttl = node_local.corefile_ttl()
@@ -499,6 +760,8 @@ def _run_cell(
         for probe, quorum in probes.values():
             probe.start()
             quorum.start()
+        for watch in watches.values():
+            watch.start()
 
         endpoints = EndpointsWatch(kube, interval_s=ENDPOINTS_INTERVAL_S)
         endpoints.start()
@@ -556,12 +819,26 @@ def _run_cell(
         for variant in variants:
             variant.wait_ready(timeout_s=RECOVERY_TIMEOUT_S)
 
+        for name, watch in watches.items():
+            watch.stop()
+            variant = next(item for item in variants if item.name == name)
+            sentinel_after[name] = {
+                "at": round(time.monotonic(), 3),
+                "states": _sentinel_snapshot(
+                    variant, variant_targets[name], probe_pods[name]
+                ),
+            }
+        cilium_after = _cilium_snapshot(kube, cilium_needles)
+
         for name, (probe, quorum) in probes.items():
             probe.stop()
             quorum.stop()
             window = outage_window(probe.samples)
             quorum_min = quorum.minimum()
             switch = first_change(probe.samples)
+            first_failure_s, first_recovery_s = _failure_bounds(
+                probe.samples, triggered
+            )
             report.record_dns(
                 cell,
                 name,
@@ -574,11 +851,37 @@ def _run_cell(
                 node_local_hits=nodelocal_hits,
                 samples=len(probe.samples),
             )
+            watch_samples = []
+            for sample in watches[name].samples:
+                states = {}
+                for pod, entry in sample["states"].items():
+                    states[pod] = {
+                        key: value
+                        for key, value in entry.items()
+                        if value is not None
+                    }
+                watch_samples.append(
+                    {
+                        "at": round(sample["at"], 3),
+                        "t_s": round(sample["at"] - triggered, 3),
+                        "states": states,
+                    }
+                )
             cell_result.setdefault("variants", {})[name] = {
                 "dns_window_s": window,
                 "dns_quorum_min": quorum_min,
                 "t_switch_s": switch,
+                "first_failure_s": first_failure_s,
+                "first_recovery_s": first_recovery_s,
                 "samples": len(probe.samples),
+                "probe_pods": probe_pods[name],
+                "probe_resolv_conf": resolv_conf[name],
+                "sentinel_before": sentinel_before[name],
+                "sentinel_during": watch_samples,
+                "sentinel_after": sentinel_after[name],
+                "raw_samples": [
+                    _serialize_sample(sample, triggered) for sample in probe.samples
+                ],
             }
         cell_result.update(
             {
@@ -599,12 +902,16 @@ def _run_cell(
                 "node_local_metrics": nodelocal_after if node_local_dns else {},
                 "placement": placement,
                 "endpoint_samples": len(endpoints.samples) if endpoints else 0,
+                "cilium_before": cilium_before,
+                "cilium_after": cilium_after,
                 "recovered": recovered,
             }
         )
     finally:
         if endpoints is not None:
             endpoints.stop()
+        for watch in watches.values():
+            watch.stop()
         for probe, quorum in probes.values():
             probe.stop()
             quorum.stop()
