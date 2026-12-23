@@ -36,8 +36,6 @@
 
 В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.6](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.11](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный чарт [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме.  Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
 
-Дальше в статье — команды установки и проверок, ожидаемое поведение при отказах и результаты замеров на стенде: версии серверов, время переключения мастера, память подов. Замеры можно воспроизвести на своей инфраструктуре или расширить новыми сценариями.
-
 ### Вопросы, на которые отвечает статья
 
 1. Переживают ли запись и чтение отказ мастера?
@@ -446,7 +444,7 @@ helm install valkey-operator valkey/valkey-operator \
 
 ```yaml
 # Оператор умеет только кластерный режим (шарды + реплики), standalone и
-# Sentinel не поддерживаются. API молодой, для production не заявлен.
+# Sentinel не поддерживаются. API молодой, для production не рекомендуется.
 
 replicaCount: 2
 
@@ -564,7 +562,7 @@ spec:
 
 ## Chaos Mesh
 
-Для потери связи между зонами при живых узлах и kubelet ([issue #152](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/152)) — используется [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) 2.8.10. Он не входит в сравнение вариантов: controller-manager и `chaos-daemon` добавляют поды и память на узлах, поэтому он запускается после замеров производительности.
+Для потери связи между зонами при живых узлах и kubelet — используется [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) 2.8.10. Он не входит в сравнение вариантов: controller-manager и `chaos-daemon` добавляют поды и память на узлах, поэтому он запускается после замеров производительности.
 
 Установка, namespace-scoped values для `redis-valkey-lab` и правила уборки — в [chaos/README.md](chaos/README.md), значения Helm — в [chaos/values.yaml](chaos/values.yaml). Controller-manager видит только namespace стенда, dashboard/DNS-сервер/Prometheus выключены, `chaos-daemon` настроен на containerd, `pod-failure` использует `registry.k8s.io/pause:3.10`. Сценарий `test_network_partition` создаёт `NetworkChaos` с явными именами подов варианта и проб; описание режимов и ограничений — в разделе «Потеря сети между зонами».
 
