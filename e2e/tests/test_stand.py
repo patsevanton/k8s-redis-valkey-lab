@@ -113,6 +113,22 @@ def test_start_node_skips_running_instance(monkeypatch: pytest.MonkeyPatch) -> N
     assert len(yc.calls) == 1
 
 
+def test_start_node_skips_starting_instance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Managed K8s уже поднимает узел: `yc start` в STARTING не нужен.
+
+    Группа узлов возвращает остановленный инстанс сама; повторный `start`
+    в состоянии STARTING API отклоняет с FailedPrecondition.
+    """
+
+    yc = FakeYc(status="STARTING")
+    monkeypatch.setattr(stand, "run_command", yc)
+    monkeypatch.delenv("YC_FOLDER_ID", raising=False)
+
+    start_node("rc1d-redis-elov")
+
+    assert len(yc.calls) == 1
+
+
 def test_destructive_denied_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(DESTRUCTIVE_ENV, raising=False)
     assert destructive_allowed() is False
