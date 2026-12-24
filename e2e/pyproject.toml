@@ -15,7 +15,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
   "pytest>=8.0",
-  "pytest-xdist>=3.5",
+  # xdist 3.8.0 теряет xdist_group на pytest 9.2: loadgroup раскладывает
+  # связанные сценарии по разным воркерам и install/failover идут параллельно.
+  "pytest-xdist>=3.9",
   "yamllint>=1.35",
 ]
 
