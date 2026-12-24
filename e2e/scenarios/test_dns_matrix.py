@@ -944,7 +944,13 @@ def _run_cell(
             _wait_node_up(kube, stopped_node)
         node_local.set_enabled(node_local_before)
         coredns.set_replicas(original_replicas)
-        coredns.wait_replicas(original_replicas)
+        # После возврата остановленного узла его Cilium agent и поды
+        # поднимаются дольше 120 с; ждём CoreDNS с тем же запасом, что и
+        # готовность реплики после отказа, чтобы finally не ронял уже
+        # измеренную ячейку.
+        coredns.wait_replicas(
+            original_replicas, timeout_s=COREDNS_READY_TIMEOUT_S
+        )
         if autoscaler_replicas:
             coredns.set_autoscaler_replicas(autoscaler_replicas)
         if restart_needed:
