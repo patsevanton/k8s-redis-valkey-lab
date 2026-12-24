@@ -580,6 +580,46 @@ def test_nodelocal_metrics_and_ttl_are_parsed() -> None:
     )
 
 
+class FakeCoreDnsMetricsKube:
+    def __init__(self, metrics: dict[str, str]) -> None:
+        self.metrics = metrics
+
+    def get_pods(self, selector: str, *, namespace: str | None = None) -> list[Pod]:
+        assert selector == "k8s-app=kube-dns" and namespace == "kube-system"
+        return [
+            Pod(name=name, ip="", node=f"node-{i}", phase="Running", ready=True)
+            for i, name in enumerate(self.metrics)
+        ]
+
+    def pod_metrics(
+        self, pod: str, port: int, *, namespace: str | None = None, path: str = "metrics"
+    ) -> str:
+        assert port == 9153 and namespace == "kube-system"
+        return self.metrics[pod]
+
+
+def test_coredns_metrics_are_parsed_on_port_9153() -> None:
+    kube = FakeCoreDnsMetricsKube(
+        {
+            "coredns-a": (
+                'coredns_cache_requests_total{server="dns://:53"} 100\n'
+                'coredns_cache_misses_total{server="dns://:53"} 10\n'
+                'coredns_cache_hits_total{server="dns://:53"} 90\n'
+            ),
+            "coredns-b": (
+                'coredns_cache_requests_total{server="dns://:53"} 50\n'
+                'coredns_cache_misses_total{server="dns://:53"} 5\n'
+            ),
+        }
+    )
+    coredns = CoreDns(kube)
+
+    by_pod = coredns.metrics_by_pod()
+    assert by_pod["coredns-a"]["coredns_cache_requests_total"] == 100.0
+    assert by_pod["coredns-b"]["coredns_cache_misses_total"] == 5.0
+    assert "coredns_cache_hits_total" not in by_pod["coredns-b"]
+
+
 class FakeNodeLocalConfigKube:
     def __init__(self, corefile: str) -> None:
         self.corefile = corefile

@@ -681,6 +681,8 @@ def _run_cell(
     nodelocal_ttl = {"ttl_s": None, "denial_ttl_s": None}
     nodelocal_before: dict[str, dict[str, float]] = {}
     nodelocal_after: dict[str, dict[str, float]] = {}
+    coredns_before: dict[str, dict[str, float]] = {}
+    coredns_after: dict[str, dict[str, float]] = {}
     cell_result: dict = {"outage": outage, "node_local_dns": node_local_dns}
     if repeat is not None:
         cell_result["repeat"] = repeat
@@ -740,6 +742,7 @@ def _run_cell(
         cilium_needles = ["10.96.0.2", *[pod.ip for pod in coredns.pods() if pod.ip]]
         cilium_before = _cilium_snapshot(kube, cilium_needles)
         placement = _placement_snapshot(kube, coredns, variants, probe_pods)
+        coredns_before = coredns.metrics_by_pod()
         if node_local_dns:
             nodelocal_ttl = node_local.corefile_ttl()
             nodelocal_before = node_local.metrics_by_pod()
@@ -814,6 +817,21 @@ def _run_cell(
             _metric_delta(nodelocal_before, nodelocal_after, "hits_total")
             if node_local_dns
             else None
+        )
+        nodelocal_requests = (
+            _metric_delta(nodelocal_before, nodelocal_after, "requests_total")
+            if node_local_dns
+            else None
+        )
+        coredns_after = coredns.metrics_by_pod()
+        coredns_requests = _metric_delta(
+            coredns_before, coredns_after, "coredns_cache_requests_total"
+        )
+        coredns_misses = _metric_delta(
+            coredns_before, coredns_after, "coredns_cache_misses_total"
+        )
+        coredns_hits = _metric_delta(
+            coredns_before, coredns_after, "coredns_cache_hits_total"
         )
 
         for variant in variants:
@@ -899,7 +917,13 @@ def _run_cell(
                 "node_local_denial_ttl_s": nodelocal_ttl["denial_ttl_s"],
                 "node_local_misses": nodelocal_misses,
                 "node_local_hits": nodelocal_hits,
+                "node_local_requests": nodelocal_requests,
                 "node_local_metrics": nodelocal_after if node_local_dns else {},
+                "coredns_before": coredns_before,
+                "coredns_after": coredns_after,
+                "coredns_cache_requests": coredns_requests,
+                "coredns_cache_misses": coredns_misses,
+                "coredns_cache_hits": coredns_hits,
                 "placement": placement,
                 "endpoint_samples": len(endpoints.samples) if endpoints else 0,
                 "cilium_before": cilium_before,

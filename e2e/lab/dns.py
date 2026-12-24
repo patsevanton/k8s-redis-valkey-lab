@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Self
 
 from .cluster import Kube
-from .models import LabError
+from .models import LabError, Pod
 
 KUBE_SYSTEM = "kube-system"
 COREDNS_SELECTOR = "k8s-app=kube-dns"
@@ -34,6 +34,7 @@ AUTOSCALER_DEPLOYMENT = "kube-dns-autoscaler"
 NODELOCAL_DNS_IP = "169.254.20.10"
 NODELOCAL_MANIFEST_ENV = "E2E_NODELOCALDNS_MANIFEST"
 NODELOCAL_METRICS_PORT = 9253
+COREDNS_METRICS_PORT = 9153
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,40 @@ class CoreDnsState:
         if self.replicas != replicas:
             return False
         return zones is None or set(self.zones) == set(zones)
+
+
+def _cache_metrics_by_pod(
+    kube: Kube, pods: Sequence[Pod], port: int
+) -> dict[str, dict[str, float]]:
+    """Снять cache-метрики CoreDNS-плагина с подов через proxy API-сервера.
+
+    Порт у NodeLocal DNSCache (9253) и CoreDNS (9153) свой, но формат
+    `/metrics` одинаковый. Разбиение по подам нужно, чтобы при пересоздании
+    пода сброс счётчика не искажал разницу за ячейку.
+    """
+
+    result: dict[str, dict[str, float]] = {}
+    for pod in pods:
+        try:
+            text = kube.pod_metrics(pod.name, port, namespace=KUBE_SYSTEM)
+        except (LabError, AttributeError):
+            continue
+        values: dict[str, float] = {}
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            metric_part, _, raw_value = line.rpartition(" ")
+            metric = metric_part.split("{", 1)[0]
+            if "cache_" not in metric:
+                continue
+            try:
+                value = float(raw_value)
+            except ValueError:
+                continue
+            values[metric] = values.get(metric, 0.0) + value
+        result[pod.name] = values
+    return result
 
 
 class CoreDns:
@@ -72,6 +107,11 @@ class CoreDns:
 
         deployment = self.kube.get_object("deployment", self.deployment, namespace=KUBE_SYSTEM)
         return int(deployment.get("spec", {}).get("replicas", 0))
+
+    def metrics_by_pod(self) -> dict[str, dict[str, float]]:
+        """Кэш-метрики CoreDNS по подам (порт 9153)."""
+
+        return _cache_metrics_by_pod(self.kube, self.pods(), COREDNS_METRICS_PORT)
 
     def set_replicas(self, replicas: int) -> None:
         self.kube.run(
@@ -222,38 +262,9 @@ class NodeLocalDns:
         }
 
     def metrics_by_pod(self) -> dict[str, dict[str, float]]:
-        """Кэш-метрики NodeLocal DNSCache по подам (порт 9253).
+        """Кэш-метрики NodeLocal DNSCache по подам (порт 9253)."""
 
-        Метрики CoreDNS cache plugin отдаются на порту 9253; берём их через
-        proxy API-сервера, чтобы не поднимать port-forward на каждый под.
-        Разбиение по подам нужно, чтобы при пересоздании пода на
-        остановленном узле сброс счётчика не искажал разницу за ячейку.
-        """
-
-        result: dict[str, dict[str, float]] = {}
-        for pod in self.pods():
-            try:
-                text = self.kube.pod_metrics(
-                    pod.name, NODELOCAL_METRICS_PORT, namespace=KUBE_SYSTEM
-                )
-            except (LabError, AttributeError):
-                continue
-            values: dict[str, float] = {}
-            for line in text.splitlines():
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                metric_part, _, raw_value = line.rpartition(" ")
-                metric = metric_part.split("{", 1)[0]
-                if "cache_" not in metric:
-                    continue
-                try:
-                    value = float(raw_value)
-                except ValueError:
-                    continue
-                values[metric] = values.get(metric, 0.0) + value
-            result[pod.name] = values
-        return result
+        return _cache_metrics_by_pod(self.kube, self.pods(), NODELOCAL_METRICS_PORT)
 
     def metrics(self) -> dict[str, float]:
         """Сумма кэш-метрик по всем подам NodeLocal DNSCache."""
