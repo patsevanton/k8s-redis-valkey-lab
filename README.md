@@ -268,10 +268,10 @@ metrics:
 # подключении и переподключении к мастеру, репликам и другим Sentinel, а также
 # при периодической сверке адресов. То есть DNS-запросы идут постоянно.
 #
-# При остановке k8s ноды IP неотвечающего пода CoreDNS числится в Endpoints
-# сервиса kube-dns, Cilium в strict-режиме выбирает backend на каждый новый
-# DNS-запрос: часть запросов попадает на живую реплику, часть — на мёртвую и
-# молчит до таймаута резолвера.
+# Пока IP неотвечающего пода CoreDNS числится в Endpoints сервиса kube-dns,
+# Cilium в strict-режиме выбирает backend на каждый новый DNS-запрос: часть
+# запросов попадает на живую реплику, часть — на мёртвую и молчит до таймаута
+# резолвера.
 #
 # С настройками кластера по умолчанию (timeout: 5, attempts: 2) один вызов
 # getaddrinfo на мёртвый адрес блокировал поток Sentinel примерно на 20 с;
@@ -279,8 +279,9 @@ metrics:
 # уходил в NOQUORUM.
 #
 # Основной наблюдавшийся случай — отказ зоны: реплика CoreDNS из остановленной
-# зоны оставалась в Endpoints 155–311 с (около 2,5–5 мин), пока узел не станет
-# NotReady; устойчивое восстановление начиналось после удаления endpoint.
+# зоны оставалась в Endpoints 162–309 с от начала вызова stop, то есть
+# 149–297 с после того, как под перестал отвечать; в notReadyAddresses адрес
+# не попадал. Устойчивое восстановление начиналось после удаления endpoint.
 # Короткое окно бывает, когда запрос успевает попасть на живую реплику до
 # удаления мёртвого endpoint; это не устойчивое восстановление DNS. Если DNS
 # отвечает ошибкой, а не молчит, getaddrinfo не ждёт.
@@ -1105,6 +1106,91 @@ nodelocal 48,3 с, на `rc1a-redis-yvan` — 42,9 против 12,2 с. Раз�
 162,7 против 21,5 с (7,57×) попадает в наблюдаемый разброс, но не
 воспроизводится как систематический эффект NodeLocal.
 
+**Прямой замер неотвечающего IP в Endpoints (issue #198, 2026-12-25).**
+Пять повторов `zone` только для `redis-cloudpirates` без NodeLocal на одном
+узле `rc1a-redis-ejel` (`ru-central1-a`, инстанс `fhm3tkstnc4g31ll8pub`) с
+репликой CoreDNS (`E2E_DNS_STOP_NODE=rc1a-redis-ejel`, `E2E_DNS_REPEATS=5`,
+артефакты `dns-zone-plain-r1..r5.json` в `20261225-issue198-zone-5`). Под
+CoreDNS проверялся напрямую по его IP мимо сервиса `kube-dns`: из пода
+`redis-cloudpirates-1` (`rc1f-redis-aqit`, зона `ru-central1-f`, контейнер
+`sentinel`) цикл `kubectl exec -i` каждые 0,2 с слал UDP-пакет на
+`kubernetes.default.svc.cluster.local:53` с таймаутом 0,5 с; в `resolv.conf`
+пробного пода во всех ячейках `nameserver 10.96.0.2` и `options ndots:2
+timeout:1 attempts:2`. Погрешность `unresponsive_in_endpoints_s` — интервал
+плюс таймаут, 0,7 с. Параллельно `EndpointsWatch` каждые 0,5 с читал
+`subsets[].addresses` и `subsets[].notReadyAddresses`, `NodeWatch` раз в
+секунду — условие `Ready` и taint-и узла. Ноль времени — начало вызова
+`yc compute instance stop`, его конец — `t_stop_call_end`.
+
+| Повтор | Стоп, с | Последний ответ, с | Первый таймаут, с | Убран из `addresses`, с | Убран из `notReadyAddresses`, с | Неотвечает в Endpoints, с | Endpoint убран от остановки, с | DNS-окно, с | CoreDNS ready, с | Кворум min | valid |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 32,8 | 15,2 | 15,4 | 309,3 | — | 294,1 | 309,3 | 286,1 | 343,5 | 3 | да |
+| 2 | 33,7 | 13,1 | 13,4 | 161,8 | — | 148,7 | 161,8 | 22,8 | — | 1 | да |
+| 3 | 29,5 | 9,2 | 9,4 | 304,5 | — | 295,3 | 304,5 | 296,3 | 337,9 | 3 | да |
+| 4 | 28,5 | 8,6 | 9,3 | 162,5 | — | 153,9 | 162,5 | 153,3 | — | 3 | да |
+| 5 | 29,6 | 8,7 | 8,9 | 306,1 | — | 297,4 | 306,1 | 11,8 | 340,2 | 1 | да |
+
+Все пять ячеек действительны (`valid=true`, `recovered=true`), очистка
+`before`/`node_at_start`/`after_return` прошла, `endpoints_not_ready_seen=false`
+во всех: адрес ни разу не появлялся в `notReadyAddresses`, поэтому
+`t_endpoint_removed_not_ready_s` во всех ячейках `null`. Первый неуспешный
+прямой отсчёт (`t_pod_first_timeout` в артефактах) в r1–r3 и r5 — `error
+read_rc=1` (UDP-сокет сразу получил ошибку доставки), в r4 — `timeout`; первый
+именно таймаут наступал на 0,7–1,1 с позже, через 0,7–1,4 с после последнего
+ответа. На `unresponsive_in_endpoints_s` это не влияет: он считается от
+`t_pod_last_answer`.
+
+Узел в каждом повторе прошёл одинаковую последовательность: `Ready=False`
+(`KubeletNotReady`, taint `node.kubernetes.io/not-ready`) через 3,5–7,8 с,
+taint `node.cloudprovider.kubernetes.io/shutdown` через 20,5–30,3 с,
+`Ready=Unknown` (`NodeStatusUnknown`, taint `node.kubernetes.io/unreachable`)
+через 63,9–66,5 с. В r1, r3 и r5 узел оставался выключенным, и адрес исчезал
+из `addresses` через 301,8, 300,7 и 302,2 с после `Ready=False` (совпадает с
+300-секундным toleration по умолчанию), то есть через 304,5–309,3 с от начала
+stop. В r2 и r4 платформа вернула узел в `Ready=True` рано, на 162,2 и 160,6 с,
+и адрес убрался одновременно с возвратом, на 161,8 и 162,5 с; `CoreDNS ready`
+там «—», потому что под CoreDNS на вернувшемся узле снова стал готов и новая
+реплика вне остановленного узла за 600 с не понадобилась. В r1, r3 и r5
+реплика вне остановленного узла стала готова через 337,9–343,5 с.
+
+Прежние 154,8–311,2 с в 20 повторах 2026-12-24 отсчитывались от `triggered` до
+вызова `stop_node`, поэтому включали время, пока под ещё отвечал. В новом
+замере от начала stop до удаления endpoint прошло 161,8–309,3 с, а от
+последнего успешного ответа пода — 148,7–297,4 с ±0,7 с. Разница 8,6–15,2 с —
+время ответа пода после начала вызова `yc compute instance stop`; сам вызов
+занял 28,5–33,7 с, то есть ВМ переставала отвечать задолго до его возврата. IP
+неотвечающего пода CoreDNS остаётся в готовых `addresses` сервиса `kube-dns`
+148,7–297,4 с после последнего ответа и в `notReadyAddresses` не попадает.
+
+**Связь с issue Kubernetes.**
+
+- [#112733](https://github.com/kubernetes/kubernetes/issues/112733) — «Node
+  lifecycle controller does not `markPodsNotReady` when the node `Ready` state
+  changes from `false` to `unknown`»: открыт, `triage accepted`, `sig/node`,
+  `good first issue`. Контроллер жизни узла запускает `markPodsNotReady` только
+  при переходе `Ready` из `true` в `unknown`, а переход `false -> unknown`
+  пропускает, поэтому поды остаются `Ready=True`, и трафик продолжает идти на
+  узел. Воспроизведение в issue (сначала остановить containerd до `Ready=False`,
+  затем kubelet или узел до `Ready=Unknown`) и отчёт из продакшена от
+  2026-12-02 (узел при graceful shutdown успел поставить `Ready=False`, затем
+  потерял сеть и стал `Unknown`) повторяют нашу цепочку `True -> False ->
+  Unknown` и сохранение IP в `addresses`. На исправление открыты
+  PR [#140197](https://github.com/kubernetes/kubernetes/pull/140197)
+  (`Fixes #112733`, предложен 2026-07-02) и
+  PR [#141089](https://github.com/kubernetes/kubernetes/pull/141089)
+  (предложен 2026-07-31), оба на 2026-12-25 не смержены. Это наиболее прямое
+  совпадение с нашим замером.
+- [#109998](https://github.com/kubernetes/kubernetes/issues/109998) — «endpoint
+  not update even if pod had deleted when node shutdown»: более ранний issue
+  того же механизма (открыт 2022-05-12, `triage accepted`), в обсуждении
+  #112733 назван исходным дубликатом. При graceful shutdown узел проходит
+  `True -> False` от kubelet, затем `False -> Unknown` по таймауту
+  контроллера, а `monitorNodeHealth` обрабатывает только `True -> Unknown` и не
+  помечает поды `NotReady` при `False -> Unknown`; endpoint остаётся. Наши
+  `node_transitions` воспроизводят ровно эту цепочку (`True -> False` через
+  3,5–7,8 с, `Unknown` через 63,9–66,5 с), а IP всё это время остаётся в
+  `addresses` и не появляется в `notReadyAddresses`.
+
 **Почему окно периодически длинное или короткое.** Это не один и тот же
 дефект, который то срабатывает, то нет, а смесь двух исходов одного процесса:
 первый успех пробы до удаления мёртвого endpoint или после него.
@@ -1117,7 +1203,11 @@ nodelocal 48,3 с, на `rc1a-redis-yvan` — 42,9 против 12,2 с. Раз�
 2. В `t = 0` узел с одной из реплик CoreDNS остановлен, но её IP остаётся в
    Endpoints `kube-dns`, пока узел не станет `NotReady`/`unreachable` и
    endpoint-контроллер не уберёт адрес. В 20 повторах 2026-12-24 это занимало
-   154,8–311,2 с (медиана 307,6 с без NodeLocal и 224,2 с с ним).
+   154,8–311,2 с (медиана 307,6 с без NodeLocal и 224,2 с с ним). Прямой замер
+   2026-12-25 (5 повторов, issue #198) показал, что под перестаёт отвечать
+   через 8,6–15,2 с после начала stop, а его IP остаётся в готовых `addresses`
+   ещё 148,7–297,4 с ±0,7 с после последнего ответа и в `notReadyAddresses` не
+   попадает; от начала stop до удаления endpoint прошло 161,8–309,3 с.
 3. Пока мёртвый адрес в списке, Cilium в strict-режиме выбирает backend из
    трёх адресов для каждого нового DNS-запроса. Попадание на живую реплику
    разрешает имя за обычное время; попадание на мёртвую — молчание до
@@ -1469,7 +1559,7 @@ CPU узла — пиковая загрузка одного узла за за
 Замер 2026-12-21: под с зональным PVC переезжает на второй узел своей зоны, поэтому все шесть `kubectl drain` завершились за 8,8–63,5 с без таймаута и без потери бюджета PDB. Минимальное время восстановления после `uncordon` у `redis-groundhog2k` — 5,1 с; второй вариант `valkey-official` +6 % к минимуму, третий вариант `redis-cloudpirates` +8 %, четвёртый вариант `valkey-operator` +88 %. Здоровье под `cordon` сохранили `redis-cloudpirates`, `valkey-official` и `valkey-operator` на всех шести узлах, а `redis-groundhog2k` на `rc1d-redis-osor` не прошёл `healthy_after_drain` и `restored`: после шести drain устаревшие записи Sentinel подняли порог кворума до `NOQUORUM 3 usable Sentinels` при `num-other-sentinels: 6` (#77); `SENTINEL RESET redisha` на всех трёх подах вернул `num-other-sentinels: 2` и `OK 3 usable Sentinels`.
 
 **7. Когда Sentinel теряет кворум при отказе зоны — виноват кворум или DNS?**  
-DNS. В замере 2026-12-21 с двумя репликами CoreDNS после остановки зоны `ru-central1-a` мёртвый endpoint CoreDNS (`10.112.0.252` на `rc1a-redis-ohes`) оставался в `kube-dns` до возврата узла (убран к 116,0 с, узлы `Ready` на 155,1 с), новый под стал `Ready` на 194,0 с: в окне у CloudPirates команды Sentinel висели или падали, `ckquorum` показывал `NOQUORUM`, у официального чарта Valkey отвечали 0–1 из 3 Sentinel. Sentinel у CloudPirates и официального чарта Valkey анонсирует себя и мастер по FQDN: `getaddrinfo` на мёртвый адрес блокировал поток Sentinel примерно на 20 с. У `redis-groundhog2k` адреса заданы IP, DNS его не затронул; кворум у него падает по другой причине — из-за устаревших записей Sentinel ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)). В values CloudPirates задан `dnsConfig` (`timeout: 1`, `attempts: 2`, `ndots: 2`), он сокращает худший случай одного запроса до ~2 с, но общий вывод — смотреть и на DNS, а не только на кворум. В замере DNS-матрицы 2026-12-23 с фиксированным узлом `rc1a-redis-ekaq` (`ru-central1-a`) и двумя повторами `zone` первый успех разошёлся на одном и том же узле: повтор 1 — 280,4 с без NodeLocal и 287,5 с ним, повтор 2 — 20,9 и 19,8 с, при стабильном удалении endpoint из `kube-dns` через 304,6–313,0 с и готовности CoreDNS через 337,3–346,8 с; при отказе `dns` окно 215,3 и 216,5 с (кворум 3 и 2 из 3). Сырые отсчёты 2026-12-23 (`20261223-issue168-zone-ygik2`) показали, что короткое окно — не восстановление DNS: проба ещё падает до удаления мёртвого endpoint, а успешные попытки до него — попадания `getent` на живую реплику CoreDNS. В 20 повторах `zone` 2026-12-24 (`ru-central1-a`, 10 plain и 10 nodelocal) разброс сохранился в обеих конфигурациях: без NodeLocal 10,2–297,3 с (медиана 26,9 с), с ним 5,2–232,2 с (медиана 17,0 с), распределения перекрываются, отношение ≥7,57× только в 3/10 парных повторов. На стенде Cilium с `kube-proxy-replacement: strict` NodeLocal DNSCache в DNS-трафик подов не попадает (проверено по неизменному счётчику запросов NodeLocal при росте счётчика CoreDNS), поэтому ячейки с ним и без него меряют один путь, а прежний вывод 2026-12-21 об отсутствии сокращения окна относится к CoreDNS, а не к проверке NodeLocal. `dnsConfig` в values CloudPirates по-прежнему нужен (подробнее — раздел «DNS-матрица: NodeLocal DNSCache»).
+DNS. В замере 2026-12-21 с двумя репликами CoreDNS после остановки зоны `ru-central1-a` мёртвый endpoint CoreDNS (`10.112.0.252` на `rc1a-redis-ohes`) оставался в `kube-dns` до возврата узла (убран к 116,0 с, узлы `Ready` на 155,1 с), новый под стал `Ready` на 194,0 с: в окне у CloudPirates команды Sentinel висели или падали, `ckquorum` показывал `NOQUORUM`, у официального чарта Valkey отвечали 0–1 из 3 Sentinel. Sentinel у CloudPirates и официального чарта Valkey анонсирует себя и мастер по FQDN: `getaddrinfo` на мёртвый адрес блокировал поток Sentinel примерно на 20 с. У `redis-groundhog2k` адреса заданы IP, DNS его не затронул; кворум у него падает по другой причине — из-за устаревших записей Sentinel ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)). В values CloudPirates задан `dnsConfig` (`timeout: 1`, `attempts: 2`, `ndots: 2`), он сокращает худший случай одного запроса до ~2 с, но общий вывод — смотреть и на DNS, а не только на кворум. В замере DNS-матрицы 2026-12-23 с фиксированным узлом `rc1a-redis-ekaq` (`ru-central1-a`) и двумя повторами `zone` первый успех разошёлся на одном и том же узле: повтор 1 — 280,4 с без NodeLocal и 287,5 с ним, повтор 2 — 20,9 и 19,8 с, при стабильном удалении endpoint из `kube-dns` через 304,6–313,0 с и готовности CoreDNS через 337,3–346,8 с; при отказе `dns` окно 215,3 и 216,5 с (кворум 3 и 2 из 3). Сырые отсчёты 2026-12-23 (`20261223-issue168-zone-ygik2`) показали, что короткое окно — не восстановление DNS: проба ещё падает до удаления мёртвого endpoint, а успешные попытки до него — попадания `getent` на живую реплику CoreDNS. В 20 повторах `zone` 2026-12-24 (`ru-central1-a`, 10 plain и 10 nodelocal) разброс сохранился в обеих конфигурациях: без NodeLocal 10,2–297,3 с (медиана 26,9 с), с ним 5,2–232,2 с (медиана 17,0 с), распределения перекрываются, отношение ≥7,57× только в 3/10 парных повторов. На стенде Cilium с `kube-proxy-replacement: strict` NodeLocal DNSCache в DNS-трафик подов не попадает (проверено по неизменному счётчику запросов NodeLocal при росте счётчика CoreDNS), поэтому ячейки с ним и без него меряют один путь, а прежний вывод 2026-12-21 об отсутствии сокращения окна относится к CoreDNS, а не к проверке NodeLocal. `dnsConfig` в values CloudPirates по-прежнему нужен (подробнее — раздел «DNS-матрица: NodeLocal DNSCache»). Прямой замер 2026-12-25 (5 повторов `zone` на `rc1a-redis-ejel`, без NodeLocal) показал, сколько IP неотвечающего пода CoreDNS остаётся в готовых `addresses` `kube-dns`: 148,7–297,4 с ±0,7 с после последнего ответа пода; в `notReadyAddresses` адрес не попадает.
 
 **8. Даёт ли Valkey выигрыш в производительности и что важнее — движок (Redis или Valkey) или топология (Sentinel или шардированный кластер)?**  
 Движок здесь — Redis против Valkey, топология — один мастер с репликами и Sentinel против шардированного кластера из трёх мастеров; сам по себе движок выигрыша в разы не даёт. В замере Valkey 9.2.2 с официальным чартом против Redis 8.12.2 CloudPirates при одинаковой топологии: на 64 Б максимальная запись у `redis-cloudpirates` — 133,03 тыс. SET, у `valkey-official` −12 % от максимума (117,48 тыс.); максимальное чтение тоже у `redis-cloudpirates` — 519,5 тыс. GET, у `valkey-official` −15 % (443,1 тыс.). На 1 КиБ запись практически одинаковая: максимальная у `valkey-official` — 7,08 тыс. SET, у `redis-cloudpirates` −8 % (6,51 тыс.); максимальное чтение у `redis-cloudpirates` — 138,5 тыс. GET, у `valkey-official` −15 % (117,2 тыс.). На 8–120 КиБ разница в пределах 20 %. Выигрыш даёт топология: максимальная пропускная способность на 64 Б у `valkey-operator` — 320,87 тыс. SET и 921,5 тыс. GET; второй вариант `redis-cloudpirates` −59 % по SET и −44 % по GET от максимума (133,03 и 519,5 тыс.), третий вариант `redis-groundhog2k` −60 % и −46 % (127,50 и 498,3 тыс.), четвёртый вариант `valkey-official` −63 % и −52 % (117,48 и 443,1 тыс.). Это 2,4× и 1,8× к лучшему Sentinel-варианту. Упаковка чарта меняет цифры не сильнее движка: на 64 Б максимальная запись у `redis-cloudpirates` — 133,03 тыс. SET, у `redis-groundhog2k` −4 % (127,50 тыс.); максимальное чтение тоже у `redis-cloudpirates` — 519,5 тыс. GET, у `redis-groundhog2k` −4 % (498,3 тыс.).
@@ -1504,6 +1594,11 @@ DNS. В замере 2026-12-21 с двумя репликами CoreDNS пос�
 **valkey-io/valkey-operator**
 
 - [#893](https://github.com/valkey-io/valkey-operator/issues/893) — оператор не создаёт `PodMonitor`/`ServiceMonitor` для сайдкара экспортёра при `exporter.enabled`. Открыт; в стенде скрейп с подов задан собственным `VMPodScrape`.
+
+**kubernetes/kubernetes**
+
+- [#112733](https://github.com/kubernetes/kubernetes/issues/112733) — `markPodsNotReady` не срабатывает при переходе узла `Ready=False -> Unknown`: поды остаются `Ready=True`, а IP неотвечающего пода CoreDNS остаётся в готовых `addresses` сервиса `kube-dns`. Открыт, `triage accepted`, `good first issue`; воспроизводит цепочку нашего замера issue [#198](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/198). На исправление открыты PR [#140197](https://github.com/kubernetes/kubernetes/pull/140197) и [#141089](https://github.com/kubernetes/kubernetes/pull/141089), оба не смержены.
+- [#109998](https://github.com/kubernetes/kubernetes/issues/109998) — endpoint не обновляется после shutdown узла: та же цепочка `True -> False -> Unknown`, которую `monitorNodeHealth` не обрабатывает для `False -> Unknown`. Открыт, `triage accepted`; более ранний issue того же механизма, в обсуждении #112733 назван исходным дубликатом.
 
 **patsevanton/k8s-redis-valkey-lab**
 

@@ -275,10 +275,25 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
    секунду — `SENTINEL ckquorum` на уцелевших подах. Обе пробы пишут время и
    результат.
 6. Отказ: для `dns` — `scale 0` на `E2E_DNS_OUTAGE_S`; для `zone` —
-   `stop_node` выбранного узла с репликой CoreDNS. Параллельно опрашиваются
-   Endpoints `kube-dns` (`E2E_DNS_ENDPOINTS_INTERVAL_S`, по умолчанию 0,5 с),
-   чтобы получить `t_endpoint_removed_s` — когда адрес остановленного или
-   погашенного пода CoreDNS исчез из Endpoints. Ждём, пока все пробы упадут и
+   `stop_node` выбранного узла с репликой CoreDNS. `stop_node` возвращает
+   начало и конец вызова `yc compute instance stop`; `t = 0` — начало вызова,
+   длительность вызова пишется в `stop_call_duration_s` и `t_stop_call_end`.
+   Параллельно опрашиваются Endpoints `kube-dns`
+   (`E2E_DNS_ENDPOINTS_INTERVAL_S`, по умолчанию 0,5 с), чтобы получить
+   `t_endpoint_removed_s` — когда адрес остановленного или погашенного пода
+   CoreDNS исчез из `subsets[].addresses`, и `t_endpoint_removed_not_ready_s` —
+   когда он исчез из `subsets[].notReadyAddresses` (плюс
+   `endpoints_not_ready_seen`: появлялся ли адрес в `notReadyAddresses`).
+   Для `zone` дополнительно работают прямой опрос пода CoreDNS по его IP мимо
+   сервиса `kube-dns` и `NodeWatch`. Прямой опрос — один длинный цикл
+   `kubectl exec -i` в контейнере Sentinel на другом узле: каждые
+   `E2E_DNS_DIRECT_INTERVAL_S` (0,2 с) UDP-пакет на
+   `kubernetes.default.svc.cluster.local:53` с таймаутом
+   `E2E_DNS_DIRECT_TIMEOUT_S` (0,5 с), записываются время, результат,
+   задержка и ошибка (`ok`, `timeout` или `error read_rc=1`). `NodeWatch`
+   (`E2E_DNS_NODE_WATCH_INTERVAL_S`, 1 с) пишет переходы условия `Ready`,
+   причины, taint-и и `unschedulable` в `node_transitions`, по ним считаются
+   `t_node_not_ready_s` и `t_node_unreachable_s`. Ждём, пока все пробы упадут и
    восстановятся, или `E2E_DNS_QUIET_AFTER_S` (120 с) при живых пробах:
    отказ зоны не обязан ломать DNS.
 7. Метрики по варианту: `dns_window_s` (первый неуспешный ответ пробы →
@@ -286,13 +301,26 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
    `t_switch_s` (смена адреса мастера), `dns_quorum_min`
    (минимум по `ckquorum`), `t_coredns_ready_s` (для `dns` — от конца паузы
    до восстановления реплик, для `zone` — от остановки узла до появления
-   `E2E_DNS_COREDNS_REPLICAS` готовых реплик вне остановленного узла). В
-   артефакт ячейки (`dns-{outage}-{plain|nodelocal}[-rN].json`: например,
+   `E2E_DNS_COREDNS_REPLICAS` готовых реплик вне остановленного узла).
+   Для прямого опроса считаются `t_pod_last_answer` (конец последнего
+   успешного ответа до удаления endpoint), `t_pod_first_timeout` (первый
+   неуспешный прямой отсчёт после него, таймаут или `error read_rc=1`),
+   `unresponsive_in_endpoints_s = t_endpoint_removed_s - t_pod_last_answer` и
+   `unresponsive_error_s = интервал + таймаут` (0,7 с). В артефакт ячейки
+   (`dns-{outage}-{plain|nodelocal}[-rN].json`: например,
    `dns-dns-plain.json` или `dns-zone-nodelocal-r2.json`) пишутся сырые
    отсчёты каждой попытки пробы (`raw_samples`): время, под, этапы
    `sentinel`/`getent`, команда,
    ответ, латентность и ошибка, а также снимки Sentinel во время ячейки,
-   `resolv.conf`, размещение и backend-адреса Cilium. Для
+   `resolv.conf`, размещение и backend-адреса Cilium. Для `zone` в артефакт
+   дополнительно пишутся `stopped_core_dns` (под, IP, узел и зона
+   остановленной реплики), `direct_probe` (под, узел, зона и контейнер
+   откуда шёл опрос, его `resolv.conf`, цель, интервал, таймаут, счётчики
+   `samples`/`timeouts`/`errors`, `raw_samples` и `raw_output`), времена
+   `t_stop_call_start`/`t_stop_call_end`, `t_pod_last_answer`,
+   `t_pod_first_timeout`, `t_endpoint_removed_s`,
+   `t_endpoint_removed_not_ready_s`, `unresponsive_in_endpoints_s`,
+   `t_node_not_ready_s`, `t_node_unreachable_s` и `node_transitions`. Для
    NodeLocal DNSCache через API proxy снимаются метрики порта 9253: TTL из
    Corefile (`node_local_ttl_s`, `node_local_denial_ttl_s` в ячейке) и прирост
    `coredns_cache_requests_total` / `coredns_cache_misses_total` /
@@ -393,6 +421,32 @@ NodeLocal: оба режима меряют путь через CoreDNS и да�
 `node.kubernetes.io/unreachable`; сценарий теперь проверяет и убирает их сам
 (шаг 8), чтобы следующие ячейки не зависели от ручной чистки.
 
+Прямой замер issue #198 (2026-12-25, `E2E_DNS_STOP_NODE=rc1a-redis-ejel`,
+`E2E_DNS_REPEATS=5`, только `zone` plain для `redis-cloudpirates`, 5
+артефактов в `20261225-issue198-zone-5`) измерил жизнь неотвечающего IP в
+Endpoints. Под CoreDNS на `rc1a-redis-ejel` опрашивался напрямую по IP каждые
+0,2 с с таймаутом 0,5 с из пода `redis-cloudpirates-1` на `rc1f-redis-aqit`
+(«погрешность 0,7 с»); `resolv.conf` во всех ячейках — `nameserver 10.96.0.2`.
+Под перестал отвечать через 8,6–15,2 с после начала вызова stop, а IP исчез из
+`addresses` через 161,8–309,3 с от начала stop: `unresponsive_in_endpoints_s`
+(`t_endpoint_removed_s - t_pod_last_answer`) 148,7–297,4 с, в `notReadyAddresses`
+адрес не появлялся ни разу (`endpoints_not_ready_seen=false`,
+`t_endpoint_removed_not_ready_s=null`). Вызов `yc compute instance stop` занял
+28,5–33,7 с, поэтому прежние 154,8–311,2 с от `triggered` включали 8,6–15,2 с
+ответа пода и не были временем жизни неотвечающего IP. Узел проходил
+`Ready=False`/`KubeletNotReady` через 3,5–7,8 с, taint
+`node.cloudprovider.kubernetes.io/shutdown` через 20,5–30,3 с и
+`Ready=Unknown`/`NodeStatusUnknown` через 63,9–66,5 с; в r1, r3 и r5 адрес
+убирался через 300,7–302,2 с после `Ready=False` (около 300 с toleration по
+умолчанию), в r2 и r4 — на 161,8 и 162,5 с, одновременно с ранним возвратом
+узла в `Ready`; `t_coredns_ready_s` определён в r1, r3, r5 (337,9–343,5 с), в
+r2 и r4 реплика на вернувшемся узле снова стала готовой. Эта цепочка
+`True -> False -> Unknown` при сохранении IP в `addresses` прямо совпадает с
+kubernetes/kubernetes#112733 (открыт, `triage accepted`) и более ранним #109998
+того же механизма, упомянутым в обсуждении #112733; на исправление #112733
+открыты PR #140197 и #141089, оба не смержены. Полная таблица пяти повторов и
+разбор issue — в README, раздел «DNS-матрица».
+
 **Почему окно `zone` периодически длинное или короткое.** Это не
 воспроизводимый эффект NodeLocal, а смесь двух исходов одного механизма.
 Остановленный узел уносит одну из трёх реплик CoreDNS, но её IP остаётся в
@@ -448,11 +502,21 @@ RTO; его нельзя сравнивать между ячейками как
     "node_local_dns": false, "killed_zone": "a", "killed_node": "node-a-1",
     "outage": "zone", "repeat": 1, "valid": true,
     "node_local_ttl_s": 30, "node_local_denial_ttl_s": 5,
+    "t_stop_call_start": 0.0, "t_stop_call_end": 30.0,
+    "stop_call_duration_s": 30.0,
+    "t_pod_last_answer": 5.0, "t_pod_first_timeout": 5.7,
+    "unresponsive_in_endpoints_s": 37.5, "unresponsive_error_s": 0.7,
+    "t_endpoint_removed_s": 42.5,
+    "t_endpoint_removed_not_ready_s": null,
+    "endpoints_not_ready_seen": false,
+    "t_node_not_ready_s": 7.5, "t_node_unreachable_s": 64.0,
+    "node_transitions": [], "stopped_core_dns": [], "direct_probe": {},
     "placement": {"core_dns": [], "variants": {}},
     "variants": {
       "redis-cloudpirates": {"dns_window_s": 95, "dns_quorum_min": 1,
                              "t_switch_s": 1.0, "t_first_write_s": null,
                              "t_endpoint_removed_s": 42.5,
+                             "t_endpoint_removed_not_ready_s": null,
                              "t_coredns_ready_s": 63.0,
                              "node_local_requests": 4,
                              "node_local_misses": 12,

@@ -40,14 +40,18 @@ from lab.dns import (
     KUBE_SYSTEM,
     CommandProbe,
     CoreDns,
+    DirectDnsTarget,
+    DirectDnsWatch,
     EndpointsWatch,
     NodeLocalDns,
+    NodeWatch,
     ProbeAttempt,
     ProbeCall,
     ProbeSample,
     ProbeStage,
     QuorumWatch,
     first_change,
+    last_answer_and_first_timeout,
     outage_window,
     select_stop_node,
 )
@@ -93,6 +97,10 @@ STOP_ZONE = os.environ.get("E2E_DNS_ZONE", "").strip() or None
 REPEATS = max(1, env_int("E2E_DNS_REPEATS", 1))
 ENDPOINTS_INTERVAL_S = env_float("E2E_DNS_ENDPOINTS_INTERVAL_S", 0.5)
 COREDNS_READY_TIMEOUT_S = env_float("E2E_DNS_COREDNS_READY_TIMEOUT_S", 600.0)
+# Прямой опрос пода CoreDNS по его IP мимо сервиса kube-dns (issue #198).
+DIRECT_DNS_TIMEOUT_S = env_float("E2E_DNS_DIRECT_TIMEOUT_S", 0.5)
+DIRECT_DNS_INTERVAL_S = env_float("E2E_DNS_DIRECT_INTERVAL_S", 0.2)
+NODE_WATCH_INTERVAL_S = env_float("E2E_DNS_NODE_WATCH_INTERVAL_S", 1.0)
 
 
 def _measured_variants(kube: Kube) -> list[Variant]:
@@ -531,6 +539,53 @@ def _serialize_sample(sample: ProbeSample, triggered: float) -> dict:
     return entry
 
 
+def _serialize_direct_sample(sample, triggered: float) -> dict:
+    entry: dict = {
+        "at": round(sample.at, 3),
+        "t_s": round(sample.at - triggered, 3),
+        "t_end_s": round(sample.finished_at - triggered, 3),
+        "ip": sample.ip,
+        "ok": sample.ok,
+        "status": sample.status,
+        "latency_s": sample.latency_s,
+    }
+    if sample.error is not None:
+        entry["error"] = sample.error
+    return entry
+
+
+def _serialize_node_transitions(samples, triggered: float) -> list[dict]:
+    return [
+        {
+            "at": round(sample.at, 3),
+            "t_s": round(sample.at - triggered, 3),
+            "ready_status": sample.ready_status,
+            "ready_reason": sample.ready_reason,
+            "taints": list(sample.taints),
+            "unschedulable": sample.unschedulable,
+        }
+        for sample in samples
+    ]
+
+
+def _node_transition_times(transitions: list[dict], triggered: float) -> tuple[float | None, float | None]:
+    not_ready: float | None = None
+    unreachable: float | None = None
+    for entry in transitions:
+        if entry["at"] < triggered:
+            continue
+        if not_ready is None and entry["ready_status"] != "True":
+            not_ready = entry["t_s"]
+        if unreachable is None and (
+            entry.get("ready_reason") == "NodeStatusUnknown"
+            or "node.kubernetes.io/unreachable" in entry.get("taints", [])
+        ):
+            unreachable = entry["t_s"]
+        if not_ready is not None and unreachable is not None:
+            break
+    return not_ready, unreachable
+
+
 def _failure_bounds(samples: list[ProbeSample], triggered: float) -> tuple[float | None, float | None]:
     failed = next((sample for sample in samples if not sample.ok), None)
     if failed is None:
@@ -679,7 +734,23 @@ def _run_cell(
     cilium_before: dict = {}
     cilium_after: dict = {}
     endpoints: EndpointsWatch | None = None
+    direct: DirectDnsWatch | None = None
+    node_watch: NodeWatch | None = None
     endpoint_removed_s: float | None = None
+    endpoint_removed_not_ready_s: float | None = None
+    stop_info: dict = {}
+    stopped_coredns: list[dict] = []
+    direct_meta: dict = {}
+    direct_result: dict = {}
+    node_transitions: list[dict] = []
+    t_stop_call_end: float | None = None
+    stop_call_duration_s: float | None = None
+    t_pod_last_answer: float | None = None
+    t_pod_first_timeout: float | None = None
+    unresponsive_in_endpoints_s: float | None = None
+    unresponsive_error_s: float | None = None
+    t_node_not_ready_s: float | None = None
+    t_node_unreachable_s: float | None = None
     coredns_ready_s: float | None = None
     nodelocal_ttl = {"ttl_s": None, "denial_ttl_s": None}
     nodelocal_before: dict[str, dict[str, float]] = {}
@@ -748,6 +819,65 @@ def _run_cell(
         cilium_needles = ["10.96.0.2", *[pod.ip for pod in coredns.pods() if pod.ip]]
         cilium_before = _cilium_snapshot(kube, cilium_needles)
         placement = _placement_snapshot(kube, coredns, variants, probe_pods)
+        if outage == "zone" and stopped_node:
+            entries = placement.get("core_dns") or []
+            stopped_coredns = [
+                dict(entry)
+                for entry in entries
+                if entry.get("node") == stopped_node and entry.get("ip")
+            ]
+            if not stopped_coredns:
+                raise LabError(
+                    f"на остановленном узле {stopped_node} нет пода CoreDNS с IP: "
+                    "прямой опрос по IP не построить"
+                )
+            variant = variants[0]
+            targets_for_variant = variant_targets[variant.name]
+            pods_meta = {pod.name: pod for pod in variant.sentinel_pods()}
+            probe_pod = next(
+                (
+                    name
+                    for name in probe_pods[variant.name]
+                    if name in targets_for_variant
+                    and name in pods_meta
+                    and pods_meta[name].node != stopped_node
+                ),
+                None,
+            )
+            if probe_pod is None:
+                raise LabError(
+                    "нет пробного пода redis-cloudpirates на другом узле "
+                    f"для прямого опроса CoreDNS ({stopped_node})"
+                )
+            probe_pod_info = pods_meta[probe_pod]
+            direct = DirectDnsWatch(
+                variant.kube,
+                pod=probe_pod,
+                container=targets_for_variant[probe_pod].container,
+                targets=[
+                    DirectDnsTarget(
+                        pod=entry["pod"],
+                        ip=entry["ip"],
+                        node=entry.get("node", ""),
+                        zone=entry.get("zone", ""),
+                    )
+                    for entry in stopped_coredns
+                ],
+                timeout_s=DIRECT_DNS_TIMEOUT_S,
+                interval_s=DIRECT_DNS_INTERVAL_S,
+            )
+            direct_meta = {
+                "probe_pod": probe_pod,
+                "probe_node": probe_pod_info.node,
+                "probe_zone": zones.get(probe_pod_info.node, ""),
+                "probe_container": targets_for_variant[probe_pod].container,
+                "probe_resolv_conf": resolv_conf[variant.name].get(probe_pod),
+                "query_name": "kubernetes.default.svc.cluster.local",
+                "query_port": 53,
+                "interval_s": DIRECT_DNS_INTERVAL_S,
+                "timeout_s": DIRECT_DNS_TIMEOUT_S,
+                "targets": [dict(entry) for entry in stopped_coredns],
+            }
         coredns_before = coredns.metrics_by_pod()
         if node_local_dns:
             nodelocal_ttl = node_local.corefile_ttl()
@@ -774,6 +904,11 @@ def _run_cell(
 
         endpoints = EndpointsWatch(kube, interval_s=ENDPOINTS_INTERVAL_S)
         endpoints.start()
+        if outage == "zone" and stopped_node:
+            node_watch = NodeWatch(kube, stopped_node, interval_s=NODE_WATCH_INTERVAL_S)
+            node_watch.start()
+        if direct is not None:
+            direct.start()
 
         if outage == "dns":
             target_ips = _coredns_target_ips(coredns)
@@ -793,8 +928,10 @@ def _run_cell(
             )
         else:
             target_ips = _coredns_target_ips(coredns, stopped_node)
-            triggered = time.monotonic()
-            stop_node(stopped_node)
+            stop_info = stop_node(stopped_node)
+            triggered = stop_info["started"]
+            t_stop_call_end = round(stop_info["finished"] - triggered, 3)
+            stop_call_duration_s = round(stop_info["duration_s"], 3)
             coredns_ready_s = _wait_coredns_ready_after(
                 coredns,
                 stopped_node,
@@ -805,6 +942,10 @@ def _run_cell(
             recovered = _wait_outage_and_recovery(
                 probes, timeout_s=NODE_TIMEOUT_S, quiet_after_s=QUIET_AFTER_S
             )
+            if direct is not None:
+                direct.stop()
+            if node_watch is not None:
+                node_watch.stop()
             start_node(stopped_node)
             _wait_node_up(kube, stopped_node)
             cleanup["after_return"] = cleanup_after_node_return(kube, stopped_node)
@@ -813,6 +954,51 @@ def _run_cell(
 
         endpoints.stop()
         endpoint_removed_s = endpoints.removal_after(triggered, target_ips)
+        endpoint_removed_not_ready_s = endpoints.removal_after(
+            triggered, target_ips, field="notReadyAddresses"
+        )
+        if direct is not None:
+            samples = direct.snapshot()
+            cutoff = (
+                triggered + endpoint_removed_s
+                if endpoint_removed_s is not None
+                else None
+            )
+            last_ok, first_timeout = last_answer_and_first_timeout(
+                samples, since=triggered, until=cutoff
+            )
+            if last_ok is not None:
+                t_pod_last_answer = round(last_ok.finished_at - triggered, 3)
+            if first_timeout is not None:
+                t_pod_first_timeout = round(first_timeout.finished_at - triggered, 3)
+            unresponsive_error_s = round(
+                DIRECT_DNS_INTERVAL_S + DIRECT_DNS_TIMEOUT_S, 3
+            )
+            if endpoint_removed_s is not None and t_pod_last_answer is not None:
+                unresponsive_in_endpoints_s = round(
+                    endpoint_removed_s - t_pod_last_answer, 1
+                )
+            direct_result = {
+                **direct_meta,
+                "samples": len(samples),
+                "timeouts": sum(1 for sample in samples if sample.status == "timeout"),
+                "errors": sum(1 for sample in samples if sample.status == "error"),
+                "t_pod_last_answer": t_pod_last_answer,
+                "t_pod_first_timeout": t_pod_first_timeout,
+                "unresponsive_in_endpoints_s": unresponsive_in_endpoints_s,
+                "unresponsive_error_s": unresponsive_error_s,
+                "raw_samples": [
+                    _serialize_direct_sample(sample, triggered) for sample in samples
+                ],
+                "raw_output": list(direct.raw_lines),
+            }
+        if node_watch is not None:
+            node_transitions = _serialize_node_transitions(
+                node_watch.transitions(), triggered
+            )
+            t_node_not_ready_s, t_node_unreachable_s = _node_transition_times(
+                node_transitions, triggered
+            )
         if node_local_dns:
             nodelocal_after = node_local.metrics_by_pod()
         nodelocal_misses = (
@@ -871,7 +1057,17 @@ def _run_cell(
                 dns_quorum_min=quorum_min,
                 t_switch_s=switch,
                 t_endpoint_removed_s=endpoint_removed_s,
+                t_endpoint_removed_not_ready_s=endpoint_removed_not_ready_s,
                 t_coredns_ready_s=coredns_ready_s,
+                t_stop_call_start=0.0 if outage == "zone" else None,
+                t_stop_call_end=t_stop_call_end,
+                stop_call_duration_s=stop_call_duration_s,
+                t_pod_last_answer=t_pod_last_answer,
+                t_pod_first_timeout=t_pod_first_timeout,
+                unresponsive_in_endpoints_s=unresponsive_in_endpoints_s,
+                unresponsive_error_s=unresponsive_error_s,
+                t_node_not_ready_s=t_node_not_ready_s,
+                t_node_unreachable_s=t_node_unreachable_s,
                 node_local_misses=nodelocal_misses,
                 node_local_hits=nodelocal_hits,
                 samples=len(probe.samples),
@@ -917,7 +1113,31 @@ def _run_cell(
                 "killed_node": stopped_node,
                 "killed_zone": _zone(kube, stopped_node),
                 "repeat": repeat,
+                "t_stop_call_start": 0.0 if outage == "zone" else None,
+                "t_stop_call_end": t_stop_call_end,
+                "stop_call_duration_s": stop_call_duration_s,
+                "t_stop_call": {
+                    "instance_id": stop_info.get("instance_id"),
+                    "status_before": stop_info.get("status_before"),
+                    "called": stop_info.get("called"),
+                    "duration_s": stop_info.get("duration_s"),
+                }
+                if stop_info
+                else None,
+                "t_pod_last_answer": t_pod_last_answer,
+                "t_pod_first_timeout": t_pod_first_timeout,
+                "direct_probe_interval_s": DIRECT_DNS_INTERVAL_S if direct else None,
+                "direct_probe_timeout_s": DIRECT_DNS_TIMEOUT_S if direct else None,
+                "unresponsive_in_endpoints_s": unresponsive_in_endpoints_s,
+                "unresponsive_error_s": unresponsive_error_s,
                 "t_endpoint_removed_s": endpoint_removed_s,
+                "t_endpoint_removed_not_ready_s": endpoint_removed_not_ready_s,
+                "endpoints_not_ready_seen": endpoints.not_ready_seen(target_ips),
+                "t_node_not_ready_s": t_node_not_ready_s,
+                "t_node_unreachable_s": t_node_unreachable_s,
+                "node_transitions": node_transitions,
+                "stopped_core_dns": stopped_coredns,
+                "direct_probe": direct_result,
                 "t_coredns_ready_s": coredns_ready_s,
                 "endpoint_ips": target_ips,
                 "node_local_ttl_s": nodelocal_ttl["ttl_s"],
@@ -939,6 +1159,10 @@ def _run_cell(
             }
         )
     finally:
+        if direct is not None:
+            direct.stop()
+        if node_watch is not None:
+            node_watch.stop()
         if endpoints is not None:
             endpoints.stop()
         for watch in watches.values():

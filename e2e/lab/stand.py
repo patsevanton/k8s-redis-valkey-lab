@@ -99,8 +99,8 @@ def instance_id_and_status(name: str) -> tuple[str, str]:
     return payload["id"], payload.get("status", "")
 
 
-def stop_node(name: str) -> None:
-    """Погасить узел через `yc compute instance stop`.
+def stop_node(name: str) -> dict:
+    """Погасить узел через `yc compute instance stop` и вернуть метки вызова.
 
     Имя узла Kubernetes в managed-кластере совпадает с именем инстанса;
     если оно не совпало, `yc` вернёт ошибку и сценарий упадёт, а не измерит
@@ -113,15 +113,38 @@ def stop_node(name: str) -> None:
     Поэтому инстанс гасится напрямую, а группа через несколько минут сама
     возвращает его в RUNNING — это и есть поведение платформы, которое
     сценарий измеряет.
+
+    Возвращаются монотонные метки начала и конца именно вызова `stop`
+    (`started`, `finished`): по ним сценарий считает длительность остановки
+    ВМ и время от начала вызова до удаления endpoint. Проверка статуса до
+    вызова в длительность не входит.
     """
 
     instance_id, status = instance_id_and_status(name)
     if status == "STOPPED":
-        return
+        now = time.monotonic()
+        return {
+            "instance_id": instance_id,
+            "status_before": status,
+            "called": False,
+            "started": now,
+            "finished": now,
+            "duration_s": 0.0,
+        }
+    started = time.monotonic()
     run_command(
         ["yc", "compute", "instance", "stop", "--id", instance_id],
         timeout=NODE_COMMAND_TIMEOUT_S,
     )
+    finished = time.monotonic()
+    return {
+        "instance_id": instance_id,
+        "status_before": status,
+        "called": True,
+        "started": started,
+        "finished": finished,
+        "duration_s": round(finished - started, 3),
+    }
 
 
 def start_node(name: str) -> None:

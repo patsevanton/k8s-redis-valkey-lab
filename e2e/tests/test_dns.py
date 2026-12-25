@@ -17,11 +17,16 @@ import pytest
 from lab.dns import (
     AUTOSCALER_DEPLOYMENT,
     CoreDns,
+    DirectDnsSample,
     EndpointSample,
     EndpointsWatch,
     NodeLocalDns,
     ProbeSample,
     ProbeStage,
+    direct_probe_script,
+    dns_query_packet,
+    last_answer_and_first_timeout,
+    parse_direct_probe_line,
     select_stop_node,
 )
 from lab.models import LabError, Pod
@@ -502,31 +507,106 @@ def test_select_stop_node_prefers_zone_node_with_coredns() -> None:
 
 
 class FakeEndpointsKube:
-    def __init__(self, ips: list[str]) -> None:
+    def __init__(
+        self, ips: list[str], *, not_ready: list[str] | None = None
+    ) -> None:
         self.ips = ips
+        self.not_ready = list(not_ready or [])
 
     def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
         assert kind == "endpoints" and name == "kube-dns" and namespace == "kube-system"
         return {
             "subsets": [
-                {"addresses": [{"ip": ip} for ip in self.ips]},
+                {
+                    "addresses": [{"ip": ip} for ip in self.ips],
+                    "notReadyAddresses": [{"ip": ip} for ip in self.not_ready],
+                },
             ]
         }
 
 
 def test_endpoints_watch_reads_and_finds_removal() -> None:
     watch = EndpointsWatch(FakeEndpointsKube(["10.0.0.1", "10.0.0.2"]))
-    assert watch._read() == ("10.0.0.1", "10.0.0.2")
+    assert watch._read() == (("10.0.0.1", "10.0.0.2"), ())
 
     watch.samples = [
-        EndpointSample(at=10.0, ips=("10.0.0.1", "10.0.0.2")),
-        EndpointSample(at=11.0, ips=("10.0.0.1",)),
-        EndpointSample(at=12.0, ips=("10.0.0.1",)),
+        EndpointSample(
+            at=10.0,
+            addresses=("10.0.0.1", "10.0.0.2"),
+            not_ready_addresses=("10.0.0.2",),
+        ),
+        EndpointSample(
+            at=11.0,
+            addresses=("10.0.0.1",),
+            not_ready_addresses=("10.0.0.2",),
+        ),
+        EndpointSample(
+            at=12.0,
+            addresses=("10.0.0.1",),
+            not_ready_addresses=("10.0.0.2",),
+        ),
+        EndpointSample(at=13.0, addresses=("10.0.0.1",), not_ready_addresses=()),
     ]
     assert watch.removal_after(9.5, ["10.0.0.2"]) == 1.5
     assert watch.removal_after(11.5, ["10.0.0.2"]) == 0.5
     assert watch.removal_after(9.5, ["10.0.0.9"]) == 0.5
     assert watch.removal_after(9.5, []) is None
+    assert watch.removal_after(9.5, ["10.0.0.2"], field="notReadyAddresses") == 3.5
+    assert watch.removal_after(9.5, ["10.0.0.9"], field="notReadyAddresses") is None
+    assert watch.not_ready_seen(["10.0.0.2"]) is True
+    assert watch.not_ready_seen(["10.0.0.9"]) is False
+
+
+def test_direct_probe_packet_and_script() -> None:
+    packet = dns_query_packet()
+    assert packet[:12] == bytes.fromhex("4c4101000001000000000000")
+    assert b"kubernetes" in packet and b"cluster" in packet
+
+    script = direct_probe_script(["10.0.0.7"], timeout_s=0.5, interval_s=0.2)
+    assert "/dev/udp/$ip/53" in script
+    assert "read -r -n 1 -t 0.5" in script
+    assert "read -r -t 0.05 stop_line" in script
+    assert "stop_rc=$?" in script
+    assert "{ exec 3<&-; } 2>/dev/null" in script
+    assert "sleep 0.15" in script
+    assert "for ip in 10.0.0.7" in script
+
+
+def test_direct_probe_line_parser() -> None:
+    assert parse_direct_probe_line("10.0.0.7 ok 1 ") == ("10.0.0.7", "ok", 1, None)
+    assert parse_direct_probe_line("10.0.0.7 timeout 501 timeout") == (
+        "10.0.0.7",
+        "timeout",
+        501,
+        "timeout",
+    )
+    assert parse_direct_probe_line("10.0.0.7 error 2 read_rc=1") == (
+        "10.0.0.7",
+        "error",
+        2,
+        "read_rc=1",
+    )
+    assert parse_direct_probe_line("bash: line 1: ...") is None
+
+
+def test_last_answer_and_first_timeout() -> None:
+    def sample(at: float, ok: bool) -> DirectDnsSample:
+        return DirectDnsSample(
+            at=at,
+            finished_at=at + 0.001,
+            ip="10.0.0.7",
+            ok=ok,
+            status="ok" if ok else "timeout",
+            latency_s=0.001,
+            error=None if ok else "timeout",
+        )
+
+    samples = [sample(9.0, True), sample(10.0, True), sample(10.2, False), sample(20.0, True)]
+    last_ok, timeout = last_answer_and_first_timeout(samples, since=9.5, until=15.0)
+    assert last_ok is not None and last_ok.ok
+    assert last_ok.finished_at == 10.001
+    assert timeout is not None and timeout.status == "timeout"
+    assert timeout.finished_at == pytest.approx(10.201)
 
 
 class FakeNodeLocalMetricsKube:
