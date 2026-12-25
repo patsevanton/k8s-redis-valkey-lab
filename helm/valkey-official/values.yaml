@@ -105,14 +105,10 @@ metrics:
   exporter:
     image:
       tag: "v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
-  # PodMonitor чарта — единственный источник скрейпа: один endpoint на порт
-  # metrics (путь по умолчанию /metrics), interval 30s, селектор выбирает
-  # только поды данных (Sentinel с name: valkey-sentinel не выбирается).
-  # namespaceSelector.matchNames указывает namespace релиза, поэтому у копии
-  # в <namespace>-b свой PodMonitor в своём namespace и она тоже скрейпится.
-  # VM-оператор конвертирует PodMonitor в VMPodScrape в namespace релиза,
-  # поэтому собственного VMPodScrape valkey-official в
-  # monitoring/redis-scrapes.yaml нет.
+  # PodMonitor чарта — единственный источник скрейпа: /metrics на порт metrics
+  # (interval 30s), только поды данных (Sentinel с name: valkey-sentinel не
+  # выбирается), namespaceSelector.matchNames своего namespace; у копий a и b
+  # свои PodMonitor. VM-оператор конвертирует его в VMPodScrape.
   podMonitor:
     enabled: true
 

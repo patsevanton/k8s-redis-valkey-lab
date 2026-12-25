@@ -43,13 +43,10 @@ metrics:
   exporter:
     image:
       tag: "v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
-  # PodMonitor чарта — единственный источник скрейпа: один endpoint /metrics
-  # на порт exporter, селектор выбирает только поды данных этого релиза
-  # (у Sentinel нет exporter). Без namespaceSelector PodMonitor скрейпит поды
-  # своего namespace, поэтому у копий в <namespace>-a и -b свои PodMonitor.
-  # VM-оператор конвертирует его в VMPodScrape в namespace релиза, поэтому
-  # собственного VMPodScrape redis-groundhog2k в monitoring/redis-scrapes.yaml
-  # нет. ServiceMonitor не включаем: он дал бы второй скрейп тех же подов.
+  # PodMonitor чарта — единственный источник скрейпа: /metrics на порт
+  # exporter, только поды данных (у Sentinel нет exporter), в namespace релиза;
+  # у копий <namespace>-a и -b свои PodMonitor. VM-оператор конвертирует его
+  # в VMPodScrape. ServiceMonitor не включаем: он дал бы второй скрейп.
   serviceMonitor:
     enabled: false
   podMonitor:
