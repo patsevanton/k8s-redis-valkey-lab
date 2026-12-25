@@ -255,7 +255,7 @@ metrics:
   image:
     tag: "v1.100.0-alpine@sha256:a6fbd5a676ba44e02261aec7796a8e3a8ac53868204133cbaf6d475bac73be77"
     pullPolicy: IfNotPresent
-  # PodMonitor чарта (появился в 0.42.10) не включаем: он рендерит два endpoint
+  # PodMonitor чарта не включаем: он рендерит два endpoint
   # на тот же порт metrics — /metrics для Redis и /scrape для Sentinel, — и
   # каждый даёт свою серию redis_up на под. Используем VMPodScrape в
   # monitoring/redis-scrapes.yaml.
@@ -266,8 +266,7 @@ metrics:
 # текущего мастера — в виде DNS-имён headless-сервиса, а не IP.
 # Сам Sentinel запрашивает IP-адреса по этим DNS-именам — при каждом
 # подключении и переподключении к мастеру, репликам и другим Sentinel, а также
-# при периодической сверке адресов. То есть DNS-запросы идут постоянно, а не
-# один раз при старте; обращения клиентов к Sentinel тут ни при чём.
+# при периодической сверке адресов. То есть DNS-запросы идут постоянно.
 #
 # При остановке k8s ноды IP неотвечающего пода CoreDNS числится в Endpoints
 # сервиса kube-dns, Cilium в strict-режиме выбирает backend на каждый новый
@@ -577,8 +576,6 @@ spec:
 
 Установка VictoriaMetrics K8s Stack, Traefik, Grafana, скрейпов и дашборда — в [docs/monitoring.md](docs/monitoring.md).
 
-Скрейп с подов у каждого варианта один. Groundhog2k рендерит один endpoint `/metrics` на порт `exporter` и селектор только подов данных, Valkey — один endpoint на порт `metrics` (`interval: 30s`), селектор только подов данных и `namespaceSelector.matchNames` своего namespace. `metadata.namespace` в шаблонах нет, поэтому у копий в `<namespace>-a` и `<namespace>-b` свои `PodMonitor` в своих namespace и обе копии скрейпятся. В CloudPirates 0.42.11 `metrics.podMonitor` выключен: с включённым чарт рендерит два endpoint на порт `metrics` — `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel, — и каждый под получает две серии `redis_up`. У valkey-operator своего `PodMonitor` нет (issue [#893](https://github.com/valkey-io/valkey-operator/issues/893)). Поэтому в `monitoring/redis-scrapes.yaml` остались только `VMPodScrape` `redis-cloudpirates` и `valkey-operator` с `namespaceSelector.any: true`; `ServiceMonitor` чартов выключен. С дефолтным VM-оператором выключение `metrics.podMonitor` оставляет сконвертированный `VMPodScrape` без `ownerReferences`, и он продолжает скрейпить; в `helm/victoriametrics/values.yaml` включён `victoria-metrics-operator.operator.enable_converter_ownership: true`, и на стенде проверено, что после удаления `PodMonitor` `VMPodScrape` исчезает сборщиком мусора через \~2 с (подробности — в [docs/monitoring.md](docs/monitoring.md)).
-
 ## Chaos Mesh
 
 Для потери связи между зонами при живых узлах и kubelet — используется [Chaos Mesh](https://github.com/chaos-mesh/chaos-mesh) 2.8.10. Он не входит в сравнение вариантов: controller-manager и `chaos-daemon` добавляют поды и память на узлах, поэтому он запускается после замеров производительности.
@@ -664,7 +661,7 @@ kubectl get pods -n redis-valkey-lab -w
 
 Проверяются выборы мастера Sentinel или кластером, переподключение клиента и RPO; потеря узла и диска не проверяется.
 
-**Замер (2026-12-21).** Подтверждение записи в e2e идёт через `WAIT N`, где N — число реплик варианта
+Подтверждение записи в e2e идёт через `WAIT N`, где N — число реплик варианта
 (2 у Sentinel-схем, 1 у кластерной схемы). Поэтому `t_first_write` в таблице — это
 время до первой подтверждённой записи после обрыва соединения, и оно больше
 ручных замеров, где запись подтверждалась одним клиентом: writer ждёт, пока
@@ -681,7 +678,7 @@ kubectl get pods -n redis-valkey-lab -w
 
 До отказа непрерывно писать ключи с монотонным счётчиком, после — проверить максимальный ключ. При `appendfsync everysec` допустима потеря примерно до секунды записей; сравните Redis и Valkey на одинаковой нагрузке.
 
-**Замер (2026-12-21).** Подтверждённых записей не теряет ни один вариант:
+Подтверждённых записей не теряет ни один вариант:
 
 | Вариант              | Потеря подтверждённых |
 | -------------------- | --------------------- |
