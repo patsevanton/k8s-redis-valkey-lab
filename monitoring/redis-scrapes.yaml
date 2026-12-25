@@ -1,40 +1,28 @@
 # Скрейпы redis_exporter для VictoriaMetrics.
 #
+# Здесь только те варианты, у которых нет пригодного PodMonitor чарта:
+#   redis-cloudpirates — PodMonitor чарта рендерит два endpoint на порт metrics:
+#     /metrics для Redis и /scrape для Sentinel, то есть две серии redis_up на
+#     под; наш VMPodScrape даёт одну;
+#   valkey-operator — оператор своего PodMonitor не создаёт (issue #893).
+# У redis-groundhog2k и valkey-official скрейп задаёт PodMonitor чарта в
+# namespace релиза; VM-оператор конвертирует его в VMPodScrape.
+#
 # VMPodScrape лежат в namespace vmks вместе со стеком, а VMAgent выбирает CR
 # по всему кластеру. namespaceSelector берёт поды во всех namespace (any: true):
 # копии варианта в <namespace>-a и <namespace>-b — это разные поды, и каждая
-# даёт отдельные серии, различающиеся лейблами namespace и pod. Список
-# matchNames терял бы вторую копию; дублей одной и той же серии при этом нет,
-# потому что дедупликация идёт по полному набору лейблов.
+# даёт отдельные серии, различающиеся лейблами namespace и pod. Дублей одной
+# и той же серии при этом нет, потому что дедупликация идёт по полному набору
+# лейблов.
 #
-# Снимаем по подам, а не по сервисам: у четырёх вариантов разные имена сервисов
-# и портов (`exporter`, `http-metrics`, `metrics`), а контейнерный порт
+# Снимаем по подам, а не по сервисам: у вариантов разные имена сервисов и
+# портов (`exporter`, `http-metrics`, `metrics`), а контейнерный порт
 # redis_exporter везде 9121. VMPodScrape с portNumber не зависит от того, как
 # чарт назвал порт, и не ломается при смене имени Service.
 #
 # Селекторы совпадают с e2e/variants: один под данных на вариант, без подов
 # Sentinel (у них нет exporter).
 
-apiVersion: operator.victoriametrics.com/v1beta1
-kind: VMPodScrape
-metadata:
-  name: redis-groundhog2k
-  namespace: vmks
-spec:
-  namespaceSelector:
-    any: true
-  selector:
-    matchLabels:
-      app.kubernetes.io/instance: redis-groundhog2k
-      app.kubernetes.io/name: redis
-  podTargetLabels:
-    - app.kubernetes.io/instance
-  podMetricsEndpoints:
-    - portNumber: 9121
-      path: /metrics
-      interval: 30s
-      scrapeTimeout: 10s
----
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMPodScrape
 metadata:
@@ -47,28 +35,6 @@ spec:
     matchLabels:
       app.kubernetes.io/instance: redis-cloudpirates
       app.kubernetes.io/name: redis
-  podTargetLabels:
-    - app.kubernetes.io/instance
-  podMetricsEndpoints:
-    - portNumber: 9121
-      path: /metrics
-      interval: 30s
-      scrapeTimeout: 10s
----
-apiVersion: operator.victoriametrics.com/v1beta1
-kind: VMPodScrape
-metadata:
-  name: valkey-official
-  namespace: vmks
-spec:
-  namespaceSelector:
-    any: true
-  selector:
-    matchLabels:
-      app.kubernetes.io/instance: valkey-official
-      # Sentinel у официального чарта — отдельные поды с name: valkey-sentinel;
-      # exporter есть только у подов данных, поэтому name обязателен.
-      app.kubernetes.io/name: valkey
   podTargetLabels:
     - app.kubernetes.io/instance
   podMetricsEndpoints:

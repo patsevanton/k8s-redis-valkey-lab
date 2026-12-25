@@ -6,7 +6,9 @@
 #   kubectl apply -f monitoring/grafana-dashboard.yaml
 #
 # Панели строятся по метрикам redis_exporter, которые VMAgent забирает через
-# VMPodScrape из monitoring/redis-scrapes.yaml.
+# PodMonitor чартов groundhog2k и официального Valkey, сконвертированный
+# VM-оператором в VMPodScrape, и VMPodScrape из monitoring/redis-scrapes.yaml
+# для CloudPirates и valkey-operator.
 
 apiVersion: v1
 kind: ConfigMap

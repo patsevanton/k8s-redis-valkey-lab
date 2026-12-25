@@ -132,14 +132,58 @@ def test_pod_selector_matches_rendered_pods(renders: dict[str, str], name: str) 
 
 
 @pytest.mark.parametrize("name", list(HELM_VARIANTS))
-def test_charts_do_not_render_own_monitors(renders: dict[str, str], name: str) -> None:
-    """ServiceMonitor/PodMonitor не должны давать дубли нашего VMPodScrape."""
+def test_charts_do_not_render_service_monitor(renders: dict[str, str], name: str) -> None:
+    """ServiceMonitor дал бы второй скрейп тех же подов поверх PodMonitor/VMPodScrape."""
 
     kinds = {doc.get("kind") for doc in _docs(renders[name])}
-    assert not (kinds & {"ServiceMonitor", "PodMonitor"}), kinds & {
-        "ServiceMonitor",
-        "PodMonitor",
+    assert "ServiceMonitor" not in kinds
+
+
+@pytest.mark.parametrize("name", list(HELM_VARIANTS))
+def test_charts_render_at_most_one_pod_monitor(
+    renders: dict[str, str], name: str
+) -> None:
+    """PodMonitor чарта допустим только у вариантов без собственного VMPodScrape."""
+
+    monitors = [doc for doc in _docs(renders[name]) if doc.get("kind") == "PodMonitor"]
+    if name == "redis-cloudpirates":
+        assert monitors == []
+    else:
+        assert len(monitors) == 1
+
+
+def test_groundhog2k_pod_monitor_scrapes_only_data_pods(renders: dict[str, str]) -> None:
+    docs = _docs(renders["redis-groundhog2k"])
+    monitor = next(doc for doc in docs if doc.get("kind") == "PodMonitor")
+    spec = monitor["spec"]
+    endpoints = spec["podMetricsEndpoints"]
+    assert len(endpoints) == 1
+    assert endpoints[0]["port"] == "exporter"
+    assert endpoints[0]["path"] == "/metrics"
+    # Без namespaceSelector PodMonitor выбирает поды только своего namespace,
+    # поэтому у копии в <namespace>-b свой PodMonitor в своём namespace.
+    assert "namespaceSelector" not in spec
+    selector = spec["selector"]["matchLabels"]
+    assert selector == {
+        "app.kubernetes.io/name": "redis",
+        "app.kubernetes.io/instance": "redis-groundhog2k",
     }
+
+
+def test_valkey_official_pod_monitor_scrapes_only_data_pods(renders: dict[str, str]) -> None:
+    docs = _docs(renders["valkey-official"])
+    monitor = next(doc for doc in docs if doc.get("kind") == "PodMonitor")
+    spec = monitor["spec"]
+    endpoints = spec["podMetricsEndpoints"]
+    assert len(endpoints) == 1
+    assert endpoints[0]["port"] == "metrics"
+    assert endpoints[0]["interval"] == "30s"
+    selector = spec["selector"]["matchLabels"]
+    assert selector == {
+        "app.kubernetes.io/name": "valkey",
+        "app.kubernetes.io/instance": "valkey-official",
+    }
+    assert spec["namespaceSelector"] == {"matchNames": [SPECS["valkey-official"].namespace]}
 
 
 @pytest.mark.parametrize("name", list(OPERATOR_VARIANTS))
@@ -265,6 +309,34 @@ def test_two_copies_render_into_different_namespaces(name: str) -> None:
     )
 
 
+@pytest.mark.parametrize("name", ["redis-groundhog2k", "valkey-official"])
+def test_two_copies_render_own_pod_monitor_per_namespace(name: str) -> None:
+    """У каждой копии свой PodMonitor в своём namespace, иначе копия `b` теряется."""
+
+    if not helm_bin():
+        pytest.skip("helm не найден")
+    spec = SPECS[name]
+    chart = spec.chart
+    assert chart is not None
+    for copy in ("a", "b"):
+        namespace = f"{spec.namespace}-{copy}"
+        docs = _docs(render_chart(chart, spec.release, namespace, spec.values_file))
+        monitors = [doc for doc in docs if doc.get("kind") == "PodMonitor"]
+        assert len(monitors) == 1, f"{name}/{copy}: ожидался один PodMonitor"
+        monitor = monitors[0]
+        assert monitor["spec"]["selector"]["matchLabels"] == {
+            "app.kubernetes.io/name": "valkey" if name == "valkey-official" else "redis",
+            "app.kubernetes.io/instance": spec.release,
+        }
+        if name == "valkey-official":
+            # Оба чарта не пишут metadata.namespace в PodMonitor: Helm ставит
+            # его в namespace релиза. Valkey к тому же явно ограничивает
+            # matchNames этим namespace, чтобы не цеплять поды других копий.
+            assert monitor["spec"]["namespaceSelector"] == {"matchNames": [namespace]}
+        else:
+            # groundhog2k полагается на неявный namespace релиза: без
+            # namespaceSelector PodMonitor скрейпит поды только своего namespace.
+            assert "namespaceSelector" not in monitor["spec"]
 
 
 @pytest.mark.parametrize("name", list(OPERATOR_VARIANTS))

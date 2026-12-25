@@ -83,24 +83,25 @@ def test_cloudpirates_keeps_dns_tuning() -> None:
 
 
 def test_cloudpirates_uses_own_pod_scrape() -> None:
-    """PodMonitor чарта 0.42.11 не включаем: он дублирует скрейп и цепляет Sentinel."""
+    """PodMonitor чарта 0.42.11 не включаем: два endpoint дают две серии на под."""
 
     _, values = _values("redis-cloudpirates")
     assert values["metrics"]["podMonitor"]["enabled"] is False
 
 
-def test_groundhog2k_uses_own_pod_scrape() -> None:
-    """PodMonitor чарта 2.5.6 не включаем: VM-оператор даёт дубли и не чистит его след."""
+def test_groundhog2k_uses_chart_pod_monitor() -> None:
+    """PodMonitor чарта 2.5.6 — один endpoint; ServiceMonitor выключен."""
 
     _, values = _values("redis-groundhog2k")
-    assert values["metrics"]["podMonitor"]["enabled"] is False
+    assert values["metrics"]["podMonitor"]["enabled"] is True
+    assert values["metrics"]["serviceMonitor"]["enabled"] is False
 
 
-def test_valkey_official_uses_own_pod_scrape() -> None:
-    """PodMonitor чарта 1.1.1 не включаем: дубли, только свой namespace и след VM."""
+def test_valkey_official_uses_chart_pod_monitor() -> None:
+    """PodMonitor чарта 1.1.1 — один endpoint; Sentinel не выбирается."""
 
     _, values = _values("valkey-official")
-    assert values["metrics"]["podMonitor"]["enabled"] is False
+    assert values["metrics"]["podMonitor"]["enabled"] is True
 
 
 def test_valkey_official_sentinel_has_password() -> None:
@@ -198,9 +199,11 @@ def test_install_passes_values_file_to_helm(name: str) -> None:
 def test_redis_scrapes_cover_copies_in_any_namespace() -> None:
     """Вторая копия в <namespace>-b тоже скрейпится: серии различает namespace.
 
-    Фиксированный matchNames терял бы копию `b` из test_coexistence. any: true
-    выбирает поды по меткам в любом namespace, а дублей одной серии нет:
-    лейблы namespace и pod входят в набор лейблов серии.
+    Собственные VMPodScrape остаются только у вариантов без пригодного
+    PodMonitor чарта: CloudPirates (два endpoint дают две серии на под) и
+    valkey-operator (PodMonitor нет). any: true выбирает поды по меткам в
+    любом namespace, а дублей одной серии нет: лейблы namespace и pod входят в
+    набор лейблов серии.
     """
 
     docs = [
@@ -210,10 +213,38 @@ def test_redis_scrapes_cover_copies_in_any_namespace() -> None:
         )
         if isinstance(doc, dict)
     ]
-    assert len(docs) == 4
+    names = {doc["metadata"]["name"] for doc in docs}
+    assert names == {"redis-cloudpirates", "valkey-operator"}
     for doc in docs:
         selector = doc["spec"]["namespaceSelector"]
         assert selector == {"any": True}, f"{doc['metadata']['name']}: {selector}"
+
+
+@pytest.mark.parametrize("name", list(HELM_VARIANTS))
+def test_one_scrape_source_per_helm_variant(name: str) -> None:
+    """Нельзя одновременно держать PodMonitor чарта и собственный VMPodScrape."""
+
+    _, values = _values(name)
+    monitor = values["metrics"]["podMonitor"]["enabled"]
+    docs = [
+        doc
+        for doc in yaml.safe_load_all(
+            (REPO_ROOT / "monitoring" / "redis-scrapes.yaml").read_text(encoding="utf-8")
+        )
+        if isinstance(doc, dict)
+    ]
+    names = {doc["metadata"]["name"] for doc in docs}
+    assert (name in names) is not monitor, (
+        f"{name}: PodMonitor.enabled={monitor}, собственный VMPodScrape={name in names}"
+    )
+
+
+def test_vmks_converter_ownership_enabled() -> None:
+    """Выключение PodMonitor не должно оставлять сконвертированный VMPodScrape."""
+
+    values = _load(REPO_ROOT / "helm" / "victoriametrics" / "values.yaml")
+    operator = values["victoria-metrics-operator"]["operator"]
+    assert operator["enable_converter_ownership"] is True
 
 
 def test_dashboard_distinguishes_namespaces() -> None:
