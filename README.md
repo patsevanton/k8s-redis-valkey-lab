@@ -1595,6 +1595,11 @@ DNS. В замере 2026-12-21 с двумя репликами CoreDNS пос�
 
 - [#893](https://github.com/valkey-io/valkey-operator/issues/893) — оператор не создаёт `PodMonitor`/`ServiceMonitor` для сайдкара экспортёра при `exporter.enabled`. Открыт; в стенде скрейп с подов задан собственным `VMPodScrape`.
 
+**kubernetes/kubernetes**
+
+- [#112733](https://github.com/kubernetes/kubernetes/issues/112733) — `markPodsNotReady` не срабатывает при переходе узла `Ready=False -> Unknown`: поды остаются `Ready=True`, а IP неотвечающего пода CoreDNS остаётся в готовых `addresses` сервиса `kube-dns`. Открыт, `triage accepted`, `good first issue`; воспроизводит цепочку нашего замера issue [#198](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/198). На исправление открыты PR [#140197](https://github.com/kubernetes/kubernetes/pull/140197) и [#141089](https://github.com/kubernetes/kubernetes/pull/141089), оба не смержены.
+- [#109998](https://github.com/kubernetes/kubernetes/issues/109998) — endpoint не обновляется после shutdown узла: та же цепочка `True -> False -> Unknown`, которую `monitorNodeHealth` не обрабатывает для `False -> Unknown`. Открыт, `triage accepted`; более ранний issue того же механизма, в обсуждении #112733 назван исходным дубликатом.
+
 **patsevanton/k8s-redis-valkey-lab**
 
 - [#78](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/78) — воспроизведение дефекта OT-оператора на стенде, заменяет [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6): после отказа мастера пересозданный под не возвращается в кластер. На 0.28.1 не исправлено (релиз 2026-12-21 #1978 не затрагивает); логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978). Вариант выведен из стенда до появления upstream-исправления, повторить можно только после opt-in для `NODE_CONF_DIR`.
