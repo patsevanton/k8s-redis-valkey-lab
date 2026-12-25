@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import json
 import os
+import time
 
-from .cluster import run_command
+from .cluster import Kube, run_command
+from .models import LabError
 
 DESTRUCTIVE_ENV = "E2E_ALLOW_DESTRUCTIVE"
 DNS_MATRIX_ENV = "E2E_DNS_MATRIX"
@@ -24,6 +26,18 @@ DNS_MATRIX_ENV = "E2E_DNS_MATRIX"
 NODE_COMMAND_TIMEOUT_S = 600.0
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+# Taint-и, которые облачный и node-контроллеры оставляют на вернувшемся после
+# остановки узле. Пока они висят, новые поды CoreDNS, NodeLocal DNSCache и
+# вариантов на узел не садятся, и следующая ячейка меряет уже не ту
+# платформу.
+STALE_NODE_TAINTS = (
+    "node.cloudprovider.kubernetes.io/shutdown",
+    "node.kubernetes.io/unreachable",
+    "node.kubernetes.io/not-ready",
+)
+STALE_POD_CLEANUP_ATTEMPTS = 3
+STALE_POD_CLEANUP_INTERVAL_S = 2.0
 
 
 class StandError(RuntimeError):
@@ -125,3 +139,92 @@ def start_node(name: str) -> None:
         ["yc", "compute", "instance", "start", "--id", instance_id],
         timeout=NODE_COMMAND_TIMEOUT_S,
     )
+
+
+def cleanup_stale_pods(
+    kube: Kube,
+    *,
+    attempts: int = STALE_POD_CLEANUP_ATTEMPTS,
+    interval_s: float = STALE_POD_CLEANUP_INTERVAL_S,
+) -> dict:
+    """Удалить поды `ContainerStatusUnknown` и проверить, что они исчезли.
+
+    После остановки узла контроллеры пересоздают поды, а прежние остаются в
+    API с этим статусом: kubelet остановленной ВМ удаление не подтвердил. За
+    серию ячеек DNS-матрицы таких подов накопилось больше тысячи, и CoreDNS
+    с StatefulSet видели лишние мёртвые поды. Удаление идёт пакетом на
+    namespace с `--force --grace-period=0 --wait=false`, затем список
+    перечитывается: `ok` — это проверка, что подов со статусом
+    `ContainerStatusUnknown` больше нет.
+    """
+
+    before = kube.stale_unknown_pods()
+    remaining = before
+    errors: list[str] = []
+    total_attempts = max(1, attempts)
+    for attempt in range(total_attempts):
+        if not remaining:
+            break
+        by_namespace: dict[str, list[str]] = {}
+        for pod in remaining:
+            by_namespace.setdefault(pod.namespace, []).append(pod.name)
+        attempt_errors: list[str] = []
+        for namespace, names in sorted(by_namespace.items()):
+            try:
+                kube.with_namespace(namespace).delete_pods(
+                    names,
+                    wait=False,
+                    grace=0,
+                    force=True,
+                    ignore_not_found=True,
+                )
+            except LabError as exc:
+                attempt_errors.append(f"{namespace}: {exc}")
+        errors = attempt_errors
+        remaining = kube.stale_unknown_pods()
+        if remaining and attempt + 1 < total_attempts:
+            time.sleep(interval_s)
+    return {
+        "stale_pods_before": len(before),
+        "stale_pods_after": len(remaining),
+        "stale_pods_remaining": [f"{pod.namespace}/{pod.name}" for pod in remaining[:20]],
+        "errors": errors[:20],
+        "ok": not remaining,
+    }
+
+
+def cleanup_node_taints(kube: Kube, node: str) -> dict:
+    """Снять оставшиеся taint-и вернувшегося узла и проверить их список."""
+
+    before = kube.node_taints(node)
+    stale_before = [key for key in before if key in STALE_NODE_TAINTS]
+    removed = kube.remove_node_taints(node, STALE_NODE_TAINTS)
+    after = kube.node_taints(node)
+    stale_after = [key for key in after if key in STALE_NODE_TAINTS]
+    return {
+        "node": node,
+        "node_taints_before": before,
+        "stale_taints_before": stale_before,
+        "stale_taints_removed": removed,
+        "stale_taints_after": stale_after,
+        "node_taints_after": after,
+        "ok": not stale_after,
+    }
+
+
+def cleanup_after_node_return(kube: Kube, node: str) -> dict:
+    """Проверка и очистка стенда после возврата остановленного узла.
+
+    Сначала удаляются мёртвые поды `ContainerStatusUnknown`, затем снимаются
+    оставшиеся taint-и: без этого новый под CoreDNS или NodeLocal DNSCache не
+    сядет на вернувшийся узел, а старые мёртвые поды помешают проверке
+    готовности. Результат — счётчики до/после и `ok` для проверки в сценарии.
+    """
+
+    pods = cleanup_stale_pods(kube)
+    taints = cleanup_node_taints(kube, node)
+    return {
+        "stale_pods": pods,
+        "node_taints": taints,
+        "ok": pods["ok"] and taints["ok"],
+    }

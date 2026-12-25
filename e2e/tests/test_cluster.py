@@ -118,3 +118,141 @@ def test_wait_pods_ready_requires_expected_count(monkeypatch) -> None:
     kube = Kube(namespace="redis-valkey-lab", runner=runner)
     pods = kube.wait_pods_ready("app=redis", timeout_s=60, expected=3)
     assert len(pods) == 3
+
+
+def test_stale_unknown_pods_detects_all_status_forms() -> None:
+    """`ContainerStatusUnknown` приходит и от контейнера, и от init, и из reason."""
+
+    items = [
+        {
+            "metadata": {"name": "running", "namespace": "redis-valkey-lab"},
+            "spec": {"nodeName": "node-a"},
+            "status": {
+                "phase": "Running",
+                "containerStatuses": [{"state": {"running": {}}}],
+            },
+        },
+        {
+            "metadata": {"name": "status-reason", "namespace": "kube-system"},
+            "spec": {"nodeName": "node-a"},
+            "status": {"phase": "Unknown", "reason": "ContainerStatusUnknown"},
+        },
+        {
+            "metadata": {"name": "terminated", "namespace": "redis-valkey-lab"},
+            "spec": {"nodeName": "node-a"},
+            "status": {
+                "phase": "Failed",
+                "containerStatuses": [
+                    {"state": {"terminated": {"reason": "ContainerStatusUnknown"}}}
+                ],
+            },
+        },
+        {
+            "metadata": {"name": "waiting", "namespace": "kube-system"},
+            "spec": {"nodeName": "node-a"},
+            "status": {
+                "phase": "Pending",
+                "containerStatuses": [
+                    {"state": {"waiting": {"reason": "ContainerStatusUnknown"}}}
+                ],
+            },
+        },
+        {
+            "metadata": {"name": "init-waiting", "namespace": "redis-valkey-lab"},
+            "spec": {"nodeName": "node-a"},
+            "status": {
+                "phase": "Pending",
+                "initContainerStatuses": [
+                    {"state": {"waiting": {"reason": "ContainerStatusUnknown"}}}
+                ],
+            },
+        },
+    ]
+    calls: list[list[str]] = []
+
+    def runner(args, _timeout=None) -> str:
+        calls.append(list(args))
+        return json.dumps({"items": items})
+
+    stale = Kube(runner=runner).stale_unknown_pods()
+
+    assert [(pod.namespace, pod.name) for pod in stale] == [
+        ("kube-system", "status-reason"),
+        ("redis-valkey-lab", "terminated"),
+        ("kube-system", "waiting"),
+        ("redis-valkey-lab", "init-waiting"),
+    ]
+    assert calls == [["kubectl", "get", "pods", "-A", "-o", "json"]]
+
+
+def test_delete_pods_forces_and_ignores_missing() -> None:
+    calls: list[list[str]] = []
+
+    def runner(args, _timeout=None) -> str:
+        calls.append(list(args))
+        return ""
+
+    Kube(namespace="redis-valkey-lab", runner=runner).delete_pods(
+        ["old-0", "old-1"],
+        wait=False,
+        grace=0,
+        force=True,
+        ignore_not_found=True,
+    )
+
+    assert calls == [
+        [
+            "kubectl",
+            "-n",
+            "redis-valkey-lab",
+            "delete",
+            "pod",
+            "old-0",
+            "old-1",
+            "--wait=false",
+            "--grace-period=0",
+            "--force",
+            "--ignore-not-found",
+        ]
+    ]
+
+
+def test_remove_node_taints_skips_absent_keys() -> None:
+    calls: list[list[str]] = []
+    taints = [
+        "node.cloudprovider.kubernetes.io/shutdown",
+        "node.kubernetes.io/unreachable",
+        "custom-taint",
+    ]
+
+    def runner(args, _timeout=None) -> str:
+        calls.append(list(args))
+        if "get" in args and "node" in args:
+            return json.dumps(
+                {"spec": {"taints": [{"key": key, "effect": "NoSchedule"} for key in taints]}}
+            )
+        return ""
+
+    kube = Kube(namespace="redis-valkey-lab", runner=runner)
+    removed = kube.remove_node_taints(
+        "node-a",
+        (
+            "node.cloudprovider.kubernetes.io/shutdown",
+            "node.kubernetes.io/not-ready",
+            "node.kubernetes.io/unreachable",
+        ),
+    )
+
+    assert removed == [
+        "node.cloudprovider.kubernetes.io/shutdown",
+        "node.kubernetes.io/unreachable",
+    ]
+    assert [
+        "kubectl", "taint", "nodes", "node-a",
+        "node.cloudprovider.kubernetes.io/shutdown-",
+    ] in calls
+    assert [
+        "kubectl", "taint", "nodes", "node-a",
+        "node.kubernetes.io/unreachable-",
+    ] in calls
+    assert not any("custom-taint-" in " ".join(call) for call in calls)

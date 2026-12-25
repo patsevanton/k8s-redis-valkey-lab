@@ -7,10 +7,13 @@ import json
 import pytest
 
 from lab import stand
+from lab.cluster import Kube
 from lab.stand import (
     DESTRUCTIVE_ENV,
     StandError,
     assert_destructive_allowed,
+    cleanup_after_node_return,
+    cleanup_stale_pods,
     destructive_allowed,
     start_node,
     stop_node,
@@ -149,3 +152,140 @@ def test_destructive_rejects_other_values(monkeypatch: pytest.MonkeyPatch, value
     assert destructive_allowed() is False
     with pytest.raises(StandError):
         assert_destructive_allowed("drain")
+
+
+def _unknown_pod_item(name: str, namespace: str) -> dict:
+    return {
+        "metadata": {"name": name, "namespace": namespace},
+        "spec": {"nodeName": "node-a"},
+        "status": {
+            "phase": "Unknown",
+            "containerStatuses": [
+                {"state": {"waiting": {"reason": "ContainerStatusUnknown"}}}
+            ],
+        },
+    }
+
+
+class FakeKubeState:
+    """Состояние кластера для проверки очистки через настоящий `Kube`."""
+
+    def __init__(
+        self,
+        *,
+        stale: list[tuple[str, str]] | None = None,
+        taints: list[str] | None = None,
+        stuck: bool = False,
+    ) -> None:
+        self.stale = list(stale or [])
+        self.taints = list(taints or [])
+        self.stuck = stuck
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args, _timeout=None) -> str:
+        args = list(args)
+        self.calls.append(args)
+        joined = " ".join(args)
+        if " get pods -A " in joined:
+            return json.dumps(
+                {
+                    "items": [
+                        _unknown_pod_item(name, namespace)
+                        for namespace, name in self.stale
+                    ]
+                }
+            )
+        if " get node " in joined:
+            return json.dumps(
+                {
+                    "spec": {
+                        "taints": [
+                            {"key": key, "effect": "NoSchedule"} for key in self.taints
+                        ]
+                    }
+                }
+            )
+        if " delete pod " in joined:
+            namespace = args[args.index("-n") + 1]
+            rest = args[args.index("pod") + 1 :]
+            names = []
+            for value in rest:
+                if value.startswith("--"):
+                    break
+                names.append(value)
+            if not self.stuck:
+                for name in names:
+                    if (namespace, name) in self.stale:
+                        self.stale.remove((namespace, name))
+            return ""
+        if " taint nodes " in joined:
+            key = args[-1].removesuffix("-")
+            if key in self.taints:
+                self.taints.remove(key)
+            return ""
+        raise AssertionError(f"неожиданная команда: {args}")
+
+
+def test_cleanup_after_node_return_removes_stale_pods_and_taints() -> None:
+    """После возврата узла мёртвые поды и taint-и снимаются, чужие taint-и целы."""
+
+    state = FakeKubeState(
+        stale=[("redis-valkey-lab", "old-0"), ("kube-system", "coredns-old")],
+        taints=[
+            "node.cloudprovider.kubernetes.io/shutdown",
+            "node.kubernetes.io/unreachable",
+            "node.kubernetes.io/not-ready",
+            "custom-taint",
+        ],
+    )
+    kube = Kube(namespace="redis-valkey-lab", runner=state)
+
+    result = cleanup_after_node_return(kube, "rc1a-redis-iced")
+
+    assert result["ok"] is True
+    assert result["stale_pods"]["stale_pods_before"] == 2
+    assert result["stale_pods"]["stale_pods_after"] == 0
+    assert result["node_taints"]["stale_taints_before"] == [
+        "node.cloudprovider.kubernetes.io/shutdown",
+        "node.kubernetes.io/not-ready",
+        "node.kubernetes.io/unreachable",
+    ]
+    assert result["node_taints"]["stale_taints_removed"] == [
+        "node.cloudprovider.kubernetes.io/shutdown",
+        "node.kubernetes.io/unreachable",
+        "node.kubernetes.io/not-ready",
+    ]
+    assert result["node_taints"]["node_taints_after"] == ["custom-taint"]
+    delete_calls = [call for call in state.calls if "delete" in call]
+    assert len(delete_calls) == 2
+    assert all("--force" in call and "--grace-period=0" in call for call in delete_calls)
+    assert not any("custom-taint-" in " ".join(call) for call in state.calls)
+
+
+def test_cleanup_after_node_return_leaves_clean_stand_untouched() -> None:
+    state = FakeKubeState(taints=["node-role.kubernetes.io/worker"])
+    kube = Kube(namespace="redis-valkey-lab", runner=state)
+
+    result = cleanup_after_node_return(kube, "rc1a-redis-iced")
+
+    assert result["ok"] is True
+    assert result["stale_pods"]["stale_pods_before"] == 0
+    assert result["node_taints"]["stale_taints_removed"] == []
+    assert result["node_taints"]["node_taints_after"] == ["node-role.kubernetes.io/worker"]
+    assert not any("delete" in call or "taint" in call for call in state.calls)
+
+
+def test_cleanup_stale_pods_reports_stuck_pods(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверка не молчит, если под с ContainerStatusUnknown не удалился."""
+
+    monkeypatch.setattr("lab.stand.time.sleep", lambda _seconds: None)
+    state = FakeKubeState(stale=[("redis-valkey-lab", "zombie-0")], stuck=True)
+    kube = Kube(namespace="redis-valkey-lab", runner=state)
+
+    result = cleanup_stale_pods(kube, attempts=2, interval_s=0)
+
+    assert result["ok"] is False
+    assert result["stale_pods_before"] == 1
+    assert result["stale_pods_after"] == 1
+    assert result["stale_pods_remaining"] == ["redis-valkey-lab/zombie-0"]
+    assert len([call for call in state.calls if "delete" in call]) == 2

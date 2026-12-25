@@ -58,6 +58,9 @@ from lab.stand import (
     StandError,
     assert_destructive_allowed,
     assert_dns_matrix_allowed,
+    cleanup_after_node_return,
+    cleanup_node_taints,
+    cleanup_stale_pods,
     start_node,
     stop_node,
 )
@@ -684,9 +687,11 @@ def _run_cell(
     coredns_before: dict[str, dict[str, float]] = {}
     coredns_after: dict[str, dict[str, float]] = {}
     cell_result: dict = {"outage": outage, "node_local_dns": node_local_dns}
+    cleanup: dict = {}
     if repeat is not None:
         cell_result["repeat"] = repeat
     try:
+        cleanup["before"] = cleanup_stale_pods(kube)
         if autoscaler_replicas:
             coredns.set_autoscaler_replicas(0)
             coredns.wait_autoscaler_stopped()
@@ -694,6 +699,7 @@ def _run_cell(
         state = coredns.wait_replicas(CORE_DNS_REPLICAS)
         if outage == "zone":
             stopped_node = select_stop_node(kube, coredns, node=STOP_NODE, zone=STOP_ZONE)
+            cleanup["node_at_start"] = cleanup_node_taints(kube, stopped_node)
             _ensure_coredns_on_node(kube, coredns, stopped_node)
             state = coredns.wait_replicas(CORE_DNS_REPLICAS)
         node_local.set_enabled(node_local_dns)
@@ -801,6 +807,7 @@ def _run_cell(
             )
             start_node(stopped_node)
             _wait_node_up(kube, stopped_node)
+            cleanup["after_return"] = cleanup_after_node_return(kube, stopped_node)
             if node_local_dns:
                 node_local.wait_ready(timeout_s=NODE_TIMEOUT_S)
 
@@ -942,6 +949,8 @@ def _run_cell(
         if stopped_node and not kube.node_ready(stopped_node):
             start_node(stopped_node)
             _wait_node_up(kube, stopped_node)
+        if stopped_node and "after_return" not in cleanup:
+            cleanup["after_return"] = cleanup_after_node_return(kube, stopped_node)
         node_local.set_enabled(node_local_before)
         coredns.set_replicas(original_replicas)
         # После возврата остановленного узла его Cilium agent и поды
@@ -956,6 +965,7 @@ def _run_cell(
         if restart_needed:
             for variant in variants:
                 _restart_data_pods(variant)
+    cell_result["cleanup"] = cleanup
     return cell_result
 
 
@@ -994,3 +1004,14 @@ def test_dns_matrix(
     if REPEATS > 1:
         name += f"-r{repeat + 1}"
     dump_artifact(artifacts_dir, name, result)
+    cleanup = result.get("cleanup", {})
+    failed = [
+        step
+        for step in ("before", "node_at_start", "after_return")
+        if cleanup.get(step) is not None and not cleanup[step].get("ok", False)
+    ]
+    if failed:
+        pytest.fail(
+            "очистка стенда после ячейки не прошла: "
+            f"{', '.join(failed)}; cleanup={cleanup}"
+        )
