@@ -1,0 +1,29 @@
+# Плановое обслуживание: drain узла
+
+Краткое резюме — в [README.md](../README.md#плановое-обслуживание-drain-узла).
+
+`kubectl drain` узла (в e2e — `test_drain` с `E2E_ALLOW_DESTRUCTIVE=1`): проверьте PDB, время переезда и потерю данных, а также кворум и слоты на время обслуживания и возврат после `uncordon`; длительный отказ зоны не проверяется. У данных и Sentinel PDB с `maxUnavailable: 1`: в чартах [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) он включается в values (по умолчанию его там нет), [официальный чарт Valkey](https://github.com/valkey-io/valkey-helm/tree/main/valkey) тоже требует явного включения, а [valkey-operator](https://github.com/valkey-io/valkey-operator) создаёт PDB данных сам в режиме `Cluster` с `maxUnavailable: 1`. Отдельный PDB самого контроллера `valkey-operator` из `helm/valkey-operator/values.yaml` использует `minAvailable: 1`, чтобы при drain оставалась хотя бы одна реплика оператора. Со строгим spread по зонам вытесненному поду на трёх узлах (по одному в зоне) некуда встать, пока узел в `cordon`, поэтому drain упирается в бюджет и заканчивается таймаутом — в e2e это метрика `drain_completed`, а не провал сценария. На шести узлах в зоне есть второй узел, и под переезжает туда, не нарушая pinning.
+
+Сценарий `test_drain` (2026-12-21) выполняет по каждому узлу `kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=120s` без `--dry-run`, а в `finally` возвращает узел через `kubectl uncordon`. У пода с зональным PVC есть второй узел своей зоны, и под переезжает туда, не нарушая pinning: все шесть drain завершились без таймаута. На втором узле зоны к моменту его drain уже стоят поды с первого узла, поэтому число подов и время drain у него больше.
+
+| Узел              | Зона            | Подов до drain | Вытеснено | `drain_completed` | Время drain, с |
+| ----------------- | --------------- | -------------- | --------- | ----------------- | -------------- |
+| `rc1a-redis-itin` | `ru-central1-a` | 14             | 9         | да                | 8,8            |
+| `rc1a-redis-ohes` | `ru-central1-a` | 15             | 10        | да                | 44,8           |
+| `rc1d-redis-ijar` | `ru-central1-d` | 17             | 12        | да                | 17,7           |
+| `rc1d-redis-osor` | `ru-central1-d` | 16             | 11        | да                | 63,5           |
+| `rc1f-redis-atap` | `ru-central1-f` | 14             | 9         | да                | 22,5           |
+| `rc1f-redis-yxyp` | `ru-central1-f` | 19             | 14        | да                | 58,7           |
+
+Восстановление после `uncordon` — по каждому варианту отдельно, секунды:
+
+| Вариант              | `rc1a-redis-itin` | `rc1a-redis-ohes` | `rc1d-redis-ijar` | `rc1d-redis-osor` | `rc1f-redis-atap` | `rc1f-redis-yxyp` | Здоровье, пока узел в `cordon` |
+| -------------------- | ----------------- | ----------------- | ----------------- | ----------------- | ----------------- | ----------------- | ------------------------------ |
+| `redis-cloudpirates` | 6,3               | 5,5               | 5,9               | 5,6               | 5,8               | 5,7               | да на всех шести               |
+| `redis-groundhog2k`  | 5,7               | 5,1               | 5,1               | —                 | 5,1               | 5,1               | нет на `rc1d-redis-osor`       |
+| `valkey-official`    | 6,0               | 5,7               | 5,5               | 5,5               | 5,6               | 5,7               | да на всех шести               |
+| `valkey-operator`    | 11,0              | 9,9               | 9,8               | 9,7               | 9,7               | 9,6               | да на всех шести               |
+
+Остальные инварианты выполняются: узлы после `uncordon` `Ready` и не `cordoned`, поды вариантов вернулись, вытеснение не превысило бюджет PDB. Артефакт прогона хранит по каждому узлу список подов до drain, вытесненные поды, время, здоровье до и после и хвост вывода `kubectl drain`.
+
+`redis-groundhog2k` на `rc1d-redis-osor` не прошёл инвариант `healthy_after_drain` и не восстановился (`restored: false`, ожидание 300 с): после шести drain поды пересоздавались с новыми IP, и устаревшие записи Sentinel подняли порог кворума — это воспроизведение [#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) на стенде. После прогона все три пода `Running`, но `SENTINEL master redisha` у `redis-groundhog2k-2` показывал `num-other-sentinels: 6` (ожидается 2) и `num-slaves: 6` (ожидается 2), `SENTINEL sentinels redisha` хранил четыре мёртвых адреса, а `SENTINEL ckquorum redisha` вернул `NOQUORUM 3 usable Sentinels`. У `redis-groundhog2k-1` — `num-other-sentinels: 4` и `num-slaves: 4`, у `redis-groundhog2k-0` — 2 и 2. `SENTINEL RESET redisha` на всех трёх подах вернул кворум: на каждом `num-other-sentinels: 2`, `num-slaves: 2`, `OK 3 usable Sentinels. Quorum and failover authorization can be reached`.
