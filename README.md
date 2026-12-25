@@ -156,13 +156,10 @@ metrics:
   exporter:
     image:
       tag: "v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
-  # PodMonitor чарта — единственный источник скрейпа: один endpoint /metrics
-  # на порт exporter, селектор выбирает только поды данных этого релиза
-  # (у Sentinel нет exporter). Без namespaceSelector PodMonitor скрейпит поды
-  # своего namespace, поэтому у копий в <namespace>-a и -b свои PodMonitor.
-  # VM-оператор конвертирует его в VMPodScrape в namespace релиза, поэтому
-  # собственного VMPodScrape redis-groundhog2k в monitoring/redis-scrapes.yaml
-  # нет. ServiceMonitor не включаем: он дал бы второй скрейп тех же подов.
+  # PodMonitor чарта — единственный источник скрейпа: /metrics на порт
+  # exporter, только поды данных (у Sentinel нет exporter), в namespace релиза;
+  # у копий <namespace>-a и -b свои PodMonitor. VM-оператор конвертирует его
+  # в VMPodScrape. ServiceMonitor не включаем: он дал бы второй скрейп.
   serviceMonitor:
     enabled: false
   podMonitor:
@@ -426,14 +423,10 @@ metrics:
   exporter:
     image:
       tag: "v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
-  # PodMonitor чарта — единственный источник скрейпа: один endpoint на порт
-  # metrics (путь по умолчанию /metrics), interval 30s, селектор выбирает
-  # только поды данных (Sentinel с name: valkey-sentinel не выбирается).
-  # namespaceSelector.matchNames указывает namespace релиза, поэтому у копии
-  # в <namespace>-b свой PodMonitor в своём namespace и она тоже скрейпится.
-  # VM-оператор конвертирует PodMonitor в VMPodScrape в namespace релиза,
-  # поэтому собственного VMPodScrape valkey-official в
-  # monitoring/redis-scrapes.yaml нет.
+  # PodMonitor чарта — единственный источник скрейпа: /metrics на порт metrics
+  # (interval 30s), только поды данных (Sentinel с name: valkey-sentinel не
+  # выбирается), namespaceSelector.matchNames своего namespace; у копий a и b
+  # свои PodMonitor. VM-оператор конвертирует его в VMPodScrape.
   podMonitor:
     enabled: true
 
@@ -571,7 +564,7 @@ spec:
 
 Установка VictoriaMetrics K8s Stack, Traefik, Grafana, скрейпов и дашборда — в [docs/monitoring.md](docs/monitoring.md).
 
-Мониторинг снимает метрики с подов через `PodMonitor` чартов или собственный `VMPodScrape`, по одному источнику на вариант. У groundhog2k и официального Valkey включён `metrics.podMonitor` чарта, собственных `VMPodScrape` для них нет: VM-оператор конвертирует `PodMonitor` в `VMPodScrape` в namespace релиза. По рендеру у groundhog2k один endpoint `/metrics` на порт `exporter` и селектор только подов данных, а у Valkey один endpoint на порт `metrics`, `interval: 30s`, селектор только подов данных и `namespaceSelector.matchNames` своего namespace. `metadata.namespace` в шаблонах нет, поэтому у копий в `<namespace>-a` и `<namespace>-b` свои `PodMonitor` в своих namespace и обе копии скрейпятся. У CloudPirates `metrics.podMonitor` выключен: чарт рендерит два endpoint на порт `metrics` (`/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel), и каждый endpoint даёт свою серию `redis_up` на под. У valkey-operator своего `PodMonitor` нет (issue [#893](https://github.com/valkey-io/valkey-operator/issues/893)). Поэтому в `monitoring/redis-scrapes.yaml` остались только `VMPodScrape` для CloudPirates и valkey-operator с `namespaceSelector.any: true`, а `ServiceMonitor` чартов выключен. С дефолтным VM-оператором выключение `metrics.podMonitor` оставляет сконвертированный `VMPodScrape` без `ownerReferences`, и он продолжает скрейпить; в values стенда включён `victoria-metrics-operator.operator.enable_converter_ownership: true`, чтобы оператор ставил `ownerReferences` и `VMPodScrape` удалялся сборщиком мусора вместе с `PodMonitor`.
+Скрейп с подов у каждого варианта один. Groundhog2k рендерит один endpoint `/metrics` на порт `exporter` и селектор только подов данных, Valkey — один endpoint на порт `metrics` (`interval: 30s`), селектор только подов данных и `namespaceSelector.matchNames` своего namespace. `metadata.namespace` в шаблонах нет, поэтому у копий в `<namespace>-a` и `<namespace>-b` свои `PodMonitor` в своих namespace и обе копии скрейпятся. В CloudPirates 0.42.11 `metrics.podMonitor` выключен: с включённым чарт рендерит два endpoint на порт `metrics` — `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel, — и каждый под получает две серии `redis_up`. У valkey-operator своего `PodMonitor` нет (issue [#893](https://github.com/valkey-io/valkey-operator/issues/893)). Поэтому в `monitoring/redis-scrapes.yaml` остались только `VMPodScrape` `redis-cloudpirates` и `valkey-operator` с `namespaceSelector.any: true`; `ServiceMonitor` чартов выключен. С дефолтным VM-оператором выключение `metrics.podMonitor` оставляет сконвертированный `VMPodScrape` без `ownerReferences`, и он продолжает скрейпить; в `helm/victoriametrics/values.yaml` включён `victoria-metrics-operator.operator.enable_converter_ownership: true`, и на стенде проверено, что после удаления `PodMonitor` `VMPodScrape` исчезает сборщиком мусора через \~2 с (подробности — в [docs/monitoring.md](docs/monitoring.md)).
 
 ## Chaos Mesh
 
