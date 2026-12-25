@@ -121,7 +121,17 @@ class Report:
         t_switch_s: float | None = None,
         t_first_write_s: float | None = None,
         t_endpoint_removed_s: float | None = None,
+        t_endpoint_removed_not_ready_s: float | None = None,
         t_coredns_ready_s: float | None = None,
+        t_stop_call_start: float | None = None,
+        t_stop_call_end: float | None = None,
+        stop_call_duration_s: float | None = None,
+        t_pod_last_answer: float | None = None,
+        t_pod_first_timeout: float | None = None,
+        unresponsive_in_endpoints_s: float | None = None,
+        unresponsive_error_s: float | None = None,
+        t_node_not_ready_s: float | None = None,
+        t_node_unreachable_s: float | None = None,
         node_local_misses: float | None = None,
         node_local_hits: float | None = None,
         samples: int | None = None,
@@ -131,7 +141,17 @@ class Report:
             "dns_quorum_min": dns_quorum_min,
             "t_switch_s": t_switch_s,
             "t_first_write_s": t_first_write_s,
+            "t_stop_call_start": t_stop_call_start,
+            "t_stop_call_end": t_stop_call_end,
+            "stop_call_duration_s": stop_call_duration_s,
+            "t_pod_last_answer": t_pod_last_answer,
+            "t_pod_first_timeout": t_pod_first_timeout,
             "t_endpoint_removed_s": t_endpoint_removed_s,
+            "t_endpoint_removed_not_ready_s": t_endpoint_removed_not_ready_s,
+            "unresponsive_in_endpoints_s": unresponsive_in_endpoints_s,
+            "unresponsive_error_s": unresponsive_error_s,
+            "t_node_not_ready_s": t_node_not_ready_s,
+            "t_node_unreachable_s": t_node_unreachable_s,
             "t_coredns_ready_s": t_coredns_ready_s,
             "node_local_misses": node_local_misses,
             "node_local_hits": node_local_hits,
@@ -293,10 +313,12 @@ class Report:
                 "",
                 (
                     "| Вариант | DNS-окно, с | Кворум min | Переключение, с | "
-                    "Первая запись, с | Endpoint убран, с | CoreDNS готов, с | "
-                    "Промахи NodeLocal | Сэмплов |"
+                    "Первая запись, с | Стоп, с | Последний ответ, с | "
+                    "Первый таймаут, с | Endpoint убран, с | "
+                    "Endpoint notReady убран, с | Неотвечает в Endpoints, с | "
+                    "CoreDNS готов, с | Промахи NodeLocal | Сэмплов |"
                 ),
-                "|---|---|---|---|---|---|---|---|---|",
+                "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
             ]
             for name, data in cell["variants"].items():
                 lines.append(
@@ -308,7 +330,12 @@ class Report:
                             _cell(data.get("dns_quorum_min")),
                             _cell(data.get("t_switch_s")),
                             _cell(data.get("t_first_write_s")),
+                            _cell(data.get("stop_call_duration_s")),
+                            _cell(data.get("t_pod_last_answer")),
+                            _cell(data.get("t_pod_first_timeout")),
                             _cell(data.get("t_endpoint_removed_s")),
+                            _cell(data.get("t_endpoint_removed_not_ready_s")),
+                            _cell(data.get("unresponsive_in_endpoints_s")),
                             _cell(data.get("t_coredns_ready_s")),
                             _cell(data.get("node_local_misses")),
                             _cell(data.get("samples")),

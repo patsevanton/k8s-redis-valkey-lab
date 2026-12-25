@@ -9,8 +9,12 @@ DNS-матрица меряет не вариант, а платформу: ск
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
+import shlex
+import struct
+import subprocess
 import tempfile
 import threading
 import time
@@ -403,10 +407,17 @@ def select_stop_node(
 
 @dataclass(frozen=True)
 class EndpointSample:
-    """Снимок адресов Endpoints `kube-dns`: когда и какие IP в них были."""
+    """Снимок адресов Endpoints `kube-dns`: готовые и неготовые IP."""
 
     at: float
-    ips: tuple[str, ...]
+    addresses: tuple[str, ...] = ()
+    not_ready_addresses: tuple[str, ...] = ()
+
+    @property
+    def ips(self) -> tuple[str, ...]:
+        """Готовые адреса `subsets[].addresses` (прежнее имя поля)."""
+
+        return self.addresses
 
 
 class EndpointsWatch:
@@ -415,6 +426,9 @@ class EndpointsWatch:
     В ячейке `zone` окно DNS во многом определяется тем, как долго мёртвая
     реплика CoreDNS остаётся в Endpoints сервиса `kube-dns`. Снимки пишутся в
     фоне, чтобы не тормозить пробу и точно зафиксировать удаление адреса.
+    `subsets[].addresses` и `subsets[].notReadyAddresses` записываются
+    раздельно: endpoint-контроллер может сначала перевести под в notReady, а
+    потом уже удалить адрес совсем.
     """
 
     def __init__(
@@ -445,38 +459,478 @@ class EndpointsWatch:
         while not self._stop.is_set():
             at = time.monotonic()
             try:
-                ips = self._read()
+                snapshot = self._read()
             except Exception:  # noqa: BLE001 — во время отказа API может не ответить
-                ips = None
-            if ips is not None:
+                snapshot = None
+            if snapshot is not None:
+                addresses, not_ready = snapshot
                 with self._lock:
-                    self.samples.append(EndpointSample(at=at, ips=ips))
+                    self.samples.append(
+                        EndpointSample(
+                            at=at,
+                            addresses=addresses,
+                            not_ready_addresses=not_ready,
+                        )
+                    )
             self._stop.wait(self.interval_s)
 
-    def _read(self) -> tuple[str, ...]:
+    def _read(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         item = self.kube.get_object("endpoints", self.name, namespace=self.namespace)
-        ips: set[str] = set()
+        ready: set[str] = set()
+        not_ready: set[str] = set()
         for subset in item.get("subsets") or []:
             for address in subset.get("addresses") or []:
                 ip = address.get("ip")
                 if ip:
-                    ips.add(str(ip))
-        return tuple(sorted(ips))
+                    ready.add(str(ip))
+            for address in subset.get("notReadyAddresses") or []:
+                ip = address.get("ip")
+                if ip:
+                    not_ready.add(str(ip))
+        return tuple(sorted(ready)), tuple(sorted(not_ready))
 
-    def removal_after(self, since: float, targets: Sequence[str]) -> float | None:
-        """Через сколько после `since` ни одного адреса из `targets` нет в Endpoints."""
+    def removal_after(
+        self,
+        since: float,
+        targets: Sequence[str],
+        *,
+        field: str = "addresses",
+    ) -> float | None:
+        """Через сколько после `since` ни одного адреса из `targets` нет в поле.
 
+        `field` — `addresses` или `notReadyAddresses`. Для `notReadyAddresses`
+        адрес сначала должен там появиться, а потом исчезнуть: если endpoint
+        туда не переводился, время удаления неизвестно (None), а не «почти
+        сразу после since».
+        """
+
+        if field not in {"addresses", "notReadyAddresses"}:
+            raise ValueError(f"неизвестное поле Endpoints: {field!r}")
         wanted = set(targets)
         if not wanted:
             return None
         with self._lock:
             samples = list(self.samples)
+        seen = field != "notReadyAddresses"
         for sample in samples:
             if sample.at < since:
                 continue
-            if not (wanted & set(sample.ips)):
+            values = (
+                sample.not_ready_addresses
+                if field == "notReadyAddresses"
+                else sample.addresses
+            )
+            if wanted & set(values):
+                if field == "notReadyAddresses":
+                    seen = True
+                continue
+            if seen:
                 return round(sample.at - since, 1)
         return None
+
+    def not_ready_seen(self, targets: Sequence[str]) -> bool:
+        wanted = set(targets)
+        with self._lock:
+            return any(wanted & set(sample.not_ready_addresses) for sample in self.samples)
+
+
+DIRECT_DNS_NAME = "kubernetes.default.svc.cluster.local"
+DIRECT_DNS_TIMEOUT_S = 0.5
+DIRECT_DNS_INTERVAL_S = 0.2
+
+
+@dataclass(frozen=True)
+class DirectDnsTarget:
+    """Под CoreDNS, который опрашивается напрямую по подовому IP."""
+
+    pod: str
+    ip: str
+    node: str = ""
+    zone: str = ""
+
+
+@dataclass(frozen=True)
+class DirectDnsSample:
+    """Один прямой DNS-запрос к поду CoreDNS мимо сервиса `kube-dns`."""
+
+    at: float
+    finished_at: float
+    ip: str
+    ok: bool
+    status: str
+    latency_s: float
+    error: str | None = None
+
+
+def dns_query_packet(
+    name: str = DIRECT_DNS_NAME,
+    *,
+    qtype: int = 1,
+    qid: int = 0x4C41,
+) -> bytes:
+    """Собрать DNS-запрос A/IN без внешних утилит: он шлётся через /dev/udp."""
+
+    header = struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 0)
+    labels = name.rstrip(".").split(".")
+    qname = b"".join(bytes([len(label)]) + label.encode("ascii") for label in labels)
+    return header + qname + b"\x00" + struct.pack("!HH", qtype, 1)
+
+
+def direct_probe_script(
+    ips: Sequence[str],
+    *,
+    timeout_s: float = DIRECT_DNS_TIMEOUT_S,
+    interval_s: float = DIRECT_DNS_INTERVAL_S,
+    max_duration_s: float = 1800.0,
+    name: str = DIRECT_DNS_NAME,
+) -> str:
+    """Bash-скрипт прямого опроса подов CoreDNS по IP с порта 53.
+
+    Запускается один раз через `kubectl exec -i` и пишет строку на каждый
+    запрос: `ip status latency_ms error`. `/dev/udp` и `read -t` — встроенные
+    средства bash, поэтому в образе пода не нужны `dig`/`nslookup`. Таймаут
+    запроса и пауза между ними задаются в секундах; `stop` на stdin
+    останавливает цикл.
+    """
+
+    checked: list[str] = []
+    for value in ips:
+        ipaddress.ip_address(value)
+        checked.append(value)
+    if not checked:
+        raise LabError("прямой DNS-опрос без IP подов CoreDNS")
+    packet = "".join(f"\\x{byte:02x}" for byte in dns_query_packet(name))
+    ip_list = " ".join(shlex.quote(value) for value in checked)
+    max_seconds = max(1, int(max_duration_s))
+    poll_s = min(0.05, interval_s)
+    sleep_s = round(max(0.0, interval_s - poll_s), 3)
+    return "\n".join(
+        [
+            "set -u",
+            f"Q='{packet}'",
+            f"END=$(( $(date +%s) + {max_seconds} ))",
+            'while [ "$(date +%s)" -le "$END" ]; do',
+            "  stop_line=",
+            f"  IFS= read -r -t {poll_s} stop_line",
+            "  stop_rc=$?",
+            '  if [ "$stop_rc" -eq 0 ] && [ "$stop_line" = stop ]; then break; fi',
+            '  if [ "$stop_rc" -ne 0 ] && [ "$stop_rc" -le 128 ]; then break; fi',
+            f"  for ip in {ip_list}; do",
+            '    t0=$(date +%s%N)',
+            '    if exec 3<>"/dev/udp/$ip/53"; then',
+            '      if printf "$Q" >&3; then',
+            f'        IFS= read -r -n 1 -t {timeout_s} _ <&3',
+            "        rc=$?",
+            '        if [ "$rc" -eq 0 ]; then',
+            "          status=ok; err=",
+            '        elif [ "$rc" -gt 128 ]; then',
+            "          status=timeout; err=timeout",
+            "        else",
+            '          status=error; err="read_rc=$rc"',
+            "        fi",
+            "      else",
+            "        status=error; err=write_failed",
+            "      fi",
+            "      { exec 3<&-; } 2>/dev/null || true",
+            "      { exec 3>&-; } 2>/dev/null || true",
+            "    else",
+            "      status=error; err=open_failed",
+            "    fi",
+            "    t1=$(date +%s%N)",
+            '    lat_ms=$(( (t1 - t0) / 1000000 ))',
+            '    echo "$ip $status $lat_ms $err"',
+            "  done",
+            f"  sleep {sleep_s}",
+            "done",
+        ]
+    )
+
+
+def parse_direct_probe_line(line: str) -> tuple[str, str, int, str | None] | None:
+    """Разобрать строку скрипта прямого опроса; чужие строки вернуть как None."""
+
+    parts = line.strip().split(" ", 3)
+    if len(parts) < 3:
+        return None
+    ip, status, raw_ms = parts[0], parts[1], parts[2]
+    if status not in {"ok", "timeout", "error"}:
+        return None
+    try:
+        ipaddress.ip_address(ip)
+        latency_ms = int(raw_ms)
+    except ValueError:
+        return None
+    error = parts[3].strip() if len(parts) > 3 and parts[3].strip() else None
+    if status != "ok" and error is None:
+        error = status
+    return ip, status, latency_ms, error
+
+
+def direct_probe_argv(
+    kube: Kube,
+    pod: str,
+    container: str | None,
+    script: str,
+) -> list[str]:
+    args = list(kube.base()) + ["exec", "-i", pod]
+    if container:
+        args += ["-c", container]
+    args += ["--", "bash", "-c", script]
+    return args
+
+
+class DirectDnsWatch:
+    """Фоновая прямая проверка неотвечающего пода CoreDNS по его IP.
+
+    Поток `kubectl exec -i` держит один bash-цикл в поде на другом узле:
+    запросы к порту 53 подового IP идут каждые `interval_s` с таймаутом
+    `timeout_s`, каждая строка ответа сразу разбирается на стороне теста.
+    Так интервал не зависит от задержки отдельного `kubectl exec`.
+    """
+
+    def __init__(
+        self,
+        kube: Kube,
+        *,
+        pod: str,
+        container: str | None,
+        targets: Sequence[DirectDnsTarget],
+        timeout_s: float = DIRECT_DNS_TIMEOUT_S,
+        interval_s: float = DIRECT_DNS_INTERVAL_S,
+        max_duration_s: float = 1800.0,
+        query_name: str = DIRECT_DNS_NAME,
+    ) -> None:
+        self.kube = kube
+        self.pod = pod
+        self.container = container
+        self.targets = list(targets)
+        self.timeout_s = timeout_s
+        self.interval_s = interval_s
+        self.max_duration_s = max_duration_s
+        self.query_name = query_name
+        self.samples: list[DirectDnsSample] = []
+        self.raw_lines: list[str] = []
+        self._lock = threading.Lock()
+        self._first = threading.Event()
+        self._stop = threading.Event()
+        self._proc: subprocess.Popen[str] | None = None
+        self._thread: threading.Thread | None = None
+
+    def script(self) -> str:
+        return direct_probe_script(
+            [target.ip for target in self.targets],
+            timeout_s=self.timeout_s,
+            interval_s=self.interval_s,
+            max_duration_s=self.max_duration_s,
+            name=self.query_name,
+        )
+
+    def start(self) -> None:
+        script = self.script()
+        argv = direct_probe_argv(self.kube, self.pod, self.container, script)
+        self._proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        self._thread = threading.Thread(target=self._read_loop, name="direct-dns-watch", daemon=True)
+        self._thread.start()
+        if not self._first.wait(timeout=20):
+            error = "; ".join(self.raw_lines[-5:])
+            self.stop()
+            raise LabError(f"прямой DNS-опрос не дал первого отсчёта: {error or 'нет вывода'}")
+        if self._proc.poll() is not None and not self.samples:
+            error = "; ".join(self.raw_lines[-5:])
+            raise LabError(f"прямой DNS-опрос завершился без ответа: {error or 'нет вывода'}")
+
+    def _read_loop(self) -> None:
+        proc = self._proc
+        if proc is None or proc.stdout is None:
+            return
+        for raw in proc.stdout:
+            if self._stop.is_set() and not raw.strip():
+                break
+            now = time.monotonic()
+            parsed = parse_direct_probe_line(raw)
+            if parsed is None:
+                text = raw.strip()
+                if text:
+                    with self._lock:
+                        self.raw_lines.append(text)
+                continue
+            ip, status, latency_ms, error = parsed
+            latency_s = round(latency_ms / 1000.0, 3)
+            sample = DirectDnsSample(
+                at=now - latency_s,
+                finished_at=now,
+                ip=ip,
+                ok=status == "ok",
+                status=status,
+                latency_s=latency_s,
+                error=error,
+            )
+            with self._lock:
+                self.samples.append(sample)
+            self._first.set()
+
+    def stop(self) -> None:
+        self._stop.set()
+        proc = self._proc
+        if proc is not None:
+            try:
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.write("stop\n")
+                        proc.stdin.flush()
+                    finally:
+                        proc.stdin.close()
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            if proc.stdin is not None and not proc.stdin.closed:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+    def snapshot(self) -> list[DirectDnsSample]:
+        with self._lock:
+            return list(self.samples)
+
+
+def last_answer_and_first_timeout(
+    samples: Sequence[DirectDnsSample],
+    *,
+    since: float,
+    until: float | None = None,
+) -> tuple[DirectDnsSample | None, DirectDnsSample | None]:
+    """Последний успешный прямой ответ и первый таймаут после него.
+
+    Учитываются отсчёты от `since` (или немного раньше, чтобы найти последний
+    ответ до отказа) и не позже `until`: возврат узла после ячейки не должен
+    превращать восстановившийся ответ в «последний успешный».
+    """
+
+    cutoff = [
+        sample
+        for sample in samples
+        if until is None or sample.finished_at <= until
+    ]
+    last_ok_index: int | None = None
+    for index, sample in enumerate(cutoff):
+        if sample.ok:
+            last_ok_index = index
+    if last_ok_index is None:
+        return None, None
+    last_ok = cutoff[last_ok_index]
+    first_timeout = next(
+        (
+            sample
+            for sample in samples
+            if sample.finished_at > last_ok.finished_at
+            and sample.finished_at >= since
+            and not sample.ok
+            and (until is None or sample.finished_at <= until)
+        ),
+        None,
+    )
+    return last_ok, first_timeout
+
+
+@dataclass(frozen=True)
+class NodeSample:
+    """Снимок условия Ready узла и его taint-ов."""
+
+    at: float
+    ready_status: str
+    ready_reason: str | None
+    taints: tuple[str, ...]
+    unschedulable: bool
+
+
+class NodeWatch:
+    """Фоновая запись перехода узла в NotReady/unreachable."""
+
+    def __init__(self, kube: Kube, node: str, *, interval_s: float = 1.0) -> None:
+        self.kube = kube
+        self.node = node
+        self.interval_s = interval_s
+        self.samples: list[NodeSample] = []
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="node-watch", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            at = time.monotonic()
+            try:
+                sample = self._read(at)
+            except Exception:  # noqa: BLE001 — API может быть занят во время отказа
+                sample = None
+            if sample is not None:
+                with self._lock:
+                    self.samples.append(sample)
+            self._stop.wait(self.interval_s)
+
+    def _read(self, at: float) -> NodeSample:
+        item = self.kube.get_object("node", self.node)
+        conditions = item.get("status", {}).get("conditions") or []
+        ready = next((c for c in conditions if c.get("type") == "Ready"), {})
+        taints = tuple(
+            sorted(
+                str(taint["key"])
+                for taint in (item.get("spec", {}).get("taints") or [])
+                if taint.get("key")
+            )
+        )
+        return NodeSample(
+            at=at,
+            ready_status=str(ready.get("status", "")),
+            ready_reason=ready.get("reason"),
+            taints=taints,
+            unschedulable=bool(item.get("spec", {}).get("unschedulable", False)),
+        )
+
+    def transitions(self) -> list[NodeSample]:
+        with self._lock:
+            samples = list(self.samples)
+        result: list[NodeSample] = []
+        previous: tuple[str, str | None, tuple[str, ...], bool] | None = None
+        for sample in samples:
+            key = (
+                sample.ready_status,
+                sample.ready_reason,
+                sample.taints,
+                sample.unschedulable,
+            )
+            if key != previous:
+                result.append(sample)
+                previous = key
+        return result
 
 
 @dataclass(frozen=True)

@@ -103,7 +103,15 @@ def test_dns_matrix_block() -> None:
         t_switch_s=1.0,
         t_first_write_s=1.2,
         t_endpoint_removed_s=42.5,
+        t_endpoint_removed_not_ready_s=40.0,
         t_coredns_ready_s=63.0,
+        t_stop_call_start=0.0,
+        t_stop_call_end=30.0,
+        stop_call_duration_s=30.0,
+        t_pod_last_answer=5.0,
+        t_pod_first_timeout=5.7,
+        unresponsive_in_endpoints_s=37.5,
+        unresponsive_error_s=0.7,
         node_local_misses=12,
         samples=48,
     )
@@ -118,7 +126,10 @@ def test_dns_matrix_block() -> None:
     assert "DNS-матрица" in markdown
     assert "NodeLocal DNSCache: выкл" in markdown
     assert "повтор 2" in markdown and "node-a-1" in markdown
-    assert "| `redis-cloudpirates` | 95.0 | 1 | 1.0 | 1.2 | 42.5 | 63.0 | 12 | 48 |" in markdown
+    assert (
+        "| `redis-cloudpirates` | 95.0 | 1 | 1.0 | 1.2 | 30.0 | 5.0 | 5.7 | "
+        "42.5 | 40.0 | 37.5 | 63.0 | 12 | 48 |"
+    ) in markdown
 
 
 def test_unknown_status_rejected() -> None:
