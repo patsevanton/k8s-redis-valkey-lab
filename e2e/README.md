@@ -12,8 +12,10 @@
 
 ## pr-режим
 
-Нужны `helm` 3.8+, `kubeconform` 0.7+, `yamllint`, Python 3.11+ и сеть до
-репозиториев чартов и каталога CRD-схем `datreeio/CRDs-catalog`.
+Нужны `helm` с поддержкой OCI-чартов, `kubeconform`, `yamllint`, Python 3.11+
+и сеть до репозиториев чартов и каталога CRD-схем `datreeio/CRDs-catalog`.
+Версии `helm` и `kubeconform` код не проверяет: `e2e/checks/render.py` только
+ищет бинарь в `PATH` (или берёт путь из `HELM`/`KUBECONFORM`).
 
 ```bash
 cd e2e
@@ -78,8 +80,15 @@ failover и performance одного варианта идут в разных �
 Performance в параллельный прогон не входит: замеры четырёх вариантов на общих
 узлах сравнивали бы расписание, а не движки.
 
-Сценарии ставят вариант сами (`helm upgrade --install` или CR оператора), затем
-пишут в `artifacts/<run-id>/report.json` и `report.md`. Каталог в `.gitignore`.
+Основные сценарии ставят вариант сами (`helm upgrade --install` или CR
+оператора) через фикстуру `installed`: `test_install`, `test_failover`,
+`test_performance` и `test_network_partition`. Исключения: `test_dns_matrix`
+вариант не ставит и требует уже установленный `redis-cloudpirates` — без его
+подов ячейка падает; `test_drain` работает только с уже установленными
+вариантами и пропускает прогон, если подов вариантов в namespace нет;
+`test_coexistence` сам ставит две свои копии в `<namespace>-a` и
+`<namespace>-b`. Затем сценарии пишут в `artifacts/<run-id>/report.json` и
+`report.md`. Каталог в `.gitignore`.
 При параллельном прогоне каждый воркер пишет свою часть `report-<worker>.json`,
 а контроллер сливает их в общий отчёт после завершения: иначе в `report.json`
 остались бы сценарии только последнего воркера.
