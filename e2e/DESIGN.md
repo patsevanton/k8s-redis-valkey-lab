@@ -293,14 +293,31 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
    `resolv.conf`, размещение и backend-адреса Cilium. Для
    NodeLocal DNSCache через API proxy снимаются метрики порта 9253: TTL из
    Corefile (`node_local_ttl_s`, `node_local_denial_ttl_s` в ячейке) и прирост
-   `coredns_cache_misses_total` / `coredns_cache_hits_total` за окно с учётом
-   пересоздания подов (`node_local_misses`, `node_local_hits` у варианта). Поле
-   `t_first_write_s` остаётся в схеме и markdown-таблице и не заполняется
-   (в отчёте `null` / «—»).
-8. Восстановить стенд: поднять узел, дождаться `Ready`, готовности NodeLocal
-   и вариантов, вернуть CoreDNS к исходному числу реплик и автоскейлеру,
-   вернуть NodeLocal DNSCache в исходное состояние и при смене состояния снова
-   пересоздать поды.
+   `coredns_cache_requests_total` / `coredns_cache_misses_total` /
+   `coredns_cache_hits_total` за окно с учётом пересоздания подов
+   (`node_local_requests`, `node_local_misses`, `node_local_hits` у варианта).
+   Аналогично снимаются cache-метрики CoreDNS с порта 9153 по подам до и после
+   ячейки (`coredns_before`/`coredns_after`, `coredns_cache_requests`,
+   `coredns_cache_misses`, `coredns_cache_hits` в артефакте): по ним видно,
+   какой путь DNS реально обслужил пробы. Поле `t_first_write_s` остаётся в
+   схеме и markdown-таблице и не заполняется (в отчёте `null` / «—»).
+8. Восстановить и очистить стенд: поднять узел, дождаться `Ready`, удалить
+   поды `ContainerStatusUnknown` во всех namespace и снять оставшиеся на
+   узле taint-и (`node.cloudprovider.kubernetes.io/shutdown`,
+   `node.kubernetes.io/unreachable`, `node.kubernetes.io/not-ready`), затем
+   дождаться готовности NodeLocal и вариантов, вернуть CoreDNS к исходному
+   числу реплик и автоскейлеру, вернуть NodeLocal DNSCache в исходное
+   состояние и при смене состояния снова пересоздать поды. Счётчики подов и
+   taint-ов до/после, список оставшихся подов и проверка `ok` пишутся в поле
+   `cleanup` артефакта (`before`, `node_at_start`, `after_return`); та же
+   очистка подов и taint-ов выбранного узла выполняется в начале каждой
+   ячейки. Без этого за серию остановок в API накопилось до 1063 подов
+   `ContainerStatusUnknown`, а оставшиеся на вернувшемся узле taint-и не давали
+   подняться CoreDNS, NodeLocal и подам вариантов; провал проверки `ok` валит
+   ячейку после записи артефакта. Готовность реплик CoreDNS после возврата узла
+   ждётся с тем же `E2E_DNS_COREDNS_READY_TIMEOUT_S` (600 с): Cilium agent на
+   вернувшемся узле поднимается дольше минуты, и старый таймаут 120 с ронял
+   уже измеренную ячейку в `finally`.
 
 Сценарий долгий, поэтому идёт отдельным проходом с `E2E_DNS_MATRIX=1` и
 `E2E_ALLOW_DESTRUCTIVE=1`, только вручную или в nightly, и никогда не
@@ -349,6 +366,30 @@ DNS-разрешением. После удаления мёртвого endpoin
 не разделить, но по времени они укладываются в тот же механизм. Подробности —
 в README, раздел «DNS-матрица».
 
+Повторы issue #187 (2026-12-24, `E2E_DNS_ZONE=ru-central1-a`,
+`E2E_DNS_REPEATS=10`, 20 артефактов в `20261224-issue187-zone-all`) показали
+тот же разброс в обеих конфигурациях. Без NodeLocal `dns_window_s` 10,2–297,3 с
+(медиана 26,9, p25 10,9, p75 249,5; коротких <60 с — 6/10), с NodeLocal
+5,2–232,2 с (медиана 17,0, p25 11,6, p75 41,7; коротких — 8/10). По всем 100
+скрещенным парам plain/nodelocal медиана отношения 1,25, ≥7,57 — в 27/100; в
+парных повторах медиана 1,10, ≥7,57 — в 3/10, обратное превышение — в 5/10.
+По узлам медианы расходятся в разные стороны: на `rc1a-redis-iced` plain 10,9
+против nodelocal 48,3 с, на `rc1a-redis-yvan` — 42,9 против 12,2 с. Все 20
+ячеек действительны; в 19 `recovered=true`, у `plain r8` проба из одного пода
+продолжала получать `getent` с кодом 2 на имя мастера на остановленном узле.
+Endpoint удалялся через 154,8–311,2 с, новая реплика CoreDNS была готова через
+339,5–344,3 с в 11 ячейках, в 9 не успела за 600 с до возврата узла.
+`resolv.conf` во всех ячейках — `nameserver 10.96.0.2`; CoreDNS обслужил
+4302–58399 запросов без NodeLocal и 6006–24885 с ним, прирост NodeLocal — лишь
+25–31 запрос (hits 0 или метрики нет) от нового пода на вернувшемся узле.
+Значит, разница 162,7 против 21,5 с (7,57×) не воспроизводится как эффект
+NodeLocal: оба режима меряют путь через CoreDNS и дают перекрывающиеся
+распределения. Полная таблица повторов — в README. За эти 20 остановок в API
+накопилось до 1063 подов `ContainerStatusUnknown`, а на вернувшихся узлах
+оставались `node.cloudprovider.kubernetes.io/shutdown` и
+`node.kubernetes.io/unreachable`; сценарий теперь проверяет и убирает их сам
+(шаг 8), чтобы следующие ячейки не зависели от ручной чистки.
+
 В отчёт ячейка попадает элементом списка `dns_matrix`:
 
 ```json
@@ -364,6 +405,7 @@ DNS-разрешением. После удаления мёртвого endpoin
                              "t_switch_s": 1.0, "t_first_write_s": null,
                              "t_endpoint_removed_s": 42.5,
                              "t_coredns_ready_s": 63.0,
+                             "node_local_requests": 4,
                              "node_local_misses": 12,
                              "node_local_hits": 480}
     }

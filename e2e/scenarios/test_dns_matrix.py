@@ -58,6 +58,9 @@ from lab.stand import (
     StandError,
     assert_destructive_allowed,
     assert_dns_matrix_allowed,
+    cleanup_after_node_return,
+    cleanup_node_taints,
+    cleanup_stale_pods,
     start_node,
     stop_node,
 )
@@ -681,10 +684,14 @@ def _run_cell(
     nodelocal_ttl = {"ttl_s": None, "denial_ttl_s": None}
     nodelocal_before: dict[str, dict[str, float]] = {}
     nodelocal_after: dict[str, dict[str, float]] = {}
+    coredns_before: dict[str, dict[str, float]] = {}
+    coredns_after: dict[str, dict[str, float]] = {}
     cell_result: dict = {"outage": outage, "node_local_dns": node_local_dns}
+    cleanup: dict = {}
     if repeat is not None:
         cell_result["repeat"] = repeat
     try:
+        cleanup["before"] = cleanup_stale_pods(kube)
         if autoscaler_replicas:
             coredns.set_autoscaler_replicas(0)
             coredns.wait_autoscaler_stopped()
@@ -692,6 +699,7 @@ def _run_cell(
         state = coredns.wait_replicas(CORE_DNS_REPLICAS)
         if outage == "zone":
             stopped_node = select_stop_node(kube, coredns, node=STOP_NODE, zone=STOP_ZONE)
+            cleanup["node_at_start"] = cleanup_node_taints(kube, stopped_node)
             _ensure_coredns_on_node(kube, coredns, stopped_node)
             state = coredns.wait_replicas(CORE_DNS_REPLICAS)
         node_local.set_enabled(node_local_dns)
@@ -740,6 +748,7 @@ def _run_cell(
         cilium_needles = ["10.96.0.2", *[pod.ip for pod in coredns.pods() if pod.ip]]
         cilium_before = _cilium_snapshot(kube, cilium_needles)
         placement = _placement_snapshot(kube, coredns, variants, probe_pods)
+        coredns_before = coredns.metrics_by_pod()
         if node_local_dns:
             nodelocal_ttl = node_local.corefile_ttl()
             nodelocal_before = node_local.metrics_by_pod()
@@ -798,6 +807,7 @@ def _run_cell(
             )
             start_node(stopped_node)
             _wait_node_up(kube, stopped_node)
+            cleanup["after_return"] = cleanup_after_node_return(kube, stopped_node)
             if node_local_dns:
                 node_local.wait_ready(timeout_s=NODE_TIMEOUT_S)
 
@@ -814,6 +824,21 @@ def _run_cell(
             _metric_delta(nodelocal_before, nodelocal_after, "hits_total")
             if node_local_dns
             else None
+        )
+        nodelocal_requests = (
+            _metric_delta(nodelocal_before, nodelocal_after, "requests_total")
+            if node_local_dns
+            else None
+        )
+        coredns_after = coredns.metrics_by_pod()
+        coredns_requests = _metric_delta(
+            coredns_before, coredns_after, "coredns_cache_requests_total"
+        )
+        coredns_misses = _metric_delta(
+            coredns_before, coredns_after, "coredns_cache_misses_total"
+        )
+        coredns_hits = _metric_delta(
+            coredns_before, coredns_after, "coredns_cache_hits_total"
         )
 
         for variant in variants:
@@ -899,7 +924,13 @@ def _run_cell(
                 "node_local_denial_ttl_s": nodelocal_ttl["denial_ttl_s"],
                 "node_local_misses": nodelocal_misses,
                 "node_local_hits": nodelocal_hits,
+                "node_local_requests": nodelocal_requests,
                 "node_local_metrics": nodelocal_after if node_local_dns else {},
+                "coredns_before": coredns_before,
+                "coredns_after": coredns_after,
+                "coredns_cache_requests": coredns_requests,
+                "coredns_cache_misses": coredns_misses,
+                "coredns_cache_hits": coredns_hits,
                 "placement": placement,
                 "endpoint_samples": len(endpoints.samples) if endpoints else 0,
                 "cilium_before": cilium_before,
@@ -918,14 +949,23 @@ def _run_cell(
         if stopped_node and not kube.node_ready(stopped_node):
             start_node(stopped_node)
             _wait_node_up(kube, stopped_node)
+        if stopped_node and "after_return" not in cleanup:
+            cleanup["after_return"] = cleanup_after_node_return(kube, stopped_node)
         node_local.set_enabled(node_local_before)
         coredns.set_replicas(original_replicas)
-        coredns.wait_replicas(original_replicas)
+        # После возврата остановленного узла его Cilium agent и поды
+        # поднимаются дольше 120 с; ждём CoreDNS с тем же запасом, что и
+        # готовность реплики после отказа, чтобы finally не ронял уже
+        # измеренную ячейку.
+        coredns.wait_replicas(
+            original_replicas, timeout_s=COREDNS_READY_TIMEOUT_S
+        )
         if autoscaler_replicas:
             coredns.set_autoscaler_replicas(autoscaler_replicas)
         if restart_needed:
             for variant in variants:
                 _restart_data_pods(variant)
+    cell_result["cleanup"] = cleanup
     return cell_result
 
 
@@ -964,3 +1004,14 @@ def test_dns_matrix(
     if REPEATS > 1:
         name += f"-r{repeat + 1}"
     dump_artifact(artifacts_dir, name, result)
+    cleanup = result.get("cleanup", {})
+    failed = [
+        step
+        for step in ("before", "node_at_start", "after_return")
+        if cleanup.get(step) is not None and not cleanup[step].get("ok", False)
+    ]
+    if failed:
+        pytest.fail(
+            "очистка стенда после ячейки не прошла: "
+            f"{', '.join(failed)}; cleanup={cleanup}"
+        )

@@ -97,6 +97,27 @@ def pod_json_to_pod(item: dict) -> Pod:
     )
 
 
+def _container_status_unknown(item: dict) -> bool:
+    """Повторить колонку STATUS `kubectl get pods`: контейнер в неизвестном состоянии.
+
+    `ContainerStatusUnknown` kubectl печатает из `status.reason`, состояния
+    init-контейнера (`Init:ContainerStatusUnknown`) или обычного контейнера.
+    После остановки узла старые поды, которые контроллеры заменили новыми,
+    остаются в API с этим статусом: kubelet мёртвой ВМ удаление не подтвердил.
+    """
+
+    status = item.get("status") or {}
+    if status.get("reason") == "ContainerStatusUnknown":
+        return True
+    for field in ("initContainerStatuses", "containerStatuses"):
+        for container in status.get(field) or []:
+            state = container.get("state") or {}
+            for phase in ("waiting", "terminated"):
+                if (state.get(phase) or {}).get("reason") == "ContainerStatusUnknown":
+                    return True
+    return False
+
+
 def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -199,13 +220,7 @@ class Kube:
         payload = json.loads(self._run(args) or '{"items": []}')
         return [pod_json_to_pod(item) for item in payload.get("items", [])]
 
-    def get_pods_all_namespaces(self, selector: str = "") -> list[Pod]:
-        """Поды всех namespace: drain и раскладка считают копии вместе.
-
-        `-n` здесь не годится: копии варианта живут в разных namespace, а
-        поды с одинаковым именем у них совпадают.
-        """
-
+    def _all_pods_items(self, selector: str = "") -> list[dict]:
         args = [self.kubectl]
         if self.context:
             args += ["--context", self.context]
@@ -213,7 +228,32 @@ class Kube:
         if selector:
             args += ["-l", selector]
         payload = json.loads(self._run(args) or '{"items": []}')
-        return [pod_json_to_pod(item) for item in payload.get("items", [])]
+        return list(payload.get("items") or [])
+
+    def get_pods_all_namespaces(self, selector: str = "") -> list[Pod]:
+        """Поды всех namespace: drain и раскладка считают копии вместе.
+
+        `-n` здесь не годится: копии варианта живут в разных namespace, а
+        поды с одинаковым именем у них совпадают.
+        """
+
+        return [pod_json_to_pod(item) for item in self._all_pods_items(selector)]
+
+    def stale_unknown_pods(self) -> list[Pod]:
+        """Поды в состоянии `ContainerStatusUnknown` во всех namespace.
+
+        Их оставляет остановка узла: контроллеры пересоздают поды, а старые
+        висят в API, потому что kubelet остановленной ВМ не подтвердил
+        удаление. За серию ячеек DNS-матрицы набрались сотни таких подов,
+        поэтому чистка идёт по всем namespace, а не только по namespace
+        стенда: в `kube-system` так же копятся старые поды Cilium и CoreDNS.
+        """
+
+        return [
+            pod_json_to_pod(item)
+            for item in self._all_pods_items()
+            if _container_status_unknown(item)
+        ]
 
     def node_zones(self) -> dict[str, str]:
         """Имя узла → зона. Нужно для проверки раскладки перед замером."""
@@ -307,11 +347,42 @@ class Kube:
         ns = self.namespace if namespace is None else namespace
         return self.get_raw(f"/api/v1/namespaces/{ns}/pods/{pod}:{port}/proxy/{path.lstrip('/')}")
 
-    def delete_pod(self, pod: str, *, wait: bool = False, grace: int | None = 0) -> None:
-        args = self.base() + ["delete", "pod", pod, f"--wait={'true' if wait else 'false'}"]
+    def delete_pods(
+        self,
+        pods: Sequence[str],
+        *,
+        wait: bool = False,
+        grace: int | None = 0,
+        force: bool = False,
+        ignore_not_found: bool = False,
+    ) -> None:
+        if not pods:
+            return
+        args = self.base() + ["delete", "pod", *pods, f"--wait={'true' if wait else 'false'}"]
         if grace is not None:
             args.append(f"--grace-period={grace}")
+        if force:
+            args.append("--force")
+        if ignore_not_found:
+            args.append("--ignore-not-found")
         self._run(args)
+
+    def delete_pod(
+        self,
+        pod: str,
+        *,
+        wait: bool = False,
+        grace: int | None = 0,
+        force: bool = False,
+        ignore_not_found: bool = False,
+    ) -> None:
+        self.delete_pods(
+            [pod],
+            wait=wait,
+            grace=grace,
+            force=force,
+            ignore_not_found=ignore_not_found,
+        )
 
     def apply(self, path: str) -> str:
         return self._run(self.base() + ["apply", "-f", str(path)])
@@ -347,6 +418,30 @@ class Kube:
 
     def uncordon(self, node: str) -> None:
         self._run(kubectl_base(None, self.context) + ["uncordon", node])
+
+    def node_taints(self, node: str) -> list[str]:
+        """Ключи taint-ов узла: по ним видно, вернулся ли узел в рабочее состояние."""
+
+        item = self.get_object("node", node)
+        taints = item.get("spec", {}).get("taints") or []
+        return sorted(str(taint["key"]) for taint in taints if taint.get("key"))
+
+    def remove_node_taints(self, node: str, keys: Sequence[str]) -> list[str]:
+        """Снять перечисленные taint-и узла и вернуть реально снятые ключи.
+
+        `kubectl taint nodes <node> <key>-` снимает taint по ключу, но на
+        отсутствующем ключе завершается ошибкой. Поэтому сначала читается
+        список taint-ов узла, и команда идёт только по тем, что есть.
+        """
+
+        present = set(self.node_taints(node))
+        removed: list[str] = []
+        for key in dict.fromkeys(keys):
+            if key not in present:
+                continue
+            self._run(kubectl_base(None, self.context) + ["taint", "nodes", node, f"{key}-"])
+            removed.append(key)
+        return removed
 
     def helm(self, *args: str) -> str:
         return self._run([self.helm_bin, *args])
