@@ -156,15 +156,17 @@ metrics:
   exporter:
     image:
       tag: "v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
-  # ServiceMonitor и PodMonitor чарта не включаем: скрейп с подов идёт через
-  # наш VMPodScrape (monitoring/redis-scrapes.yaml), одинаково у всех четырёх
-  # вариантов, а ServiceMonitor и PodMonitor дали бы дубли тех же метрик.
-  # VM-оператор конвертирует PodMonitor в VMPodScrape в namespace релиза, и
-  # после выключения оставляет его без ownerReferences.
+  # PodMonitor чарта — единственный источник скрейпа: один endpoint /metrics
+  # на порт exporter, селектор выбирает только поды данных этого релиза
+  # (у Sentinel нет exporter). Без namespaceSelector PodMonitor скрейпит поды
+  # своего namespace, поэтому у копий в <namespace>-a и -b свои PodMonitor.
+  # VM-оператор конвертирует его в VMPodScrape в namespace релиза, поэтому
+  # собственного VMPodScrape redis-groundhog2k в monitoring/redis-scrapes.yaml
+  # нет. ServiceMonitor не включаем: он дал бы второй скрейп тех же подов.
   serviceMonitor:
     enabled: false
   podMonitor:
-    enabled: false
+    enabled: true
 
 sentinelResources:
   requests:
@@ -256,6 +258,13 @@ metrics:
   image:
     tag: "v1.100.0-alpine@sha256:a6fbd5a676ba44e02261aec7796a8e3a8ac53868204133cbaf6d475bac73be77"
     pullPolicy: IfNotPresent
+  # PodMonitor чарта (появился в 0.42.10) не включаем: он рендерит два endpoint
+  # на тот же порт metrics — /metrics для Redis и /scrape для Sentinel, — и
+  # каждый даёт свою серию redis_up на под. Без нашего VMPodScrape вышло бы по
+  # две серии на под; скрейп задаёт один VMPodScrape redis-cloudpirates в
+  # monitoring/redis-scrapes.yaml.
+  podMonitor:
+    enabled: false
 
 # Sentinel анонсирует себя и мастер по DNS-имени headless-сервиса, а не по IP.
 # Имена резолвятся при каждом подключении — к мастеру и между Sentinel, — то
@@ -417,12 +426,16 @@ metrics:
   exporter:
     image:
       tag: "v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
-  # PodMonitor из 1.1.1 не включаем: он дублирует скрейп нашего VMPodScrape
-  # (monitoring/redis-scrapes.yaml), ограничен только namespace релиза (копия в
-  # <namespace>-b не скрейпится), а сконвертированный VM-оператором VMPodScrape
-  # после выключения остаётся в namespace без ownerReferences.
+  # PodMonitor чарта — единственный источник скрейпа: один endpoint на порт
+  # metrics (путь по умолчанию /metrics), interval 30s, селектор выбирает
+  # только поды данных (Sentinel с name: valkey-sentinel не выбирается).
+  # namespaceSelector.matchNames указывает namespace релиза, поэтому у копии
+  # в <namespace>-b свой PodMonitor в своём namespace и она тоже скрейпится.
+  # VM-оператор конвертирует PodMonitor в VMPodScrape в namespace релиза,
+  # поэтому собственного VMPodScrape valkey-official в
+  # monitoring/redis-scrapes.yaml нет.
   podMonitor:
-    enabled: false
+    enabled: true
 
 # HAProxy умеет ходить в мастер через Sentinel. Включите, если нужен единый
 # стабильный адрес для записи вместо клиентского Sentinel-дискавери.
@@ -558,7 +571,7 @@ spec:
 
 Установка VictoriaMetrics K8s Stack, Traefik, Grafana, скрейпов и дашборда — в [docs/monitoring.md](docs/monitoring.md).
 
-Открыл issue про отсутствие `PodMonitor` для чартов groundhog2k и CloudPirates и для сайдкара экспортёра в `valkey-operator`. `PodMonitor` нужен, чтобы скрейпить поды напрямую по порту 9121, независимо от `Service`, готовности пода и имён сервисов и портов. В CloudPirates 0.42.10 `metrics.podMonitor` появился (issue [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) закрыт), но чарт рендерит два endpoint на порт `metrics`: `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel. Оператор VictoriaMetrics конвертирует `PodMonitor` в `VMPodScrape`, и в замере 2026-12-21 `redis_up` по namespace дал 21 серию вместо 15: у каждого пода CloudPirates по три серии (`scrape_target=redis`, `scrape_target=sentinel` и наша от `VMPodScrape`), `count by (namespace, pod)` равен 3, проверка `== 1` в `test_coexistence` падает. После выключения `metrics.podMonitor` сконвертированный `VMPodScrape` остаётся без `ownerReferences` и удаляется вручную. В groundhog2k 2.5.6 `metrics.podMonitor` тоже появился (issue [#1631](https://github.com/groundhog2k/helm-charts/issues/1631) закрыт, PR [#1632](https://github.com/groundhog2k/helm-charts/pull/1632)): чарт рендерит один endpoint `/metrics` на порт `exporter` с селектором `app.kubernetes.io/name: redis` и `app.kubernetes.io/instance: <release>`. Оператор VictoriaMetrics конвертирует его в `VMPodScrape` `redis-groundhog2k` в namespace релиза; в замере 2026-12-22 с ним `redis_up` по namespace дал 6 серий вместо 3 — у каждого пода по две серии с `job=redis-valkey-lab/redis-groundhog2k` от сконвертированного `PodMonitor` и `job=vmks/redis-groundhog2k` от нашего `VMPodScrape`, `count by (namespace, pod)` равен 2. После выключения `metrics.podMonitor` Helm удаляет `PodMonitor`, а сконвертированный `VMPodScrape` остаётся без `ownerReferences`, и его удаляют вручную. В официальном чарте Valkey 1.1.1 `metrics.podMonitor` тоже есть: один endpoint на порт `metrics` (`interval: 30s`), селектор `app.kubernetes.io/name: valkey` (только поды данных, Sentinel не выбирается) и `namespaceSelector.matchNames` со своим namespace релиза. В замере 2026-12-22 с включённым `PodMonitor` `redis_up` по `valkey-official-*` дал 6 серий вместо 3: у каждого пода по две серии с `job=redis-valkey-lab/valkey-official` и `job=vmks/valkey-official`, `count by (namespace, pod)` равен 2, а раскладка подов не изменилась. После выключения сконвертированный `VMPodScrape` `valkey-official` остался в `redis-valkey-lab` без `ownerReferences` и удалён вручную; старые серии `job=redis-valkey-lab/valkey-official` ещё несколько минут видны в vmselect до истечения окна устаревания. `namespaceSelector.matchNames` вдобавок не скрейпит копию в `<namespace>-b` из `test_coexistence`. Поэтому в values CloudPirates, groundhog2k и valkey-official `metrics.podMonitor.enabled: false`, у groundhog2k ещё `metrics.serviceMonitor.enabled: false`, а скрейп с подов задают собственные `VMPodScrape` в `monitoring/redis-scrapes.yaml`.
+Мониторинг снимает метрики с подов через `PodMonitor` чартов или собственный `VMPodScrape`, по одному источнику на вариант. У groundhog2k и официального Valkey включён `metrics.podMonitor` чарта, собственных `VMPodScrape` для них нет: VM-оператор конвертирует `PodMonitor` в `VMPodScrape` в namespace релиза. По рендеру у groundhog2k один endpoint `/metrics` на порт `exporter` и селектор только подов данных, а у Valkey один endpoint на порт `metrics`, `interval: 30s`, селектор только подов данных и `namespaceSelector.matchNames` своего namespace. `metadata.namespace` в шаблонах нет, поэтому у копий в `<namespace>-a` и `<namespace>-b` свои `PodMonitor` в своих namespace и обе копии скрейпятся. У CloudPirates `metrics.podMonitor` выключен: чарт рендерит два endpoint на порт `metrics` (`/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel), и каждый endpoint даёт свою серию `redis_up` на под. У valkey-operator своего `PodMonitor` нет (issue [#893](https://github.com/valkey-io/valkey-operator/issues/893)). Поэтому в `monitoring/redis-scrapes.yaml` остались только `VMPodScrape` для CloudPirates и valkey-operator с `namespaceSelector.any: true`, а `ServiceMonitor` чартов выключен. С дефолтным VM-оператором выключение `metrics.podMonitor` оставляет сконвертированный `VMPodScrape` без `ownerReferences`, и он продолжает скрейпить; в values стенда включён `victoria-metrics-operator.operator.enable_converter_ownership: true`, чтобы оператор ставил `ownerReferences` и `VMPodScrape` удалялся сборщиком мусора вместе с `PodMonitor`.
 
 ## Chaos Mesh
 
@@ -1478,12 +1491,12 @@ DNS. В замере 2026-12-21 с двумя репликами CoreDNS пос�
 **groundhog2k/helm-charts**
 
 - [#1611](https://github.com/groundhog2k/helm-charts/issues/1611) — при `haMode.enabled` Sentinel работает сайдкаром в подах данных, а spread по зонам по умолчанию не задан: отказ зоны с двумя подами снимает кворум Sentinel. Закрыт 2026-11-23; в чарте 2.5.6 `topologySpreadConstraints` по-прежнему пуст, поэтому в стенде spread задан явно.
-- [#1631](https://github.com/groundhog2k/helm-charts/issues/1631) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Закрыт 2026-12-21, исправлено в 2.5.6 (PR [#1632](https://github.com/groundhog2k/helm-charts/pull/1632)): `metrics.podMonitor` рендерит один endpoint `/metrics` на порт `exporter`. В стенде `metrics.podMonitor.enabled: false`: VM-оператор конвертирует `PodMonitor` в `VMPodScrape` своего namespace, `redis_up` даёт 6 серий вместо 3 (по 2 на под), а после выключения сконвертированный `VMPodScrape` остаётся без `ownerReferences`.
+- [#1631](https://github.com/groundhog2k/helm-charts/issues/1631) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Закрыт 2026-12-21, исправлено в 2.5.6 (PR [#1632](https://github.com/groundhog2k/helm-charts/pull/1632)): `metrics.podMonitor` рендерит один endpoint `/metrics` на порт `exporter` с селектором только подов данных. В стенде `metrics.podMonitor.enabled: true`, это единственный скрейп варианта; `metrics.serviceMonitor.enabled: false`. У копий в разных namespace свои `PodMonitor`, потому что `metadata.namespace` в шаблоне нет и `namespaceSelector` не задан.
 
 **CloudPirates-io/helm-charts**
 
 - [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.11.
-- [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Закрыт 2026-12-21, исправлено в 0.42.10: `metrics.podMonitor` рендерит два endpoint, `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel (`scrape_target=sentinel`). В стенде `metrics.podMonitor.enabled: false`, скрейп с подов задан общим `VMPodScrape`: VM-оператор конвертирует `PodMonitor` в `VMPodScrape` своего namespace, и `redis_up` даёт 21 серию вместо 15 (по 3 на под CloudPirates), а `count by (namespace, pod)` равен 3 вместо 1.
+- [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Закрыт 2026-12-21, исправлено в 0.42.10: `metrics.podMonitor` рендерит два endpoint, `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel (`scrape_target=sentinel`). Оба endpoint смотрят на один порт `metrics`, поэтому на каждый под приходится две серии `redis_up`. В стенде `metrics.podMonitor.enabled: false`, скрейп с подов задаёт один `VMPodScrape` `redis-cloudpirates`.
 
 **valkey-io/valkey-operator**
 

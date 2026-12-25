@@ -3,8 +3,9 @@
 # Стек ставит оператор VictoriaMetrics, VMCluster (хранилище), VMAgent
 # (скрейпы), VMAlert и Alertmanager, Grafana, kube-state-metrics и
 # node-exporter. Метрики Redis и Valkey забираются с redis_exporter, который
-# уже работает сайдкаром в каждом поде с данными: скрейпы описаны в
-# monitoring/redis-scrapes.yaml.
+# уже работает сайдкаром в каждом поде с данными: у groundhog2k и официального
+# Valkey это PodMonitor чарта (оператор конвертирует его в VMPodScrape), у
+# CloudPirates и valkey-operator — VMPodScrape из monitoring/redis-scrapes.yaml.
 #
 # Хранилище — VMCluster, а не VMSingle. Диск yc-network-ssd зональный, и
 # единственная копия метрик умирает вместе со своей зоной; стенд меряет как раз
@@ -73,6 +74,12 @@ victoria-metrics-operator:
   # Две реплики: активна одна (leader election через Lease), вторая берёт
   # управление при отказе зоны с лидером.
   replicaCount: 2
+  # Сконвертированный из PodMonitor VMPodScrape получает ownerReferences на
+  # PodMonitor: при выключении PodMonitor Helm удаляет его, а сборщик мусора —
+  # VMPodScrape. По умолчанию оператор оставляет VMPodScrape без владельца,
+  # и тот продолжает скрейпить поды.
+  operator:
+    enable_converter_ownership: true
   priorityClassName: vmks-critical
   podDisruptionBudget:
     enabled: true

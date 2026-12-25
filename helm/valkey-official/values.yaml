@@ -105,12 +105,16 @@ metrics:
   exporter:
     image:
       tag: "v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
-  # PodMonitor из 1.1.1 не включаем: он дублирует скрейп нашего VMPodScrape
-  # (monitoring/redis-scrapes.yaml), ограничен только namespace релиза (копия в
-  # <namespace>-b не скрейпится), а сконвертированный VM-оператором VMPodScrape
-  # после выключения остаётся в namespace без ownerReferences.
+  # PodMonitor чарта — единственный источник скрейпа: один endpoint на порт
+  # metrics (путь по умолчанию /metrics), interval 30s, селектор выбирает
+  # только поды данных (Sentinel с name: valkey-sentinel не выбирается).
+  # namespaceSelector.matchNames указывает namespace релиза, поэтому у копии
+  # в <namespace>-b свой PodMonitor в своём namespace и она тоже скрейпится.
+  # VM-оператор конвертирует PodMonitor в VMPodScrape в namespace релиза,
+  # поэтому собственного VMPodScrape valkey-official в
+  # monitoring/redis-scrapes.yaml нет.
   podMonitor:
-    enabled: false
+    enabled: true
 
 # HAProxy умеет ходить в мастер через Sentinel. Включите, если нужен единый
 # стабильный адрес для записи вместо клиентского Sentinel-дискавери.
