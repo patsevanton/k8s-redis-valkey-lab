@@ -1190,35 +1190,6 @@ stop. В r2 и r4 платформа вернула узел в `Ready=True` р�
   `node_transitions` воспроизводят ровно эту цепочку (`True -> False` через
   3,5–7,8 с, `Unknown` через 63,9–66,5 с), а IP всё это время остаётся в
   `addresses` и не появляется в `notReadyAddresses`.
-- [#77650](https://github.com/kubernetes/kubernetes/issues/77650) — «No DNS
-  resolve for 5 min after node failure (CoreDNS)»: тот же симптом (DNS не
-  работает около 5 минут после отказа узла с подом CoreDNS). Закрыт
-  2019-06-14: автор не воспроизвёл проблему при запросе отдельных подов, причина
-  не установлена. Наш замер даёт механизм, совместимый с симптомом при
-  300-секундном toleration по умолчанию, но сам issue не доказывает ту же
-  причину.
-- [#114295](https://github.com/kubernetes/kubernetes/issues/114295) — «Node
-  lifecycle controller takes too long to mark pods NotReady»: последовательный
-  `monitorNodeHealth` задерживал перевод подов в `NotReady` при массовом отказе
-  (~50 узлов сразу). Исправлен PR
-  [#114296](https://github.com/kubernetes/kubernetes/pull/114296) (смержен
-  2023-01-12, параллельная обработка узлов). К нашему стенду не относится: один
-  узел становится `Ready=False` через 3,5–7,8 с, а не через десятки секунд.
-- [#116965](https://github.com/kubernetes/kubernetes/issues/116965) — «Graceful
-  Node Shutdown does not update endpoints for terminating pods»: при штатном
-  завершении узел не убирает завершающийся под из EndpointSlice до перехода пода
-  в `Completed`/`Failed`. Открыт. Пересекается с ранней фазой нашего замера:
-  kubelet уже сообщил `Ready=False`, под ещё отвечает 5–8 с, а endpoint остаётся
-  готовым; в наших повторах под не удалялся штатно, а endpoint не переходил в
-  `notReadyAddresses` и после перехода узла в `Unknown`.
-- [#125618](https://github.com/kubernetes/kubernetes/issues/125618) — «Node
-  Lifecycle Controller does not mark pods not ready when node becomes
-  Ready=False»: живой kubelet с `Ready=False` не повод убирать все поды узла из
-  трафика. Закрыт 2026-11-18 как not planned, в закрытии указано, что случай
-  graceful shutdown остаётся в
-  [#116965](https://github.com/kubernetes/kubernetes/issues/116965). Наш
-  основной сценарий не этот: узел затем уходит в `Unknown`, но первая фаза
-  (`Ready=False`, пока под ещё отвечает) описывается тем же issue.
 
 **Почему окно периодически длинное или короткое.** Это не один и тот же
 дефект, который то срабатывает, то нет, а смесь двух исходов одного процесса:
