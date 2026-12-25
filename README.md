@@ -1164,6 +1164,32 @@ stop. В r2 и r4 платформа вернула узел в `Ready=True` р�
 
 **Связь с issue Kubernetes.**
 
+- [#112733](https://github.com/kubernetes/kubernetes/issues/112733) — «Node
+  lifecycle controller does not `markPodsNotReady` when the node `Ready` state
+  changes from `false` to `unknown`»: открыт, `triage accepted`, `sig/node`,
+  `good first issue`. Контроллер жизни узла запускает `markPodsNotReady` только
+  при переходе `Ready` из `true` в `unknown`, а переход `false -> unknown`
+  пропускает, поэтому поды остаются `Ready=True`, и трафик продолжает идти на
+  узел. Воспроизведение в issue (сначала остановить containerd до `Ready=False`,
+  затем kubelet или узел до `Ready=Unknown`) и отчёт из продакшена от
+  2026-12-02 (узел при graceful shutdown успел поставить `Ready=False`, затем
+  потерял сеть и стал `Unknown`) повторяют нашу цепочку `True -> False ->
+  Unknown` и сохранение IP в `addresses`. На исправление открыты
+  PR [#140197](https://github.com/kubernetes/kubernetes/pull/140197)
+  (`Fixes #112733`, предложен 2026-07-02) и
+  PR [#141089](https://github.com/kubernetes/kubernetes/pull/141089)
+  (предложен 2026-07-31), оба на 2026-12-25 не смержены. Это наиболее прямое
+  совпадение с нашим замером.
+- [#109998](https://github.com/kubernetes/kubernetes/issues/109998) — «endpoint
+  not update even if pod had deleted when node shutdown»: более ранний issue
+  того же механизма (открыт 2022-05-12, `triage accepted`), в обсуждении
+  #112733 назван исходным дубликатом. При graceful shutdown узел проходит
+  `True -> False` от kubelet, затем `False -> Unknown` по таймауту
+  контроллера, а `monitorNodeHealth` обрабатывает только `True -> Unknown` и не
+  помечает поды `NotReady` при `False -> Unknown`; endpoint остаётся. Наши
+  `node_transitions` воспроизводят ровно эту цепочку (`True -> False` через
+  3,5–7,8 с, `Unknown` через 63,9–66,5 с), а IP всё это время остаётся в
+  `addresses` и не появляется в `notReadyAddresses`.
 - [#77650](https://github.com/kubernetes/kubernetes/issues/77650) — «No DNS
   resolve for 5 min after node failure (CoreDNS)»: тот же симптом (DNS не
   работает около 5 минут после отказа узла с подом CoreDNS). Закрыт
@@ -1185,15 +1211,6 @@ stop. В r2 и r4 платформа вернула узел в `Ready=True` р�
   kubelet уже сообщил `Ready=False`, под ещё отвечает 5–8 с, а endpoint остаётся
   готовым; в наших повторах под не удалялся штатно, а endpoint не переходил в
   `notReadyAddresses` и после перехода узла в `Unknown`.
-- [#109998](https://github.com/kubernetes/kubernetes/issues/109998) — «endpoint
-  not update even if pod had deleted when node shutdown»: при graceful shutdown
-  узел проходит `True -> False` от kubelet, затем `False -> Unknown` по
-  таймауту контроллера, а `monitorNodeHealth` обрабатывает только `True ->
-  Unknown` и не помечает поды `NotReady` при `False -> Unknown`; endpoint
-  остаётся. Открыт, `triage accepted`. Наши `node_transitions` воспроизводят
-  ровно эту цепочку (`True -> False` через 3,5–7,8 с, `Unknown` через
-  63,9–66,5 с), а IP всё это время остаётся в `addresses` и не появляется в
-  `notReadyAddresses` — из перечисленных issue это наиболее прямое совпадение.
 - [#125618](https://github.com/kubernetes/kubernetes/issues/125618) — «Node
   Lifecycle Controller does not mark pods not ready when node becomes
   Ready=False»: живой kubelet с `Ready=False` не повод убирать все поды узла из
