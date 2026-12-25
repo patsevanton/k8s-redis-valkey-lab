@@ -287,8 +287,10 @@ patch `topologySpreadConstraints`/`nodeSelector` не делается.
    (минимум по `ckquorum`), `t_coredns_ready_s` (для `dns` — от конца паузы
    до восстановления реплик, для `zone` — от остановки узла до появления
    `E2E_DNS_COREDNS_REPLICAS` готовых реплик вне остановленного узла). В
-   артефакт ячейки (`dns-zone-*.json`) пишутся сырые отсчёты каждой попытки
-   пробы (`raw_samples`): время, под, этапы `sentinel`/`getent`, команда,
+   артефакт ячейки (`dns-{outage}-{plain|nodelocal}[-rN].json`: например,
+   `dns-dns-plain.json` или `dns-zone-nodelocal-r2.json`) пишутся сырые
+   отсчёты каждой попытки пробы (`raw_samples`): время, под, этапы
+   `sentinel`/`getent`, команда,
    ответ, латентность и ошибка, а также снимки Sentinel во время ячейки,
    `resolv.conf`, размещение и backend-адреса Cilium. Для
    NodeLocal DNSCache через API proxy снимаются метрики порта 9253: TTL из
@@ -341,16 +343,17 @@ DNAT-ится BPF-картой Cilium сразу в поды CoreDNS, поэто
 же путь через CoreDNS; `valid` проверяет только наличие подов NodeLocal, а не
 перехват трафика.
 
-Повторный замер 2026-12-23 с фиксированным узлом и двумя повторами
+Повторный замер 2026-12-23 (`20261223-adf-dns-zone` и `20261223-adf-dns-dns`)
+с фиксированным узлом `rc1a-redis-ekaq` и двумя повторами
 (`E2E_DNS_ZONE=ru-central1-a`, `E2E_DNS_REPEATS=2`) показал, что разброс окна
-`zone` не связан с узлом и зоной: на одном узле `rc1a-redis-ekaq` повтор 1 дал
-280,4 с без NodeLocal и 287,5 с с ним, повтор 2 — 20,9 и 19,8 с. Время
-удаления endpoint из `kube-dns` (304,6–313,0 с) и готовности CoreDNS
-(337,3–346,8 с) при этом стабильно. Для `dns` окно 215,3 с без NodeLocal и
-216,5 с с ним (кворум 3 и 2 из 3).
+`zone` не связан с узлом и зоной: повтор 1 дал 280,4 с без NodeLocal и 287,5 с
+с ним, повтор 2 — 20,9 и 19,8 с. Время удаления endpoint из `kube-dns`
+(304,6–313,0 с) и готовности CoreDNS (337,3–346,8 с) при этом стабильно. Для
+`dns` окно 215,3 с без NodeLocal и 216,5 с с ним (кворум 3 и 2 из 3).
 
-Сырые отсчёты 2026-12-23 (`20261223-issue168-zone-ygik2`, узел
-`rc1a-redis-ygik`, `ru-central1-a`, два повтора plain/nodelocal) объяснили
+Отдельный прогон того же дня с сырыми отсчётами (`20261223-issue168-zone-ygik2`,
+узел `rc1a-redis-ygik`, `ru-central1-a`, два повтора plain/nodelocal; это
+другой узел и другое окно, не повторы `rc1a-redis-ekaq` выше) объяснил
 короткое и длинное окно `zone`. Короткое `dns_window_s` (14,1–21,7 с) — не
 восстановление DNS, а первый удачный `getent` после отказа: мёртвый endpoint
 CoreDNS остаётся в `kube-dns` 306,6–310,9 с, Cilium в strict-режиме продолжает
@@ -497,7 +500,7 @@ API: `metrics-server` в Managed Kubernetes нет, а summary есть у kubel
 Серверные метрики после профиля: `used_memory`, число ключей, `evicted_keys`,
 идёт ли `aof_rewrite_in_progress`. Они объясняют, во что упёрся вариант —
 память, диск или CPU. Порядок и изоляция: последовательно по вариантам, после
-функциональных сценариев и до разрушительных.
+установки, failover и coexistence и до разрушительных сценариев.
 
 Если мастер с лимитом 2 CPU не ответил Sentinel за `down-after-milliseconds`,
 вариант уходит в failover прямо во время профиля, и клиент получает обрыв.
@@ -612,14 +615,16 @@ Writer — один процесс на вариант, N потоков (по �
 
 ## 8. Отчёт
 
-`artifacts/<run-id>/report.json` + `report.md`. В JSON:
+`artifacts/<run-id>/report.json` + `report.md`. В JSON (числовые метрики
+схематичные, `chart`, `image` и имена артефактов — фактические):
 
 ```json
 {
   "run": {"id": "...", "started": "...", "git_sha": "..."},
   "variants": {
     "redis-cloudpirates": {
-      "chart": "0.42.11", "image": "redis:8.12.2",
+      "chart": "oci://registry-1.docker.io/cloudpirates/redis:0.42.11",
+      "image": "docker.io/redis:8.12.2@sha256:ff2d5c1a874e9405c678240a9ba675906e78947d50cd564d34bcf6ba4c6125da",
       "server_version": "8.12.2", "mode": "replication",
       "scenarios": {
         "failover": {
@@ -630,7 +635,7 @@ Writer — один процесс на вариант, N потоков (по �
                       "errors": {"READONLY": 12}},
           "invariants": {"master_changed": true, "write_resumed": true,
                          "health_ok": true, "no_split_brain": true},
-          "artifacts": ["cloudpirates-failover.json"]
+          "artifacts": ["redis-cloudpirates-failover.json"]
         },
         "data_loss": {
           "status": "pass",
@@ -638,7 +643,7 @@ Writer — один процесс на вариант, N потоков (по �
                       "writes_lost": 0, "max_missing_seq": null,
                       "loss_window_s": 0.0, "rpo_limit": 1250},
           "invariants": {"rpo_ok": true, "quorum_restored": true},
-          "artifacts": ["cloudpirates-failover.json"]
+          "artifacts": ["redis-cloudpirates-failover.json"]
         }
       }
     }
@@ -736,8 +741,8 @@ nightly. Секреты: сервисный аккаунт YC в CI-переме
 
 ## 12. Риски и открытые вопросы
 
-- **Четыре варианта на трёх узлах** — на грани по памяти (16 ГБ на узел,
-  2,1–2,4 ГиБ занято; на шести узлах по 8 ГБ подов на узел вдвое меньше).
+- **Четыре варианта на трёх узлах** — на грани по памяти (16 ГиБ на узел,
+  2,1–2,4 ГиБ занято; на шести узлах по 8 ГиБ подов на узел вдвое меньше).
   Параллельный прогон с нагрузкой 400 МБ может упереться в память; нужен
   отдельный флаг объёма данных (`--data-size` пока не реализован) и
   последовательный запуск.
