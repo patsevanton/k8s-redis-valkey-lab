@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" width="1200" height="900" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 900" width="972" height="900" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
   <defs>
     <marker id="arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
@@ -14,121 +14,121 @@
     </marker>
   </defs>
 
-  <rect width="1200" height="900" fill="#f8fafc"/>
+  <rect width="972" height="900" fill="#f8fafc"/>
 
-  <text x="30" y="42" font-size="13.5" fill="#475569">Почему Sentinel у FQDN-вариантов (redis-cloudpirates, valkey-official) висит, пока Kubernetes не уберёт IP мёртвой реплики CoreDNS.</text>
+  <text x="24.3" y="42" font-size="10.94" fill="#475569">Почему Sentinel у FQDN-вариантов (redis-cloudpirates, valkey-official) висит, пока Kubernetes не уберёт IP мёртвой реплики CoreDNS.</text>
 
   <!-- Flow -->
-  <rect x="30" y="90" width="1140" height="320" rx="14" fill="#ffffff" stroke="#dbe3ee"/>
+  <rect x="24.3" y="90" width="923.4" height="320" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
 
   <!-- Pod -->
-  <rect x="50" y="116" width="230" height="180" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
-  <text x="165" y="142" font-size="13.5" font-weight="700" fill="#92400e" text-anchor="middle">Под с Sentinel</text>
-  <text x="165" y="160" font-size="11" fill="#92400e" text-anchor="middle">FQDN-варианты</text>
-  <line x1="70" y1="172" x2="260" y2="172" stroke="#fde68a"/>
-  <text x="68" y="192" font-size="11" fill="#78350f">get-master-addr-by-name</text>
-  <text x="68" y="209" font-size="11" fill="#78350f">→ FQDN мастера</text>
-  <text x="68" y="232" font-size="11" fill="#78350f">getaddrinfo(имя мастера)</text>
-  <text x="68" y="249" font-size="10.5" fill="#92400e">dnsConfig: timeout 1, attempts 2, ndots 2</text>
-  <text x="68" y="272" font-size="10.5" fill="#92400e">запрос блокирует поток Sentinel ~20 с</text>
+  <rect x="40.5" y="116" width="186.3" height="180" rx="9.72" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="133.65" y="142" font-size="10.94" font-weight="700" fill="#92400e" text-anchor="middle">Под с Sentinel</text>
+  <text x="133.65" y="160" font-size="8.91" fill="#92400e" text-anchor="middle">FQDN-варианты</text>
+  <line x1="56.7" y1="172" x2="210.6" y2="172" stroke="#fde68a"/>
+  <text x="55.08" y="192" font-size="8.91" fill="#78350f">get-master-addr-by-name</text>
+  <text x="55.08" y="209" font-size="8.91" fill="#78350f">→ FQDN мастера</text>
+  <text x="55.08" y="232" font-size="8.91" fill="#78350f">getaddrinfo(имя мастера)</text>
+  <text x="55.08" y="249" font-size="8.5" fill="#92400e">dnsConfig: timeout 1, attempts 2, ndots 2</text>
+  <text x="55.08" y="272" font-size="8.5" fill="#92400e">запрос блокирует поток Sentinel ~20 с</text>
 
-  <line x1="280" y1="190" x2="324" y2="190" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
+  <line x1="226.8" y1="190" x2="262.44" y2="190" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
 
   <!-- kube-dns service -->
-  <rect x="330" y="122" width="220" height="100" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
-  <text x="440" y="148" font-size="13" font-weight="700" fill="#1d4ed8" text-anchor="middle">Service kube-dns</text>
-  <text x="440" y="168" font-size="11.5" fill="#1e40af" text-anchor="middle">10.96.0.2 · ClusterIP</text>
-  <text x="440" y="188" font-size="10.5" fill="#1d4ed8" text-anchor="middle">каждый DNS-запрос —</text>
-  <text x="440" y="204" font-size="10.5" fill="#1d4ed8" text-anchor="middle">новый поток к backend</text>
+  <rect x="267.3" y="122" width="178.2" height="100" rx="9.72" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+  <text x="356.4" y="148" font-size="10.53" font-weight="700" fill="#1d4ed8" text-anchor="middle">Service kube-dns</text>
+  <text x="356.4" y="168" font-size="9.31" fill="#1e40af" text-anchor="middle">10.96.0.2 · ClusterIP</text>
+  <text x="356.4" y="188" font-size="8.5" fill="#1d4ed8" text-anchor="middle">каждый DNS-запрос —</text>
+  <text x="356.4" y="204" font-size="8.5" fill="#1d4ed8" text-anchor="middle">новый поток к backend</text>
 
   <!-- NodeLocal bypass -->
-  <rect x="330" y="256" width="220" height="104" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="5 4"/>
-  <text x="440" y="281" font-size="12" font-weight="700" fill="#475569" text-anchor="middle">NodeLocal DNSCache 1.26.4</text>
-  <text x="440" y="300" font-size="11" fill="#64748b" text-anchor="middle">169.254.20.10</text>
-  <text x="440" y="320" font-size="10.5" fill="#64748b" text-anchor="middle">в DNS-трафике подов не участвует</text>
-  <text x="440" y="337" font-size="10.5" fill="#64748b" text-anchor="middle">при Cilium strict</text>
-  <path d="M290,256 V292 H324" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#arrow-slate)"/>
-  <line x1="306" y1="286" x2="316" y2="298" stroke="#dc2626" stroke-width="2"/>
-  <line x1="306" y1="298" x2="316" y2="286" stroke="#dc2626" stroke-width="2"/>
+  <rect x="267.3" y="256" width="178.2" height="104" rx="9.72" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="5 4"/>
+  <text x="356.4" y="281" font-size="9.72" font-weight="700" fill="#475569" text-anchor="middle">NodeLocal DNSCache 1.26.4</text>
+  <text x="356.4" y="300" font-size="8.91" fill="#64748b" text-anchor="middle">169.254.20.10</text>
+  <text x="356.4" y="320" font-size="8.5" fill="#64748b" text-anchor="middle">в DNS-трафике подов не участвует</text>
+  <text x="356.4" y="337" font-size="8.5" fill="#64748b" text-anchor="middle">при Cilium strict</text>
+  <path d="M234.9 256V292H262.44" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#arrow-slate)"/>
+  <line x1="247.86" y1="286" x2="255.96" y2="298" stroke="#dc2626" stroke-width="2"/>
+  <line x1="247.86" y1="298" x2="255.96" y2="286" stroke="#dc2626" stroke-width="2"/>
 
-  <line x1="550" y1="172" x2="604" y2="172" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
+  <line x1="445.5" y1="172" x2="489.24" y2="172" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
 
   <!-- Cilium BPF -->
-  <rect x="610" y="122" width="240" height="100" rx="12" fill="#f0f9ff" stroke="#38bdf8" stroke-width="1.5"/>
-  <text x="730" y="148" font-size="13" font-weight="700" fill="#0369a1" text-anchor="middle">Cilium BPF DNAT</text>
-  <text x="730" y="168" font-size="11" fill="#0c4a6e" text-anchor="middle">kube-proxy-replacement: strict</text>
-  <text x="730" y="187" font-size="10.5" fill="#0369a1" text-anchor="middle">сервис DNAT-ится BPF-картой</text>
-  <text x="730" y="203" font-size="10.5" fill="#0369a1" text-anchor="middle">сразу в поды CoreDNS</text>
-  <text x="730" y="219" font-size="10" fill="#0369a1" text-anchor="middle">мимо iptables node-cache</text>
+  <rect x="494.1" y="122" width="194.4" height="100" rx="9.72" fill="#f0f9ff" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="591.3" y="148" font-size="10.53" font-weight="700" fill="#0369a1" text-anchor="middle">Cilium BPF DNAT</text>
+  <text x="591.3" y="168" font-size="8.91" fill="#0c4a6e" text-anchor="middle">kube-proxy-replacement: strict</text>
+  <text x="591.3" y="187" font-size="8.5" fill="#0369a1" text-anchor="middle">сервис DNAT-ится BPF-картой</text>
+  <text x="591.3" y="203" font-size="8.5" fill="#0369a1" text-anchor="middle">сразу в поды CoreDNS</text>
+  <text x="591.3" y="219" font-size="8.1" fill="#0369a1" text-anchor="middle">мимо iptables node-cache</text>
 
   <!-- Footnote under flow -->
-  <rect x="610" y="242" width="540" height="118" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
-  <text x="628" y="266" font-size="11.5" font-weight="700" fill="#0f172a">Проверено на стенде</text>
-  <text x="628" y="287" font-size="10.5" fill="#475569">coredns_cache_requests_total у NodeLocal</text>
-  <text x="628" y="304" font-size="10.5" fill="#475569">не изменились (1/1/10/10), у CoreDNS 4632 → 4919.</text>
-  <text x="628" y="321" font-size="10.5" fill="#475569">Ячейки «с NodeLocal» мерят тот же путь, что «без него»;</text>
-  <text x="628" y="338" font-size="10.5" fill="#475569">флаг valid проверяет только наличие подов NodeLocal.</text>
-  <text x="628" y="356" font-size="10.5" fill="#64748b">Проба: getent hosts из redis-cloudpirates-0 на rc1d-redis-eniw.</text>
+  <rect x="494.1" y="242" width="437.4" height="118" rx="8.1" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="508.68" y="266" font-size="9.31" font-weight="700" fill="#0f172a">Проверено на стенде</text>
+  <text x="508.68" y="287" font-size="8.5" fill="#475569">coredns_cache_requests_total у NodeLocal</text>
+  <text x="508.68" y="304" font-size="8.5" fill="#475569">не изменились (1/1/10/10), у CoreDNS 4632 → 4919.</text>
+  <text x="508.68" y="321" font-size="8.5" fill="#475569">Ячейки «с NodeLocal» мерят тот же путь, что «без него»;</text>
+  <text x="508.68" y="338" font-size="8.5" fill="#475569">флаг valid проверяет только наличие подов NodeLocal.</text>
+  <text x="508.68" y="356" font-size="8.5" fill="#64748b">Проба: getent hosts из redis-cloudpirates-0 на rc1d-redis-eniw.</text>
 
-  <line x1="850" y1="172" x2="894" y2="172" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
+  <line x1="688.5" y1="172" x2="724.14" y2="172" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
 
   <!-- Endpoints -->
-  <rect x="900" y="110" width="250" height="196" rx="12" fill="#ffffff" stroke="#dbe3ee"/>
-  <text x="1025" y="136" font-size="13" font-weight="700" fill="#0f172a" text-anchor="middle">Endpoints kube-dns</text>
-  <text x="1025" y="153" font-size="10" fill="#64748b" text-anchor="middle">BPF-карта сервиса хранит все addresses</text>
+  <rect x="729" y="110" width="202.5" height="196" rx="9.72" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="830.25" y="136" font-size="10.53" font-weight="700" fill="#0f172a" text-anchor="middle">Endpoints kube-dns</text>
+  <text x="830.25" y="153" font-size="8.1" fill="#64748b" text-anchor="middle">BPF-карта сервиса хранит все addresses</text>
 
-  <rect x="914" y="166" width="222" height="56" rx="8" fill="#f0fdf4" stroke="#86efac"/>
-  <text x="1025" y="185" font-size="11" font-weight="700" fill="#166534" text-anchor="middle">живая реплика CoreDNS</text>
-  <text x="1025" y="201" font-size="10" fill="#15803d" text-anchor="middle">ответ → имя разрешено</text>
-  <text x="1025" y="214" font-size="9.5" fill="#64748b" text-anchor="middle">случайное попадание потока</text>
+  <rect x="740.34" y="166" width="179.82" height="56" rx="6.48" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="830.25" y="185" font-size="8.91" font-weight="700" fill="#166534" text-anchor="middle">живая реплика CoreDNS</text>
+  <text x="830.25" y="201" font-size="8.1" fill="#15803d" text-anchor="middle">ответ → имя разрешено</text>
+  <text x="830.25" y="214" font-size="7.7" fill="#64748b" text-anchor="middle">случайное попадание потока</text>
 
-  <rect x="914" y="232" width="222" height="62" rx="8" fill="#fef2f2" stroke="#fca5a5"/>
-  <text x="1025" y="249" font-size="11" font-weight="700" fill="#991b1b" text-anchor="middle">мёртвый IP остановленной реплики</text>
-  <text x="1025" y="265" font-size="10" fill="#b91c1c" text-anchor="middle">Ready=True остался, поток висит</text>
-  <text x="1025" y="281" font-size="10" fill="#b91c1c" text-anchor="middle">до таймаута резолвера</text>
+  <rect x="740.34" y="232" width="179.82" height="62" rx="6.48" fill="#fef2f2" stroke="#fca5a5"/>
+  <text x="830.25" y="249" font-size="8.91" font-weight="700" fill="#991b1b" text-anchor="middle">мёртвый IP остановленной реплики</text>
+  <text x="830.25" y="265" font-size="8.1" fill="#b91c1c" text-anchor="middle">Ready=True остался, поток висит</text>
+  <text x="830.25" y="281" font-size="8.1" fill="#b91c1c" text-anchor="middle">до таймаута резолвера</text>
 
-  <text x="1025" y="303" font-size="9.5" fill="#64748b" text-anchor="middle">не попадает в notReadyAddresses</text>
+  <text x="830.25" y="303" font-size="7.7" fill="#64748b" text-anchor="middle">не попадает в notReadyAddresses</text>
 
   <!-- Timeline -->
-  <rect x="30" y="430" width="1140" height="370" rx="14" fill="#ffffff" stroke="#dbe3ee"/>
-  <text x="50" y="460" font-size="17" font-weight="700" fill="#0f172a">Почему окно бывает и коротким, и длинным (issue #168, #187)</text>
-  <text x="50" y="481" font-size="11.5" fill="#475569">Шкала от T0 — начала остановки узла с репликой CoreDNS. Значения — сводка по ячейкам zone и повторам.</text>
+  <rect x="24.3" y="430" width="923.4" height="370" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="40.5" y="460" font-size="13.77" font-weight="700" fill="#0f172a">Почему окно бывает и коротким, и длинным (issue #168, #187)</text>
+  <text x="40.5" y="481" font-size="9.31" fill="#475569">Шкала от T0 — начала остановки узла с репликой CoreDNS. Значения — сводка по ячейкам zone и повторам.</text>
 
   <!-- axis -->
-  <line x1="100" y1="552" x2="1130" y2="552" stroke="#94a3b8" stroke-width="1.5"/>
-  <text x="100" y="572" font-size="10.5" fill="#64748b" text-anchor="middle">0 с</text>
-  <text x="340" y="572" font-size="10.5" fill="#64748b" text-anchor="middle">100 с</text>
-  <text x="580" y="572" font-size="10.5" fill="#64748b" text-anchor="middle">200 с</text>
-  <text x="820" y="572" font-size="10.5" fill="#64748b" text-anchor="middle">300 с</text>
-  <text x="1020" y="572" font-size="10.5" fill="#64748b" text-anchor="middle">340–345 с</text>
+  <line x1="81" y1="552" x2="915.3" y2="552" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="81" y="572" font-size="8.5" fill="#64748b" text-anchor="middle">0 с</text>
+  <text x="275.4" y="572" font-size="8.5" fill="#64748b" text-anchor="middle">100 с</text>
+  <text x="469.8" y="572" font-size="8.5" fill="#64748b" text-anchor="middle">200 с</text>
+  <text x="664.2" y="572" font-size="8.5" fill="#64748b" text-anchor="middle">300 с</text>
+  <text x="826.2" y="572" font-size="8.5" fill="#64748b" text-anchor="middle">340–345 с</text>
 
   <!-- bars -->
-  <rect x="100" y="510" width="900" height="20" rx="4" fill="#fee2e2" stroke="#fca5a5"/>
-  <rect x="100" y="510" width="28" height="20" rx="4" fill="#fca5a5"/>
-  <text x="118" y="502" font-size="10.5" font-weight="700" fill="#991b1b" text-anchor="middle">узел остановлен</text>
+  <rect x="81" y="510" width="729" height="20" rx="3.24" fill="#fee2e2" stroke="#fca5a5"/>
+  <rect x="81" y="510" width="22.68" height="20" rx="3.24" fill="#fca5a5"/>
+  <text x="95.58" y="502" font-size="8.5" font-weight="700" fill="#991b1b" text-anchor="middle">узел остановлен</text>
 
-  <rect x="470" y="592" width="430" height="20" rx="4" fill="#fef3c7" stroke="#fcd34d"/>
-  <text x="685" y="586" font-size="10.5" font-weight="700" fill="#92400e" text-anchor="middle">IP мёртвой реплики остаётся в готовых addresses kube-dns</text>
-  <text x="685" y="628" font-size="10" fill="#92400e" text-anchor="middle">148,7–310,9 с после последнего ответа · удалён ~306–311 с</text>
+  <rect x="380.7" y="592" width="348.3" height="20" rx="3.24" fill="#fef3c7" stroke="#fcd34d"/>
+  <text x="554.85" y="586" font-size="8.5" font-weight="700" fill="#92400e" text-anchor="middle">IP мёртвой реплики остаётся в готовых addresses kube-dns</text>
+  <text x="554.85" y="628" font-size="8.1" fill="#92400e" text-anchor="middle">148,7–310,9 с после последнего ответа · удалён ~306–311 с</text>
 
   <!-- markers -->
-  <line x1="744" y1="588" x2="744" y2="636" stroke="#d97706" stroke-width="1.4"/>
-  <line x1="100" y1="536" x2="100" y2="640" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="4 3"/>
-  <text x="106" y="654" font-size="10" fill="#991b1b">узел Ready=False → Unknown</text>
-  <text x="106" y="668" font-size="10" fill="#991b1b">markPodsNotReady не срабатывает</text>
-  <text x="106" y="682" font-size="10" fill="#991b1b">(#112733, #109998)</text>
+  <line x1="602.64" y1="588" x2="602.64" y2="636" stroke="#d97706" stroke-width="1.4"/>
+  <line x1="81" y1="536" x2="81" y2="640" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text x="85.86" y="654" font-size="8.1" fill="#991b1b">узел Ready=False → Unknown</text>
+  <text x="85.86" y="668" font-size="8.1" fill="#991b1b">markPodsNotReady не срабатывает</text>
+  <text x="85.86" y="682" font-size="8.1" fill="#991b1b">(#112733, #109998)</text>
 
-  <line x1="1030" y1="520" x2="1030" y2="636" stroke="#16a34a" stroke-width="1.4"/>
-  <text x="1024" y="654" font-size="10" fill="#166534" text-anchor="end">новая реплика CoreDNS</text>
-  <text x="1024" y="668" font-size="10" fill="#166534" text-anchor="end">становится Ready (~340–345 с)</text>
+  <line x1="834.3" y1="520" x2="834.3" y2="636" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="829.44" y="654" font-size="8.1" fill="#166534" text-anchor="end">новая реплика CoreDNS</text>
+  <text x="829.44" y="668" font-size="8.1" fill="#166534" text-anchor="end">становится Ready (~340–345 с)</text>
 
-  <rect x="50" y="696" width="1100" height="20" rx="4" fill="#fef2f2" stroke="#fecaca"/>
-  <text x="600" y="710" font-size="10.5" fill="#7f1d1d" text-anchor="middle">Устойчивое восстановление начинается после удаления мёртвого endpoint (~306–311 с), а не с первым успехом пробы.</text>
+  <rect x="40.5" y="696" width="891" height="20" rx="3.24" fill="#fef2f2" stroke="#fecaca"/>
+  <text x="486" y="710" font-size="8.5" fill="#7f1d1d" text-anchor="middle">Устойчивое восстановление начинается после удаления мёртвого endpoint (~306–311 с), а не с первым успехом пробы.</text>
 
-  <text x="50" y="742" font-size="11" fill="#334155">Короткое DNS-окно 14–43 с — случайные попадания пробы на живую реплику до удаления endpoint: между успехами остаются таймауты.</text>
-  <text x="50" y="760" font-size="11" fill="#334155">В длинной ячейке plain r2 с 16 до 306 с не проходил даже шаг Sentinel: его поток блокировался синхронным DNS-разрешением мёртвого имени.</text>
-  <text x="50" y="778" font-size="11" fill="#334155">В ячейке dns (CoreDNS scale 0 на 180 с) endpoint удаляется за 0,6 с, CoreDNS ready через 33,6–36,9 с, окно 215,3–216,5 с.</text>
+  <text x="40.5" y="742" font-size="8.91" fill="#334155">Короткое DNS-окно 14–43 с — случайные попадания пробы на живую реплику до удаления endpoint: между успехами остаются таймауты.</text>
+  <text x="40.5" y="760" font-size="8.91" fill="#334155">В длинной ячейке plain r2 с 16 до 306 с не проходил даже шаг Sentinel: его поток блокировался синхронным DNS-разрешением мёртвого имени.</text>
+  <text x="40.5" y="778" font-size="8.91" fill="#334155">В ячейке dns (CoreDNS scale 0 на 180 с) endpoint удаляется за 0,6 с, CoreDNS ready через 33,6–36,9 с, окно 215,3–216,5 с.</text>
 
-  <text x="30" y="838" font-size="11.5" fill="#64748b">Практический вывод: для Sentinel-вариантов с FQDN смотрите не только на кворум, но и на DNS — окно недоступности длится, пока Kubernetes не уберёт мёртвый endpoint.</text>
-  <text x="30" y="858" font-size="11.5" fill="#64748b">dnsConfig ограничивает один запрос, но не окно удаления endpoint. Полная матрица ячеек, сырые отсчёты попыток и снимки Sentinel — в docs/dns-coredns.md.</text>
+  <text x="24.3" y="838" font-size="9.31" fill="#64748b">Практический вывод: для Sentinel-вариантов с FQDN смотрите не только на кворум, но и на DNS — окно недоступности длится, пока Kubernetes не уберёт мёртвый endpoint.</text>
+  <text x="24.3" y="858" font-size="9.31" fill="#64748b">dnsConfig ограничивает один запрос, но не окно удаления endpoint. Полная матрица ячеек, сырые отсчёты попыток и снимки Sentinel — в docs/dns-coredns.md.</text>
 </svg>
