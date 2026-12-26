@@ -4,20 +4,6 @@
 
 В этой статье тестируются решения для запуска [Redis](https://github.com/redis/redis) и [Valkey](https://github.com/valkey-io/valkey) в Kubernetes на отказоустойчивость. Рассматриваются три Helm-чарта — community-чарты [groundhog2k/redis 2.5.6](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates/redis 0.42.11](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) плюс официальный чарт [valkey/valkey 1.1.1](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — и [оператор valkey-io](https://github.com/valkey-io/valkey-operator) для Valkey в кластерном режиме. Terraform поднимает управляемый кластер в Yandex Cloud, а четыре варианта разворачиваются Helm-чартами и оператором одновременно на одних и тех же узлах, и дальше каждый проходит одинаковые проверки: отказ мастера, узла и зоны, плановое обслуживание. Кроме отказоустойчивости, варианты сравниваются по функциональности и актуальности версий, потреблению ресурсов, пропускной способности и задержкам, ограничениям при эксплуатации.
 
-### Вопросы, на которые отвечает статья
-
-1. Переживают ли запись и чтение отказ мастера?
-2. Сколько длится переключение мастера?
-3. Как быстро проходит первая подтверждённая запись после обрыва?
-4. Теряются ли записи, которые клиент получил подтверждёнными?
-5. Что происходит при отказе зоны — с кворумом, слотами и подами на зональных дисках?
-6. Что даёт плановое обслуживание узла: укладывается ли `kubectl drain` в бюджет PDB и возвращается ли вариант в норму?
-7. Когда Sentinel теряет кворум при отказе зоны — виноват кворум или DNS?
-8. Даёт ли Valkey выигрыш в производительности и что важнее — движок (Redis или Valkey) или топология (Sentinel или шардированный кластер)?
-9. Когда `valkey-operator` выигрывает, а когда нет?
-
-Ответы — в заключении, после разбора стенда и результатов прогона.
-
 ## Что разворачивается
 
 Четыре варианта делятся на два семейства. В первом (три Helm-чарта) данные реплицируются, а мастера выбирает Sentinel: у [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) он запущен сайдкаром в поде с данными, у [официального чарта Valkey](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — отдельными подами. Во втором ([оператор Valkey](https://github.com/valkey-io/valkey-operator)) Sentinel нет вообще: это кластерный режим, где три шарда разложены по узлам, а отказоустойчивость даёт реплика внутри шарда.
@@ -33,6 +19,10 @@
 **Sentinel нужен**, когда данные и запись помещаются на один узел, а нужна привычная семантика одного пространства ключей: `MULTI`, Lua по нескольким ключам, `SCAN` по всему набору, несколько логических баз. **Кластерный режим нужен**, когда данные или запись не влезают в один узел — взамен остаются только `db0`, мультиключевые операции по хеш-тегам в одном слоте и cluster-aware клиент.
 
 ![Сравнение схем: репликация + Sentinel и кластер](docs/compare.svg)
+
+**Когда `valkey-operator` выигрывает, а когда нет?**
+
+Он выигрывает по суммарной пропускной способности на нескольких шардах (до 2,4× по SET и 2,6× по GET в `saturation-1kb`), когда нагрузка хорошо шардируется. Он проигрывает на одном шарде (на 20 % медленнее по SET и на 41 % по GET на 64 Б), при горячих ключах и мультиключевых операциях, а также по времени переключения (+170 %), возврату после `uncordon` (+88 %) и задержке `latency-1kb` p99 (+95 % к лучшему варианту).
 
 ## Стенд
 
@@ -86,7 +76,7 @@
 
 ![Отказ узла: поды переезжают на второй узел своей зоны](docs/node-failure.svg)
 
-**Вывод:** поды с зональным PVC переезжают на второй узел своей зоны и возвращаются в `Ready` за 89–98 с (раньше возврата самой ВМ), а переключение мастера занимает 5,4–6,5 с; у `redis-groundhog2k` проявляются устаревшие записи Sentinel после прошлых смен IP ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284)). Хронология и таблица — в [docs/node-failure.md](docs/node-failure.md).
+**Вывод:** поды с зональным PVC переезжают на второй узел своей зоны и возвращаются в `Ready` за 89–98 с (раньше возврата самой ВМ), а переключение мастера занимает 5,4–6,5 с; у `redis-groundhog2k` проявляются устаревшие записи Sentinel после прошлых смен IP ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284), [groundhog2k/helm-charts#1640](https://github.com/groundhog2k/helm-charts/issues/1640)). Хронология и таблица — в [docs/node-failure.md](docs/node-failure.md).
 
 #### Отказ зоны
 
@@ -94,13 +84,13 @@
 
 ![Отказ зоны: 6 подов в Pending, возврат 18 подов за ~4,3 минуты](docs/zone-failure.svg)
 
-**Вывод:** 6 подов с зональными PVC висят в `Pending` до возврата узлов, все 18 подов возвращаются в `Ready` за 250,8–265,2 с; Sentinel-мастера переключаются за 10,1–16,4 с, `valkey-operator` сохраняет `cluster_state:ok` при одном мастере в упавшей зоне и уходит в `cluster_state:fail` при двух; у FQDN-вариантов Sentinel страдает из-за мёртвого endpoint CoreDNS, а у `redis-groundhog2k` снова растут `num-other-sentinels` ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284)). Подробности и таблицы — в [docs/zone-failure.md](docs/zone-failure.md).
+**Вывод:** 6 подов с зональными PVC висят в `Pending` до возврата узлов, все 18 подов возвращаются в `Ready` за 250,8–265,2 с; Sentinel-мастера переключаются за 10,1–16,4 с, `valkey-operator` сохраняет `cluster_state:ok` при одном мастере в упавшей зоне и уходит в `cluster_state:fail` при двух; у FQDN-вариантов Sentinel страдает из-за мёртвого endpoint CoreDNS, а у `redis-groundhog2k` снова растут `num-other-sentinels` ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284), [groundhog2k/helm-charts#1640](https://github.com/groundhog2k/helm-charts/issues/1640)). Подробности и таблицы — в [docs/zone-failure.md](docs/zone-failure.md).
 
 #### Плановое обслуживание: drain узла
 
 Проверялось, укладывается ли плановое обслуживание узла в бюджет PDB и возвращаются ли варианты в здоровое состояние после `uncordon`. Тест (`test_drain`) по очереди выполняет `kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=120s` на всех шести узлах, затем `kubectl uncordon`.
 
-**Вывод:** на шести узлах все drain проходят без таймаута за 8,8–63,5 с (поды переезжают на второй узел своей зоны); три варианта сохраняют здоровье на всех шести узлах, а `redis-groundhog2k` теряет кворум после серии смен IP ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284)) — его возвращает только `SENTINEL RESET redisha`. Таблицы — в [docs/drain.md](docs/drain.md).
+**Вывод:** на шести узлах все drain проходят без таймаута за 8,8–63,5 с (поды переезжают на второй узел своей зоны); три варианта сохраняют здоровье на всех шести узлах, а `redis-groundhog2k` теряет кворум после серии смен IP ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284), [groundhog2k/helm-charts#1640](https://github.com/groundhog2k/helm-charts/issues/1640)) — его возвращает только `SENTINEL RESET redisha`. Таблицы — в [docs/drain.md](docs/drain.md).
 
 #### Потеря сети между зонами
 
@@ -144,13 +134,14 @@
 
 ## Какие проекты не тестируются и почему
 
-Список неподходящих проектов и проектов, ждущих исправления, — в [docs/untested.md](docs/untested.md). [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) выведен из стенда из-за [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978): после удаления пода мастера пересозданный под поднимается одиночным мастером с одним слотом, шард остаётся с `cluster_slots_fail`, а оператор зацикливается на `cluster create`. Дефект статуса CR — [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985), `RedisCluster` оставался `Ready` после потери шарда, — исправлен в 0.28.1 (PR [#2031](https://github.com/OT-CONTAINER-KIT/redis-operator/pull/2031)) и на возврат оператора в стенд не влияет. Не тестируется [DataDog/redis-cluster-kubernetes-operator](https://github.com/DataDog/redis-cluster-kubernetes-operator): `kubeVersion` в чарте исключает Kubernetes 1.34 и 1.35 ([#34](https://github.com/DataDog/redis-cluster-kubernetes-operator/issues/34), открыт), установка на стенде невозможна.
+Список неподходящих проектов и проектов, ждущих исправления, — в [docs/untested.md](docs/untested.md). [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) выведен из стенда из-за [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978): после удаления пода мастера пересозданный под поднимается одиночным мастером с одним слотом, шард остаётся с `cluster_slots_fail`, а оператор зацикливается на `cluster create`. Дефект статуса CR — [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985), `RedisCluster` оставался `Ready` после потери шарда, — исправлен в 0.28.1 (PR [#2031](https://github.com/OT-CONTAINER-KIT/redis-operator/pull/2031)) и на возврат оператора в стенд не влияет.
 
 ## Удаление
 
 Команды и нюансы удаления стенда — в [docs/uninstall.md](docs/uninstall.md).
 
-## Заключение: ответы на вопросы
+## Заключение
 
-**1. Когда `valkey-operator` выигрывает, а когда нет?**  
-Он выигрывает по суммарной пропускной способности на нескольких шардах (до 2,4× по SET и 2,6× по GET в `saturation-1kb`), когда нагрузка хорошо шардируется. Он проигрывает на одном шарде (на 20 % медленнее по SET и на 41 % по GET на 64 Б), при горячих ключах и мультиключевых операциях, а также по времени переключения (+170 %), возврату после `uncordon` (+88 %) и задержке `latency-1kb` p99 (+95 % к лучшему варианту).
+Ни один из четырёх вариантов не потерял подтверждённые записи при отказе мастера, узла, зоны и сетевом разрыве, и все восстанавливаются после возврата узлов; плановый drain шести узлов проходит без таймаута. Выбор поэтому не про сохранность данных, а про топологию и эксплуатационную цену. Sentinel-схемы переключают мастера быстрее (3,0–4,0 с при отказе пода, 5,4–6,5 с при отказе узла, 10,1–16,4 с при отказе зоны), но у FQDN-вариантов переключение при отказе зоны задерживает мёртвый endpoint CoreDNS, а `redis-groundhog2k` после серии смен IP теряет кворум и возвращается только через `SENTINEL RESET redisha`. `valkey-operator` переключает мастера за 8,1 с, при двух упавших мастерах в зоне уходит в `cluster_state:fail`, а на одном шарде уступает Sentinel-вариантам на 20 % по SET и на 41 % по GET на 64 Б; зато шардирует ключи и на трёх мастерах даёт кратный суммарный выигрыш (до 2,4× по SET и 2,6× по GET в `saturation-1kb`).
+
+Движок сам по себе стенд не ускоряет: Redis и Valkey при одинаковой топологии дают сопоставимые цифры с разницей обычно до 15–20 %. NodeLocal DNSCache на стенде с Cilium в DNS-тракте подов не участвует, поэтому сократить окно недоступности Sentinel через него не удалось; причина долгого окна — зависший IP CoreDNS в Endpoints `kube-dns`. Две копии одного варианта в разных namespace друг другу не мешают. Итог: Sentinel — когда данные и запись помещаются на один узел и нужна привычная семантика одного пространства ключей, `valkey-operator` — когда нагрузка хорошо шардируется и важна суммарная пропускная способность.
