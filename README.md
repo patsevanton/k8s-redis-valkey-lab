@@ -82,11 +82,17 @@
 
 `valkey-operator` не возвращает мастера шарда на прежний под сам: `scheduling.zone.pinning` задаёт зону поду при создании, а не текущую роль мастера. После прошлого отказа узла `rc1f-redis-udev` в зоне F мастер шарда 2 остался на реплике `2-1-0` в `ru-central1-a` вместо `2-0-0` в `ru-central1-f`. При отказе зоны A в ней оказались два мастера из трёх — раскладка 2/1/0, и кластер ушёл в `cluster_state:fail`, хотя слотов не потерял (`cluster_slots_assigned:16384`, `cluster_slots_fail:0`). Вернуть раскладку 1/1/1 можно было только вручную, через `CLUSTER FAILOVER`.
 
-![valkey-operator: отказ узла в зоне F — мастер шарда 2 перешёл на 2-1-0 в зоне A](docs/zone-failure-shards-origin.svg)
+![valkey-operator: отказ зоны F — мастер шарда 2 перешёл на 2-1-0 в зоне A](docs/zone-failure-shards-origin.svg)
 
-![valkey-operator: мастера и реплики шардов до прохода — раскладка 2/1/0](docs/zone-failure-shards-before.svg)
+Пока зона F недоступна, мастер M2 (`2-0-0`) в `Pending`; шард 2 подхватила реплика `2-1-0` в A — мастеров стало 2/1/0. `scheduling.zone.pinning` задаёт зону поду при создании, а не роль мастера: после возврата `2-0-0` стал репликой, мастерство осталось в A. Имя пода: `valkey-valkey-cluster-<шард>-<узел>-0` · M — мастер, R — реплика.
 
-![valkey-operator: мастера и реплики шардов во время cluster_state:fail](docs/zone-failure-shards-fail.svg)
+![valkey-operator: почему два мастера шардов после восстановления зоны — раскладка 2/1/0](docs/zone-failure-shards-before.svg)
+
+Раскладка 2/1/0: мастера M0 и M2 в A, M1 в D, в F мастеров нет; реплики R0 в D, R1 и R2 в F. Шард 0: M `0-0-0` (A) → R `0-1-0` (D) · шард 1: M `1-0-0` (D) → R `1-1-0` (F) · шард 2: M `2-1-0` (A) → R `2-0-0` (F). Имя пода: `valkey-valkey-cluster-<шард>-<узел>-0` · M — мастер, R — реплика.
+
+![valkey-operator: 2 мастера оказались в зоне упавшей зоне А и недоступны](docs/zone-failure-shards-fail.svg)
+
+Реплики 0-1-0 и 2-0-0 живы, но без большинства мастеров повыситься не могут. Во время отказа A: `cluster_state:fail` при `cluster_slots_assigned:16384` и `cluster_slots_fail:0`. Имя пода: `valkey-valkey-cluster-<шард>-<узел>-0` · M — мастер, R — реплика, слоты шардов 0 и 2 не обслуживаются.
 
 [#311](https://github.com/valkey-io/valkey-operator/issues/311) закрыт (PR [#617](https://github.com/valkey-io/valkey-operator/pull/617)) и вошёл в [v1.0.0-rc1](https://github.com/valkey-io/valkey-operator/releases/tag/v1.0.0-rc1) от 16 декабря 2026. В нём появился failback — как раз то, чего не хватало для постоянной раскладки мастеров по зонам:
 
