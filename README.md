@@ -112,11 +112,11 @@
 
 Все таблицы и разбор — в [docs/dns-coredns.md](docs/dns-coredns.md).
 
-### DNS-матрица: NodeLocal DNSCache
+### NodeLocal DNS и окно недоступности Sentinel при отказе узла с репликой CoreDNS
 
-Проверялось, сокращает ли установка NodeLocal DNSCache окно недоступности Sentinel при отказе узла с репликой CoreDNS или при полном отказе CoreDNS. Тестировали `redis-cloudpirates` в двух ячейках — остановка узла с репликой CoreDNS (`zone`) и `CoreDNS scale 0` на 180 с (`dns`) — с NodeLocal DNSCache 1.26.4 и без него, затем 20 повторов `zone` (issue [#187](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/187)). NodeLocal ставился официальным манифестом в `kube-system` без меток `addonmanager.kubernetes.io/mode: Reconcile` и `kubernetes.io/cluster-service: "true"` (с ними Managed K8s удаляет DaemonSet через 10–20 с), после смены его состояния поды варианта пересоздавались; у пробных подов `nameserver 10.96.0.2`.
+Проверялось, сокращает ли установка NodeLocal DNSCache окно недоступности Sentinel при отказе узла с репликой CoreDNS или при полном отказе CoreDNS. Тестировали `redis-cloudpirates` в двух ячейках — остановка узла с репликой CoreDNS (`zone`) и `CoreDNS scale 0` на 180 с (`dns`) — с NodeLocal DNSCache 1.26.4 и без него, затем 20 повторов `zone` (issue [#187](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/187)).
 
-**Вывод:** на стенде Cilium (`kube-proxy-replacement: strict`) NodeLocal DNSCache вообще не участвует в DNS-трафике подов: сервис `kube-dns` DNAT-ится BPF-картой Cilium прямо в поды CoreDNS мимо `169.254.20.10`, счётчики `coredns_cache_requests_total` пода NodeLocal не меняются (1/1/10/10), а у CoreDNS растут (4632 → 4919), поэтому ячейки с NodeLocal и без меряют один путь. Распределения окон перекрываются (без NodeLocal 10,2–297,3 с, медиана 26,9 с; с ним 5,2–232,2 с, медиана 17,0 с), систематического сокращения окна нет. Проверить NodeLocal на этом стенде можно только на кластере без Cilium kube-proxy replacement или с `dnsConfig.nameservers: [169.254.20.10]`.
+**Вывод:** на стенде Cilium (`kube-proxy-replacement: strict`) NodeLocal DNSCache вообще не участвует в DNS-трафике подов: сервис `kube-dns` DNAT-ится BPF-картой Cilium прямо в поды CoreDNS. Установка NodeLocal DNSCache не сокращает окно недоступности Sentinel.
 
 Все таблицы и разбор — в [docs/dns-nodelocal.md](docs/dns-nodelocal.md).
 
