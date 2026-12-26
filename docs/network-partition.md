@@ -8,7 +8,7 @@
 
 Для каждого варианта выполняются два режима:
 
-- `network_partition` — `NetworkChaos` с `action: partition`: DROP в обе стороны между одной зоной и остальными на 60 с по умолчанию (`E2E_NETWORK_OUTAGE_S`, диапазон из issue #152 — 60–120 с);
+- `network_partition` — `NetworkChaos` с `action: partition`: DROP в обе стороны между одной зоной и остальными на 60 с по умолчанию (`E2E_NETWORK_OUTAGE_S`, диапазон из issue [#152](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/152) — 60–120 с);
 - `network_degradation` — `NetworkChaos` с `action: netem`: задержка 150 мс (`E2E_NETWORK_DELAY_MS`), джиттер 50 мс (`E2E_NETWORK_JITTER_MS`) и потери 10 % (`E2E_NETWORK_LOSS_PERCENT`) на то же окно.
 
 Writer и пробы живут в отдельных подах-пробах с `redis-cli` в каждой зоне: запись через `kubectl port-forward` идёт мимо правил пода и разрыва не увидела бы. По умолчанию отрезается зона текущего мастера у Sentinel или зона с большинством мастеров шардов у кластера (`E2E_NETWORK_ZONE` задаёт зону явно). У Sentinel-вариантов подтверждение идёт через `WAIT 1`, а не `WAIT 2`: после отрезания одной зоны на живой стороне остаются мастер и одна реплика, и `WAIT 2` больше не подтвердится. В артефакт пишутся снимки `INFO replication`, `SENTINEL get-master-addr-by-name`/`ckquorum`, `CLUSTER INFO`/`CLUSTER NODES`/`CLUSTER SHARDS` и ответы проб из каждой зоны; отчёт считает смену мастера, split-brain, ошибки writer, потерю подтверждённых записей и время восстановления. Инварианты — `health_ok`, `write_resumed`, `replication_restored`, `no_split_brain`, `rpo_ok`, а также `quorum_restored` у Sentinel или `slots_ok` у кластера.
