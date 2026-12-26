@@ -65,6 +65,8 @@
 
 Как поднять стенд и получить kubeconfig — в [docs/stand.md](docs/stand.md).
 
+![Стенд: сеть, зоны и точки входа](docs/stand.svg)
+
 ## Установка вариантов
 
 Все рабочие нагрузки ставятся в namespace `redis-valkey-lab` (оператор `valkey-io` — в `valkey-operator`). Конфигурации лежат в репозитории:
@@ -78,6 +80,8 @@
 ## Мониторинг: VictoriaMetrics, Grafana и Traefik
 
 Установка VictoriaMetrics K8s Stack, Traefik, Grafana, скрейпов и дашборда — в [docs/monitoring.md](docs/monitoring.md).
+
+![Мониторинг: от экспортёра до Grafana](docs/monitoring-stack.svg)
 
 ## Chaos Mesh
 
@@ -99,17 +103,25 @@
 
 Проверялось, как быстро выбирается новый мастер и проходит первая подтверждённая запись при потере пода мастера. Тест (`test_failover`) удаляет под текущего мастера и непрерывно пишет с подтверждением `WAIT N` (по всем репликам варианта). **Вывод:** все четыре варианта переживают отказ мастера — новый мастер появляется за 3,0–4,0 с у Sentinel-схем и за 8,1 с у `valkey-operator`, первая подтверждённая запись проходит за 8,8–16,0 с (быстрее у `valkey-operator`, медленнее у `valkey-official`). Подробности и команды — в [docs/failover-master.md](docs/failover-master.md#отказ-мастера).
 
+![Отказ мастера: новый мастер и первая подтверждённая запись](docs/failover-master.svg)
+
 #### Потеря данных
 
 Проверялось, теряются ли записи, которые клиент уже получил как подтверждённые. Тест до отказа непрерывно пишет ключи с монотонным счётчиком (при `appendonly yes`, `appendfsync everysec`), после — сверяет максимальный сохранённый ключ. **Вывод:** потерь подтверждённых записей нет ни у одного варианта (0 у всех четырёх). Таблица — в [docs/failover-master.md](docs/failover-master.md#потеря-данных).
+
+![Потеря данных: подтверждённые записи не теряются](docs/failover-data.svg)
 
 #### Отказ узла
 
 Проверялось поведение при потере одной ВМ с узлом Kubernetes (kubelet, поды и отсоединение зональных дисков), когда второй узел в той же зоне остаётся жив. Тест останавливает ВМ через `yc compute instance stop` и отслеживает переход узла в `NotReady`, переезд подов и переключение мастеров. **Вывод:** поды с зональным PVC переезжают на второй узел своей зоны и возвращаются в `Ready` за 89–98 с (раньше возврата самой ВМ), а переключение мастера занимает 5,4–6,5 с; у `redis-groundhog2k` проявляются устаревшие записи Sentinel после прошлых смен IP ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)). Хронология и таблица — в [docs/node-failure.md](docs/node-failure.md).
 
+![Отказ узла: поды переезжают на второй узел своей зоны](docs/node-failure.svg)
+
 #### Отказ зоны
 
 Проверялось, переживают ли варианты полную потерю одной зоны доступности, где не остаётся живых узлов для переезда подов с зональными PVC. Тест останавливает обе ВМ зоны `ru-central1-a` (два прохода с разным размещением мастеров) и фиксирует `Pending`, переключение мастеров, состояние кворума/слотов и время возврата. **Вывод:** 6 подов с зональными PVC висят в `Pending` до возврата узлов, все 18 подов возвращаются в `Ready` за 250,8–265,2 с; Sentinel-мастера переключаются за 10,1–16,4 с, `valkey-operator` сохраняет `cluster_state:ok` при одном мастере в упавшей зоне и уходит в `cluster_state:fail` при двух; у FQDN-вариантов Sentinel страдает из-за мёртвого endpoint CoreDNS, а у `redis-groundhog2k` снова растут `num-other-sentinels` ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)). Подробности и таблицы — в [docs/zone-failure.md](docs/zone-failure.md).
+
+![Отказ зоны: 6 подов в Pending, возврат 18 подов за ~4,3 минуты](docs/zone-failure.svg)
 
 #### Плановое обслуживание: drain узла
 
@@ -119,9 +131,13 @@
 
 Проверялось поведение вариантов при сетевом разрыве и деградации между одной зоной и остальными, когда сами узлы и диски остаются живы. Тест (`test_network_partition` через Chaos Mesh `NetworkChaos`) запускает два режима: полный DROP на 60 с (`partition`) и задержку 150 мс с потерями 10 % (`netem`), записывая из подов-проб в каждой зоне. **Вывод:** все восемь прогонов сохраняют 0 потерь подтверждённых записей и полностью восстанавливаются после снятия правил; в `partition` у Sentinel кратковременно видны 2 мастера (split-brain в изоляции), у `valkey-operator` при изоляции большинства мастеров возникает `cluster_state:fail`; при деградации `netem` мастер не меняется. Методика запуска и таблицы — в [docs/network-partition.md](docs/network-partition.md).
 
+![Потеря сети между зонами: Chaos Mesh NetworkChaos](docs/network-partition.svg)
+
 ### DNS-матрица: NodeLocal DNSCache
 
 Проверялось, почему у FQDN-вариантов Sentinel при отказе зоны теряет кворум и сокращает ли окно недоступности установка NodeLocal DNSCache. Тестировали `redis-cloudpirates` на остановке узла с репликой CoreDNS и при `CoreDNS scale 0` с NodeLocal и без него, включая 20 повторов `zone` (issue #187) и прямой замер времени жизни неотвечающего IP в Endpoints `kube-dns` (issue #198). **Вывод:** IP неотвечающего пода CoreDNS остаётся в готовых `addresses` `kube-dns` 148,7–297,4 с после последнего ответа (и не попадает в `notReadyAddresses`) из-за бага Kubernetes при переходе узла `Ready=False -> Unknown` ([#112733](https://github.com/kubernetes/kubernetes/issues/112733), [#109998](https://github.com/kubernetes/kubernetes/issues/109998)); разброс «короткое/длинное окно» вызван попаданием пробы на живую или мёртвую реплику, а NodeLocal DNSCache на стенде Cilium (`kube-proxy-replacement: strict`) вообще не участвует в DNS-трафике подов. Все таблицы и разбор — в [docs/dns-matrix.md](docs/dns-matrix.md).
+
+![DNS-путь пода и мёртвый endpoint CoreDNS](docs/dns-path.svg)
 
 ### Две копии в разных namespace
 
