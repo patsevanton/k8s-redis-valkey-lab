@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 880" width="972" height="880" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <rect width="972" height="880" fill="#f8fafc"/>
+
+  <text x="24" y="40" font-size="18" font-weight="700" fill="#0f172a">Отказ зоны с репликой CoreDNS: почему 2 живых Sentinel не отвечают</text>
+  <text x="24" y="64" font-size="13" fill="#475569">FQDN-варианты redis-cloudpirates и valkey-official: Sentinel синхронно разрешает имя мастера и других Sentinel через CoreDNS.</text>
+
+  <!-- 1. Zones and CoreDNS -->
+  <rect x="24" y="82" width="924" height="232" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="44" y="112" font-size="15" font-weight="700" fill="#0f172a">1. Зоны и реплики CoreDNS после остановки зоны A</text>
+
+  <rect x="44" y="128" width="280" height="164" rx="8" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.4"/>
+  <text x="60" y="156" font-size="14" font-weight="700" fill="#991b1b">Зона A · узел остановлен</text>
+  <text x="60" y="182" font-size="12.5" fill="#b91c1c">Под CoreDNS не отвечает</text>
+  <text x="60" y="204" font-size="12.5" fill="#b91c1c">Ready=False → Unknown</text>
+  <text x="60" y="226" font-size="12.5" fill="#b91c1c">IP остаётся в Endpoints kube-dns</text>
+  <text x="60" y="248" font-size="12.5" fill="#b91c1c">в notReadyAddresses не попадает</text>
+  <text x="60" y="274" font-size="12" fill="#991b1b">148,7–297,4 с после последнего ответа</text>
+
+  <rect x="346" y="128" width="280" height="164" rx="8" fill="#f0fdf4" stroke="#86efac" stroke-width="1.4"/>
+  <text x="362" y="156" font-size="14" font-weight="700" fill="#166534">Зона D · узел жив</text>
+  <text x="362" y="182" font-size="12.5" fill="#15803d">Реплика CoreDNS отвечает</text>
+  <text x="362" y="204" font-size="12.5" fill="#15803d">числится в готовых addresses</text>
+  <text x="362" y="226" font-size="12.5" fill="#15803d">DNS-запрос может попасть сюда</text>
+  <text x="362" y="254" font-size="12" fill="#166534">→ имя разрешено</text>
+
+  <rect x="648" y="128" width="280" height="164" rx="8" fill="#f0fdf4" stroke="#86efac" stroke-width="1.4"/>
+  <text x="664" y="156" font-size="14" font-weight="700" fill="#166534">Зона F · узел жив</text>
+  <text x="664" y="182" font-size="12.5" fill="#15803d">Реплика CoreDNS отвечает</text>
+  <text x="664" y="204" font-size="12.5" fill="#15803d">числится в готовых addresses</text>
+  <text x="664" y="226" font-size="12.5" fill="#15803d">DNS-запрос может попасть сюда</text>
+  <text x="664" y="254" font-size="12" fill="#166534">→ имя разрешено</text>
+
+  <!-- 2. Sentinel FQDN flow -->
+  <rect x="24" y="330" width="924" height="280" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="44" y="360" font-size="15" font-weight="700" fill="#0f172a">2. Sentinel с FQDN-адресами и путь DNS-запроса</text>
+
+  <!-- Sentinel -->
+  <rect x="44" y="378" width="220" height="216" rx="8" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="154" y="406" font-size="14" font-weight="700" fill="#92400e" text-anchor="middle">Под Sentinel (FQDN)</text>
+  <line x1="60" y1="416" x2="248" y2="416" stroke="#fde68a"/>
+  <text x="60" y="436" font-size="12.5" fill="#78350f">анонсирует мастер и себя</text>
+  <text x="60" y="456" font-size="12.5" fill="#78350f">по FQDN headless-сервиса</text>
+  <text x="60" y="476" font-size="11.5" fill="#92400e">get-master-addr-by-name</text>
+  <text x="60" y="494" font-size="11.5" fill="#92400e">→ имя, а не IP</text>
+  <text x="60" y="514" font-size="12.5" fill="#78350f">getaddrinfo(имя мастера)</text>
+  <text x="60" y="534" font-size="12.5" fill="#78350f">на каждом подключении</text>
+  <text x="60" y="558" font-size="11.5" fill="#92400e">1 Sentinel в мёртвой зоне —</text>
+  <text x="60" y="572" font-size="11.5" fill="#92400e">недоступен; 2 живых —</text>
+  <text x="60" y="588" font-size="11.5" font-weight="700" fill="#92400e">кворум 2 из 3</text>
+
+  <line x1="264" y1="470" x2="288" y2="470" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+  <!-- Service kube-dns -->
+  <rect x="292" y="378" width="172" height="216" rx="8" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+  <text x="378" y="406" font-size="14" font-weight="700" fill="#1d4ed8" text-anchor="middle">Service kube-dns</text>
+  <text x="378" y="432" font-size="12" fill="#1e40af" text-anchor="middle">10.96.0.2 · ClusterIP</text>
+  <text x="378" y="464" font-size="12.5" fill="#1d4ed8" text-anchor="middle">каждый DNS-запрос —</text>
+  <text x="378" y="484" font-size="12.5" fill="#1d4ed8" text-anchor="middle">новый выбор backend</text>
+  <text x="378" y="504" font-size="12.5" fill="#1d4ed8" text-anchor="middle">из трёх адресов</text>
+  <text x="378" y="524" font-size="12.5" fill="#1d4ed8" text-anchor="middle">CoreDNS</text>
+  <text x="378" y="558" font-size="11.5" fill="#64748b" text-anchor="middle">поток ждёт таймаут,</text>
+  <text x="378" y="574" font-size="11.5" fill="#64748b" text-anchor="middle">если попал на мёртвый IP</text>
+
+  <line x1="464" y1="470" x2="488" y2="470" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+  <!-- Cilium BPF -->
+  <rect x="492" y="378" width="170" height="216" rx="8" fill="#f0f9ff" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="577" y="406" font-size="14" font-weight="700" fill="#0369a1" text-anchor="middle">Cilium BPF DNAT</text>
+  <text x="577" y="430" font-size="11.5" fill="#0c4a6e" text-anchor="middle">kube-proxy-replacement:</text>
+  <text x="577" y="446" font-size="11.5" fill="#0c4a6e" text-anchor="middle">strict</text>
+  <text x="577" y="472" font-size="12.5" fill="#0369a1" text-anchor="middle">DNAT сразу в поды</text>
+  <text x="577" y="492" font-size="12.5" fill="#0369a1" text-anchor="middle">CoreDNS</text>
+  <text x="577" y="522" font-size="12" fill="#0369a1" text-anchor="middle">backend выбирается</text>
+  <text x="577" y="540" font-size="12" fill="#0369a1" text-anchor="middle">на каждый запрос</text>
+
+  <line x1="662" y1="470" x2="686" y2="470" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+  <!-- Endpoints -->
+  <rect x="690" y="378" width="238" height="216" rx="8" fill="#ffffff" stroke="#dbe3ee" stroke-width="1.5"/>
+  <text x="809" y="406" font-size="14" font-weight="700" fill="#0f172a" text-anchor="middle">Endpoints kube-dns</text>
+  <text x="809" y="424" font-size="11.5" fill="#64748b" text-anchor="middle">addresses: три IP</text>
+
+  <rect x="702" y="436" width="214" height="58" rx="6" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="809" y="460" font-size="12.5" font-weight="700" fill="#166534" text-anchor="middle">2 живых IP CoreDNS</text>
+  <text x="809" y="480" font-size="11.5" fill="#15803d" text-anchor="middle">ответ → имя разрешено</text>
+
+  <rect x="702" y="504" width="214" height="72" rx="6" fill="#fef2f2" stroke="#fca5a5"/>
+  <text x="809" y="526" font-size="12.5" font-weight="700" fill="#991b1b" text-anchor="middle">1 мёртвый IP остановленной</text>
+  <text x="809" y="544" font-size="12.5" font-weight="700" fill="#991b1b" text-anchor="middle">реплики CoreDNS</text>
+  <text x="809" y="564" font-size="11.5" fill="#b91c1c" text-anchor="middle">поток висит до таймаута резолвера</text>
+
+  <text x="809" y="592" font-size="11" fill="#64748b" text-anchor="middle">notReadyAddresses: пусто</text>
+
+  <!-- 3. Observed behavior -->
+  <rect x="24" y="622" width="924" height="210" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="44" y="650" font-size="15" font-weight="700" fill="#0f172a">3. Что видит Sentinel и что с кворумом</text>
+
+  <rect x="44" y="666" width="430" height="112" rx="8" fill="#fff7ed" stroke="#fdba74" stroke-width="1.4"/>
+  <text x="60" y="692" font-size="13.5" font-weight="700" fill="#9a3412">redis-cloudpirates · dnsConfig</text>
+  <text x="60" y="716" font-size="12.5" fill="#7c2d12">timeout: 1, attempts: 2, ndots: 2 → до ~2 с на запрос</text>
+  <text x="60" y="738" font-size="12.5" fill="#7c2d12">команды Sentinel висят/падают, ckquorum = NOQUORUM</text>
+  <text x="60" y="760" font-size="12.5" fill="#7c2d12">мёртвый endpoint убран к 136 или 116 с</text>
+
+  <rect x="498" y="666" width="430" height="112" rx="8" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.4"/>
+  <text x="514" y="692" font-size="13.5" font-weight="700" fill="#1e40af">valkey-official · без dnsConfig</text>
+  <text x="514" y="716" font-size="12.5" fill="#1e3a8a">timeout: 5, attempts: 2 → ~20 с на запрос</text>
+  <text x="514" y="738" font-size="12.5" fill="#1e3a8a">команды Sentinel висели около 150 с, отвечали 0–1 из 3</text>
+  <text x="514" y="760" font-size="12.5" fill="#1e3a8a">после возврата узлов кворум снова 3/3</text>
+
+  <rect x="44" y="790" width="884" height="30" rx="5" fill="#fef2f2" stroke="#fecaca"/>
+  <text x="486" y="810" font-size="12.5" fill="#7f1d1d" text-anchor="middle">2 живых Sentinel — большинство 2 из 3: кворум есть, но их основной поток заблокирован в getaddrinfo. Причина — мёртвый endpoint CoreDNS.</text>
+
+  <text x="24" y="858" font-size="12" fill="#64748b">redis-groundhog2k использует IP-адреса: DNS его не задевает, но у него отдельная проблема — устаревший список Sentinel.</text>
+</svg>
