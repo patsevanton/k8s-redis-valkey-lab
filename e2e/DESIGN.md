@@ -64,7 +64,7 @@ e2e/
     conftest.py            # фикстуры варианта, отчёта и артефактов
     helpers.py             # общие ожидания и повторы
     test_install.py
-    test_failover.py        # включает проверку RPO (5.2)
+    test_failover.py        # включает проверку RPO (5.2) и возврата пода (5.6)
     test_performance.py
     test_node_failure.py    # план
     test_zone_failure.py    # план
@@ -72,7 +72,6 @@ e2e/
     test_network_partition.py  # сетевой partition и деградация через Chaos Mesh
     test_drain.py           # настоящий kubectl drain, за E2E_ALLOW_DESTRUCTIVE=1
     test_coexistence.py     # две копии каждого варианта в разных namespace
-    test_pod_return.py      # план
   tests/                    # юнит-тесты парсеров, отчёта и нагрузки
   artifacts/                # .gitignore
 ```
@@ -124,10 +123,10 @@ class Variant(Protocol):
 1. Запустить writer: `SET {lab}:k:<seq> <payload>` с монотонным `seq`; общий хеш-тег держит ключи в одном слоте, чтобы у кластерных вариантов запись не получала `MOVED`. Запись подтверждается только после `WAIT N <ms>`, где N — число реплик варианта. Префилл до 400 МБ не выполняется: writer пишет с начала сценария, объём задаёт `E2E_PAYLOAD_BYTES`.
 2. Дождаться устойчивой записи (`E2E_STABILIZE_S`, по умолчанию 30 с).
 3. Удалить под мастера: `restart_pod(master)`.
-4. Ждать: новый мастер (`master()` меняется), первая успешная запись, восстановление здоровья варианта.
+4. Ждать: новый мастер (`master()` меняется), первая успешная запись, восстановление здоровья варианта, затем возврат пересозданного пода в роль реплики (5.6).
 5. Остановить writer, собрать метрики, проверить инварианты. Смену мастера проверяем по `t_master_changed_s`, а не по имени пода в конце: у `valkey-operator` роль primary закреплена за именем ValkeyNode, и оператор после пересоздания пода возвращает её на прежнее имя (failback), поэтому имя в конце зависит от того, успел ли failback до снятия метрик.
 
-Метрики: `t_master_changed_s`, `t_first_write_s`, `t_recovery_s`, `writes_sent`, `writes_confirmed`, `write_rate_per_s`, `errors` (по типам: `READONLY`, `MOVED`, `CLUSTERDOWN`, таймаут и др.). В отчёт попадают два сценария: `failover` (RTO и инварианты) и `data_loss` (RPO).
+Метрики: `t_master_changed_s`, `t_first_write_s`, `t_recovery_s`, `t_pod_return_s`, `writes_sent`, `writes_confirmed`, `write_rate_per_s`, `errors` (по типам: `READONLY`, `MOVED`, `CLUSTERDOWN`, таймаут и др.). В отчёт попадают два сценария: `failover` (RTO, `pod_returned` и остальные инварианты) и `data_loss` (RPO).
 
 ### 5.2 Потеря подтверждённых записей (проверка RPO в `test_failover`)
 
@@ -147,9 +146,9 @@ class Variant(Protocol):
 
 Инварианты: `healthy_after_drain` — вариант сохранил кворум или слоты, пока узел был в `cordon`; `restored` — узел вернулся в `Ready`, а варианты — в готовность. Метрика `drain_completed` — это не инвариант: при строгом spread поду некуда встать, пока узел в `cordon`, и drain заканчивается таймаутом. Артефакт хранит по каждому узлу вытесненные поды, время и хвост вывода kubectl.
 
-### 5.6 Возврат пода в кластер (`test_pod_return`)
+### 5.6 Возврат пода в кластер (входит в `test_failover`)
 
-После 5.1 дождаться, что пересозданный под вернулся в роль реплики (`role:slave`, `master_link_status:up`; для кластера — `CLUSTER NODES` знает его как replica, `cluster_slots_fail:0`). Это отдельный сценарий, потому что именно он ловит класс дефектов, когда пересозданный под не возвращается в кластер.
+Отдельного сценария и файла `test_pod_return.py` нет: проверка выполняется в `test_failover` после восстановления здоровья варианта. Ждём возврата пересозданного пода в роль реплики: у Sentinel — `role:slave` и `master_link_status:up` в `INFO replication` пода; у кластера — `CLUSTER NODES` знает под как replica и `cluster_slots_fail:0`. Инвариант — `pod_returned`, время возврата — метрика `t_pod_return_s`; таймаут задаёт `E2E_POD_RETURN_TIMEOUT_S` (по умолчанию равен `E2E_RECOVERY_TIMEOUT_S`). У `valkey-operator` учитывается failback: после возврата под может снова стать primary, и это отличается от одиночного мастера без слотов — primary без слотов возвратом не считается. Имя пода и роль primary не кэшируются, а определяются по статусу. В артефакт `*-failover.json` в секцию `pod_return` на момент проверки или таймаута пишутся ожидаемая роль, фактическое состояние пода (`phase`, `ready`, IP, узел), `INFO replication`, `CLUSTER NODES`/`CLUSTER INFO` и причина `reason`: так видно, не вернул оператор под или тест не дождался его готовности.
 
 ### 5.7 DNS-матрица: окно Sentinel при отказе CoreDNS или узла (`test_dns_matrix`)
 
@@ -285,7 +284,7 @@ class Variant(Protocol):
 | Кворум восстановился | `health().quorum >= health().quorum_expected` (2 из 3 у Sentinel), либо `cluster_state:ok` и `slots_fail == 0` |
 | Слоты целы | `slots_assigned == 16384`, `slots_fail == 0` |
 | Потеря ≤ RPO | `rpo.py`: максимальный пропущенный подтверждённый `seq` |
-| Вернувшийся под в строю | роль replica и `master_link_status:up` (план: `test_pod_return`) |
+| Вернувшийся под в строю | `pod_returned` в `test_failover`: роль replica и `master_link_status:up`, у кластера — replica в `CLUSTER NODES` и `cluster_slots_fail:0` |
 
 Split-brain определяется по расхождению ответов Sentinel (`master_agreement`) или конфликту покрытия слотов в `CLUSTER NODES`, а не по логам. Запись одновременно в два узла сценарий не провоцирует.
 
@@ -311,11 +310,13 @@ Writer — один процесс на вариант, N потоков (по �
         "failover": {
           "status": "pass",
           "metrics": {"t_master_changed_s": 3.4, "t_first_write_s": 4.4,
-                      "t_recovery_s": 5.0, "writes_sent": 121157,
+                      "t_recovery_s": 5.0, "t_pod_return_s": 12.0,
+                      "writes_sent": 121157,
                       "writes_confirmed": 120345, "write_rate_per_s": 1250.0,
                       "errors": {"READONLY": 12}},
           "invariants": {"master_changed": true, "write_resumed": true,
-                         "health_ok": true, "no_split_brain": true},
+                         "health_ok": true, "no_split_brain": true,
+                         "pod_returned": true},
           "artifacts": ["redis-cloudpirates-failover.json"]
         },
         "data_loss": {
@@ -386,7 +387,7 @@ State: локальный `terraform.tfstate` для ручных прогоно
 ## 12. Риски и открытые вопросы
 
 - **Четыре варианта на трёх узлах** — на грани по памяти (16 ГиБ на узел, 2,1–2,4 ГиБ занято; на шести узлах по 8 ГиБ подов на узел вдвое меньше). Параллельный прогон с нагрузкой 400 МБ может упереться в память; нужен отдельный флаг объёма данных (`--data-size` пока не реализован) и последовательный запуск.
-- **Сценарий возврата пода** должен различать «оператор не смог» и «наш тест не дождался»: у кластерного варианта имя пода берётся из статуса и при пересоздании меняется — адаптер не должен кэшировать имена (план).
+- **Возврат пода** различается по артефакту `pod_return`: причина таймаута (`reason`) отделяет «под не вернулся в роль реплики» от «под ещё не готов», а у `valkey-operator` имя пода и роль primary определяются по статусу без кэширования — с учётом failback.
 - **DNS-окно** при отказе зоны — не дефект варианта, а свойство стенда. Отчёт фиксирует его в `dns_matrix` отдельно от RTO переключения.
 - **CoreDNS в managed-кластере** — аддон control plane: `scale` могут откатить (поэтому `kube-dns-autoscaler` на время ячейки выключается), а состояние аддона — вернуться к исходному. Перед замером ячейки фактическое число реплик, их зоны и состояние NodeLocal DNSCache перечитываются и пишутся в отчёт; если состояние не совпало с заданным, ячейка получает `valid: false`, а не считается измеренной.
 - **Сетевой эксперимент на Cilium VXLAN** — достоверность `tc` в network namespace пода нужно подтвердить на живом стенде; dead DNS-endpoints namespace-scoped Chaos Mesh не моделирует, поэтому сетевой сценарий отвечает за связь Redis/Valkey между зонами, а не за DNS.
@@ -395,7 +396,7 @@ State: локальный `terraform.tfstate` для ручных прогоно
 ## 13. Вехи
 
 1. Каркас: `lab/cluster.py`, `variants/base.py`, два адаптера (CloudPirates, valkey-official), `test_failover`, отчёт в JSON. Проверка — на живом стенде.
-2. Остальные два адаптера, проверка RPO + `rpo.py`, `test_drain`, `test_pod_return`.
+2. Остальные два адаптера, проверка RPO + `rpo.py`, `test_drain`; возврат пода вошёл в `test_failover`.
 3. `lab/stand.py`: создание/удаление стенда, чистка дисков, `test_node_failure`.
 4. `test_zone_failure`, поля про DNS-окно, markdown-отчёт.
 5. `lab/dns.py` + `test_dns_matrix`: четыре ячейки (отказ CoreDNS и узла × NodeLocal DNSCache вкл/выкл), `redis-cloudpirates`, отчёт с `dns_window_s`/`dns_quorum_min`/`t_switch_s`.

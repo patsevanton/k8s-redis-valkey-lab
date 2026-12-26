@@ -17,7 +17,7 @@ import yaml
 from redis.crc import key_slot
 
 from lab.cluster import Kube
-from lab.models import Health, LabError, Node, Placement, Pod, zone_spread_errors
+from lab.models import Health, LabError, Node, Placement, Pod, PodReturnState, zone_spread_errors
 from lab.parsing import (
     overlapping_slots,
     parse_ckquorum,
@@ -311,6 +311,42 @@ class Variant:
     def health(self) -> Health:
         raise NotImplementedError
 
+    def read_replication_raw(self, pod: str) -> str:
+        """Сырой `INFO replication` пода данных: `redis-cli`/`valkey-cli`."""
+
+        last_error: Exception | None = None
+        for cli in ("redis-cli", "valkey-cli"):
+            try:
+                output = self.kube.exec(
+                    pod,
+                    [
+                        cli,
+                        "--no-auth-warning",
+                        "-p",
+                        str(self.spec.data_port),
+                        "INFO",
+                        "replication",
+                    ],
+                    container=self.spec.data_container,
+                )
+            except LabError as exc:
+                last_error = exc
+                continue
+            if parse_info(output).get("replication"):
+                return output
+            last_error = VariantError(f"{cli} вернул пустой INFO replication")
+        raise VariantError(
+            f"{self.name}: INFO replication не получен для {pod}: {last_error}"
+        )
+
+    def read_replication(self, pod: str) -> dict[str, str]:
+        """`INFO replication` пода данных: пара `redis-cli`/`valkey-cli`."""
+
+        return parse_info(self.read_replication_raw(pod)).get("replication", {})
+
+    def pod_return_state(self, pod: str) -> PodReturnState:
+        raise NotImplementedError
+
     def read_nodes(self) -> list[Node]:
         """Узлы, с которых читать данные: мастер или все мастера шардов."""
 
@@ -484,6 +520,57 @@ class SentinelVariant(Variant):
             ckquorum_ok=ckquorum,
         )
 
+    def pod_return_state(self, pod: str) -> PodReturnState:
+        current = next((item for item in self.data_pods() if item.name == pod), None)
+        exists = current is not None
+        replication: dict[str, str] = {}
+        replication_raw = ""
+        replication_error: str | None = None
+        if exists:
+            try:
+                replication_raw = self.read_replication_raw(pod)
+                replication = parse_info(replication_raw).get("replication", {})
+            except Exception as exc:  # noqa: BLE001 — под ещё может стартовать
+                replication_error = str(exc)
+        raw_role = str(replication.get("role") or "").lower()
+        role = (
+            "master"
+            if raw_role == "master"
+            else "replica"
+            if raw_role in {"slave", "replica"}
+            else "unknown"
+        )
+        link = replication.get("master_link_status")
+        returned = False
+        if not exists:
+            reason = "под не найден среди подов данных"
+        elif current.ready is False:
+            reason = f"под не Ready (phase={current.phase})"
+        elif replication_error:
+            reason = f"INFO replication недоступен: {replication_error}"
+        elif role != "replica":
+            reason = f"роль {role}, ожидалась replica"
+        elif link != "up":
+            reason = f"master_link_status={link or 'нет'}, ожидался up"
+        else:
+            returned = True
+            reason = "replica, master_link_status:up"
+        return PodReturnState(
+            pod=pod,
+            expected_role="replica",
+            returned=returned,
+            exists=exists,
+            phase=current.phase if current else None,
+            ready=current.ready if current else None,
+            ip=current.ip if current else None,
+            node=current.node if current else None,
+            role=role,
+            master_link_status=link,
+            replication=replication,
+            replication_raw=replication_raw,
+            reason=reason,
+        )
+
 
 @dataclass(frozen=True)
 class ClusterView:
@@ -599,6 +686,167 @@ class ClusterVariant(Variant):
             slots_fail=failed,
             known_nodes=_int(info.get("cluster_known_nodes")),
             master_agreement=not conflicts,
+        )
+
+    def _cluster_exec(self, pod: str, *args: str) -> str:
+        return self.kube.exec(
+            pod,
+            [
+                "redis-cli",
+                "--no-auth-warning",
+                "-p",
+                str(self.spec.data_port),
+                *args,
+            ],
+            container=self.spec.data_container,
+        )
+
+    def _cluster_text(self, *args: str, preferred: str | None = None) -> tuple[str, str]:
+        pods = self.data_pods()
+        if preferred:
+            pods = sorted(pods, key=lambda item: item.name != preferred)
+        last_error: Exception | None = None
+        for pod in pods:
+            try:
+                output = self._cluster_exec(pod.name, *args).strip()
+            except LabError as exc:
+                last_error = exc
+                continue
+            if output:
+                return pod.name, output
+            last_error = VariantError(f"пустой ответ на {' '.join(args)}")
+        raise VariantError(
+            f"{self.name}: {' '.join(args)} не получен: {last_error}"
+        )
+
+    def pod_return_state(self, pod: str) -> PodReturnState:
+        pods = self.data_pods()
+        current = next((item for item in pods if item.name == pod), None)
+        exists = current is not None
+        replication: dict[str, str] = {}
+        replication_raw = ""
+        if exists:
+            try:
+                replication_raw = self.read_replication_raw(pod)
+                replication = parse_info(replication_raw).get("replication", {})
+            except Exception:  # noqa: BLE001 — под может быть ещё не готов
+                replication = {}
+        nodes_text = ""
+        nodes_error: str | None = None
+        info_error: str | None = None
+        cluster_info: dict[str, str] = {}
+        try:
+            _, nodes_text = self._cluster_text(
+                "CLUSTER", "NODES", preferred=pod if exists else None
+            )
+        except Exception as exc:  # noqa: BLE001 — кластер переходный
+            nodes_error = str(exc)
+        try:
+            _, info_text = self._cluster_text(
+                "CLUSTER", "INFO", preferred=pod if exists else None
+            )
+            cluster_info = parse_cluster_info(info_text)
+        except Exception as exc:  # noqa: BLE001 — кластер переходный
+            info_error = str(exc)
+
+        target_entry: dict[str, Any] | None = None
+        resolved: list[tuple[dict[str, Any], list[tuple[int, int]]]] = []
+        for line in nodes_text.splitlines():
+            parts = line.split()
+            if len(parts) < 8:
+                continue
+            try:
+                parsed = parse_cluster_node_lines(line)
+            except Exception:  # noqa: BLE001 — частичный вывод во время отказа
+                parsed = []
+            for node, slots in parsed:
+                try:
+                    resolved_pod = self.resolve(node.ip, node.port).pod
+                except VariantError:
+                    continue
+                flags = set(parts[2].split(","))
+                entry = {
+                    "node_id": node.node_id,
+                    "address": node.address,
+                    "pod": resolved_pod,
+                    "role": node.role,
+                    "flags": sorted(flags),
+                    "master_id": parts[3] if parts[3] != "-" else "",
+                    "slots": [
+                        f"{first}-{last}" if first != last else str(first)
+                        for first, last in slots
+                    ],
+                }
+                resolved.append((entry, slots))
+                if resolved_pod == pod:
+                    target_entry = entry
+
+        raw_role = str(replication.get("role") or "").lower()
+        replication_role = (
+            "master"
+            if raw_role == "master"
+            else "replica"
+            if raw_role in {"slave", "replica"}
+            else "unknown"
+        )
+        role = target_entry["role"] if target_entry else replication_role
+        link = replication.get("master_link_status")
+        slots_fail = _int(cluster_info.get("cluster_slots_fail"))
+        assigned = _int(cluster_info.get("cluster_slots_assigned"))
+        failback_primary = False
+        if target_entry and target_entry["role"] == "master" and target_entry["slots"]:
+            has_replica = any(
+                entry["role"] == "replica"
+                and entry["master_id"] == target_entry["node_id"]
+                for entry, _ in resolved
+            )
+            failback_primary = (
+                has_replica and slots_fail == 0 and assigned == 16384
+            )
+
+        returned = False
+        if not exists:
+            reason = "под не найден среди подов данных"
+        elif current.ready is False:
+            reason = f"под не Ready (phase={current.phase})"
+        elif nodes_error:
+            reason = f"CLUSTER NODES недоступен: {nodes_error}"
+        elif info_error:
+            reason = f"CLUSTER INFO недоступен: {info_error}"
+        elif target_entry is None:
+            reason = "под не известен в CLUSTER NODES"
+        elif slots_fail != 0:
+            reason = f"cluster_slots_fail={slots_fail}, ожидался 0"
+        elif role == "replica":
+            returned = True
+            reason = "replica в CLUSTER NODES, cluster_slots_fail:0"
+        elif failback_primary:
+            returned = True
+            reason = "primary после failback со слотами и репликой, cluster_slots_fail:0"
+        elif target_entry["role"] == "master":
+            returned = False
+            reason = "под известен как master без слотов, ожидалась replica"
+        else:
+            returned = False
+            reason = f"роль {role}, ожидалась replica"
+
+        return PodReturnState(
+            pod=pod,
+            expected_role="replica",
+            returned=returned,
+            exists=exists,
+            phase=current.phase if current else None,
+            ready=current.ready if current else None,
+            ip=current.ip if current else None,
+            node=current.node if current else None,
+            role=role,
+            master_link_status=link,
+            replication=replication,
+            replication_raw=replication_raw,
+            cluster_node=target_entry,
+            cluster_nodes=nodes_text,
+            cluster_info=cluster_info,
+            reason=reason,
         )
 
 

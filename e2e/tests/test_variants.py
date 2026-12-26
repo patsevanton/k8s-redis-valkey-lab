@@ -427,3 +427,71 @@ def test_describe_reports_version_and_image() -> None:
 
 def test_server_version_parses_valkey_info() -> None:
     assert parse_info("# Server\nvalkey_version:9.2.2\n")["server"]["valkey_version"] == "9.2.2"
+
+
+def test_sentinel_pod_return_requires_replica_and_link_up() -> None:
+    variant = _sentinel_variant()
+    variant.kube.responses["INFO replication"] = (
+        "# Replication\nrole:slave\nmaster_link_status:up\n"
+    )
+    state = variant.pod_return_state("redis-cloudpirates-0")
+    assert state.exists and state.returned
+    assert (state.role, state.master_link_status) == ("replica", "up")
+    assert state.expected_role == "replica"
+
+    variant.kube.responses["INFO replication"] = (
+        "# Replication\nrole:master\nmaster_link_status:down\n"
+    )
+    state = variant.pod_return_state("redis-cloudpirates-0")
+    assert not state.returned
+    assert "replica" in state.reason
+
+    variant.kube.responses["INFO replication"] = (
+        "# Replication\nrole:slave\nmaster_link_status:down\n"
+    )
+    state = variant.pod_return_state("redis-cloudpirates-0")
+    assert not state.returned
+    assert "master_link_status=down" in state.reason
+
+
+def test_cluster_pod_return_requires_replica_and_no_failed_slots() -> None:
+    variant = _cluster_variant()
+    state = variant.pod_return_state("valkey-cluster-0-1")
+    assert state.exists and state.returned
+    assert state.role == "replica"
+    assert state.cluster_node is not None
+    assert state.cluster_node["pod"] == "valkey-cluster-0-1"
+    assert "CLUSTER" not in state.cluster_nodes or "slave" in state.cluster_nodes
+    assert state.cluster_info["cluster_slots_fail"] == "0"
+
+    failed = _cluster_variant(
+        info="cluster_state:ok\ncluster_slots_assigned:16384\ncluster_slots_fail:2\n"
+    )
+    state = failed.pod_return_state("valkey-cluster-0-1")
+    assert not state.returned
+    assert "cluster_slots_fail=2" in state.reason
+
+
+def test_cluster_pod_return_rejects_master_without_slots_and_accepts_failback() -> None:
+    variant = _cluster_variant()
+    lone_master = CLUSTER_NODES.replace(
+        "dddd 10.112.0.23:6379@16379 slave aaaa 0 0 1 connected",
+        "dddd 10.112.0.23:6379@16379 master - 0 0 1 connected",
+    )
+    variant.kube.responses["redis-cli --no-auth-warning -p 6379 CLUSTER NODES"] = lone_master
+    state = variant.pod_return_state("valkey-cluster-0-1")
+    assert not state.returned
+    assert state.role == "master"
+    assert "без слотов" in state.reason
+
+    # При failback пересозданный под снова primary, но со слотами и репликой.
+    state = _cluster_variant().pod_return_state("valkey-cluster-0-0")
+    assert state.returned
+    assert state.role == "master"
+    assert "failback" in state.reason
+
+
+def test_pod_return_missing_pod_is_not_returned() -> None:
+    state = _sentinel_variant().pod_return_state("redis-cloudpirates-9")
+    assert not state.exists and not state.returned
+    assert "не найден" in state.reason
