@@ -53,7 +53,7 @@ curl -s "http://127.0.0.1:8481/select/0/prometheus/api/v1/query?query=redis_up" 
   | jq -r '.data.result[] | "\(.metric.namespace)/\(.metric.pod) \(.value[1])"'
 ```
 
-Вход в Grafana. Логин — `admin`, пароль чарт генерирует в Secret:
+Вход в Grafana — только через Traefik NLB. Логин — `admin`, пароль чарт генерирует в Secret:
 
 ```bash
 kubectl -n vmks get secret vmks-grafana -o jsonpath='{.data.admin-password}' | base64 -d && echo
