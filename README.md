@@ -136,7 +136,7 @@
 
 ## Какие проекты не тестируются и почему
 
-Список неподходящих проектов и проектов, ждущих исправления, — в [docs/untested.md](docs/untested.md). [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) выведен из стенда из-за [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978): после удаления пода мастера пересозданный под поднимается одиночным мастером с одним слотом, шард остаётся с `cluster_slots_fail`, а оператор зацикливается на `cluster create`. Дефект статуса CR — [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985), `RedisCluster` оставался `Ready` после потери шарда, — исправлен в 0.28.1 (PR [#2031](https://github.com/OT-CONTAINER-KIT/redis-operator/pull/2031)) и на возврат оператора в стенд не влияет.
+Список неподходящих проектов и проектов, ждущих исправления, — в [docs/untested.md](docs/untested.md). [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) выведен из стенда из-за [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978): после удаления пода мастера пересозданный под поднимается одиночным мастером с одним слотом, шард остаётся с `cluster_slots_fail`, а оператор зацикливается на `cluster create`. Дефект статуса CR — [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985), `RedisCluster` оставался `Ready` после потери шарда, — исправлен в 0.28.1 (PR [#2031](https://github.com/OT-CONTAINER-KIT/redis-operator/pull/2031)) и на возврат оператора в стенд не влияет. Не тестируется [DataDog/redis-cluster-kubernetes-operator](https://github.com/DataDog/redis-cluster-kubernetes-operator): `kubeVersion` в чарте исключает Kubernetes 1.34 и 1.35 ([#34](https://github.com/DataDog/redis-cluster-kubernetes-operator/issues/34), открыт), установка на стенде невозможна.
 
 ## Удаление
 
@@ -149,30 +149,7 @@
 
 ## Issue
 
-Сгруппировано по проектам: сначала upstream-issue, из-за которых в стенде есть обходы, затем задачи этого репозитория. Состояние — текущее.
-
-**DataDog/redis-cluster-kubernetes-operator**
-
-- [#34](https://github.com/DataDog/redis-cluster-kubernetes-operator/issues/34) — `kubeVersion` в чарте исключает Kubernetes 1.34 и 1.35, установка на стенде невозможна. Открыт; вариант не тестируется.
-
-**groundhog2k/helm-charts**
-
-- [#1611](https://github.com/groundhog2k/helm-charts/issues/1611) — при `haMode.enabled` Sentinel работает сайдкаром в подах данных, а spread по зонам по умолчанию не задан: отказ зоны с двумя подами снимает кворум Sentinel. Закрыт 2026-11-23; в чарте 2.5.6 `topologySpreadConstraints` по-прежнему пуст, поэтому в стенде spread задан явно.
-- [#1631](https://github.com/groundhog2k/helm-charts/issues/1631) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Закрыт 2026-12-21, исправлено в 2.5.6 (PR [#1632](https://github.com/groundhog2k/helm-charts/pull/1632)): `metrics.podMonitor` рендерит один endpoint `/metrics` на порт `exporter` с селектором только подов данных. В стенде `metrics.podMonitor.enabled: true`, это единственный скрейп варианта; `metrics.serviceMonitor.enabled: false`. У копий в разных namespace свои `PodMonitor`, потому что `metadata.namespace` в шаблоне нет и `namespaceSelector` не задан.
-
-**CloudPirates-io/helm-charts**
-
-- [#1922](https://github.com/CloudPirates-io/helm-charts/issues/1922) — при заданном `pdb.maxUnavailable` чарт не обнуляет `pdb.minAvailable`, рендерит PDB с обоими полями, и `helm install` падает. Закрыт 2026-11-16, исправлено в 0.40.0; стенд ставит 0.42.11.
-- [#2014](https://github.com/CloudPirates-io/helm-charts/issues/2014) — у чарта только `metrics.serviceMonitor`, опции `metrics.podMonitor` нет. Закрыт 2026-12-21, исправлено в 0.42.10: `metrics.podMonitor` рендерит два endpoint, `/metrics` для Redis и `/scrape` с `target=localhost:26379` для Sentinel (`scrape_target=sentinel`). Оба endpoint смотрят на один порт `metrics`, поэтому на каждый под приходится две серии `redis_up`. В стенде `metrics.podMonitor.enabled: false`, скрейп с подов задаёт один `VMPodScrape` `redis-cloudpirates`.
-
-**valkey-io/valkey-operator**
-
-- [#893](https://github.com/valkey-io/valkey-operator/issues/893) — оператор не создаёт `PodMonitor`/`ServiceMonitor` для сайдкара экспортёра при `exporter.enabled`. Открыт; в стенде скрейп с подов задан собственным `VMPodScrape`.
-
-**kubernetes/kubernetes**
-
-- [#112733](https://github.com/kubernetes/kubernetes/issues/112733) — `markPodsNotReady` не срабатывает при переходе узла `Ready=False -> Unknown`: поды остаются `Ready=True`, а IP неотвечающего пода CoreDNS остаётся в готовых `addresses` сервиса `kube-dns`. Открыт, `triage accepted`, `good first issue`; воспроизводит цепочку нашего замера issue [#198](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/198). На исправление открыты PR [#140197](https://github.com/kubernetes/kubernetes/pull/140197) и [#141089](https://github.com/kubernetes/kubernetes/pull/141089), оба не смержены.
-- [#109998](https://github.com/kubernetes/kubernetes/issues/109998) — endpoint не обновляется после shutdown узла: та же цепочка `True -> False -> Unknown`, которую `monitorNodeHealth` не обрабатывает для `False -> Unknown`. Открыт, `triage accepted`; более ранний issue того же механизма, в обсуждении #112733 назван исходным дубликатом.
+Задачи этого репозитория. Состояние — текущее.
 
 **patsevanton/k8s-redis-valkey-lab**
 
