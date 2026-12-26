@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 1238" width="972" height="1238" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 1120" width="972" height="1120" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
   <defs>
     <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/>
@@ -14,9 +14,9 @@
     </marker>
   </defs>
 
-  <rect width="972" height="1238" fill="#f8fafc"/>
+  <rect width="972" height="1120" fill="#f8fafc"/>
 
-  <text x="24.3" y="44" font-size="29" font-weight="700" fill="#0f172a">Потеря сети между зонами: Chaos Mesh NetworkChaos</text>
+  <text x="24.3" y="44" font-size="27" font-weight="700" fill="#0f172a">Потеря сети между зонами: Chaos Mesh NetworkChaos, DROP</text>
   <text x="24.3" y="74" font-size="15" fill="#475569">Узлы, kubelet, API и диски живы; правила tc действуют только в network namespace подов варианта и подов-проб.</text>
 
   <!-- Topology -->
@@ -43,13 +43,11 @@
 
   <!-- Barrier A-D -->
   <rect x="288.5" y="196" width="62" height="190" rx="8.1" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <text x="319.5" y="232" font-size="14" font-weight="700" fill="#991b1b" text-anchor="middle">DROP</text>
-  <text x="319.5" y="252" font-size="12.5" fill="#991b1b" text-anchor="middle">в обе</text>
-  <text x="319.5" y="270" font-size="12.5" fill="#991b1b" text-anchor="middle">стороны</text>
-  <line x1="319.5" y1="286" x2="319.5" y2="328" stroke="#dc2626" stroke-width="1.4"/>
-  <text x="319.5" y="348" font-size="11.5" fill="#b91c1c" text-anchor="middle">или netem</text>
-  <text x="319.5" y="364" font-size="11.5" fill="#b91c1c" text-anchor="middle">150/50 мс</text>
-  <text x="319.5" y="380" font-size="11.5" fill="#b91c1c" text-anchor="middle">10%</text>
+  <text x="319.5" y="240" font-size="15" font-weight="700" fill="#991b1b" text-anchor="middle">DROP</text>
+  <text x="319.5" y="264" font-size="12.5" fill="#991b1b" text-anchor="middle">в обе</text>
+  <text x="319.5" y="284" font-size="12.5" fill="#991b1b" text-anchor="middle">стороны</text>
+  <line x1="319.5" y1="302" x2="319.5" y2="344" stroke="#dc2626" stroke-width="1.4"/>
+  <text x="319.5" y="370" font-size="11.5" fill="#b91c1c" text-anchor="middle">60 с</text>
 
   <!-- Zone D -->
   <rect x="373.5" y="154" width="225" height="352" rx="8.1" fill="#ffffff" stroke="#dbe3ee"/>
@@ -70,13 +68,11 @@
 
   <!-- Barrier D-F -->
   <rect x="621.5" y="196" width="62" height="190" rx="8.1" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <text x="652.5" y="232" font-size="14" font-weight="700" fill="#991b1b" text-anchor="middle">DROP</text>
-  <text x="652.5" y="252" font-size="12.5" fill="#991b1b" text-anchor="middle">в обе</text>
-  <text x="652.5" y="270" font-size="12.5" fill="#991b1b" text-anchor="middle">стороны</text>
-  <line x1="652.5" y1="286" x2="652.5" y2="328" stroke="#dc2626" stroke-width="1.4"/>
-  <text x="652.5" y="348" font-size="11.5" fill="#b91c1c" text-anchor="middle">или netem</text>
-  <text x="652.5" y="364" font-size="11.5" fill="#b91c1c" text-anchor="middle">150/50 мс</text>
-  <text x="652.5" y="380" font-size="11.5" fill="#b91c1c" text-anchor="middle">10%</text>
+  <text x="652.5" y="240" font-size="15" font-weight="700" fill="#991b1b" text-anchor="middle">DROP</text>
+  <text x="652.5" y="264" font-size="12.5" fill="#991b1b" text-anchor="middle">в обе</text>
+  <text x="652.5" y="284" font-size="12.5" fill="#991b1b" text-anchor="middle">стороны</text>
+  <line x1="652.5" y1="302" x2="652.5" y2="344" stroke="#dc2626" stroke-width="1.4"/>
+  <text x="652.5" y="370" font-size="11.5" fill="#b91c1c" text-anchor="middle">60 с</text>
 
   <!-- Zone F -->
   <rect x="706.5" y="154" width="225" height="352" rx="8.1" fill="#ffffff" stroke="#dbe3ee"/>
@@ -96,9 +92,9 @@
   <text x="819" y="460" font-size="12.5" fill="#475569" text-anchor="middle">мастеров шардов;</text>
   <text x="819" y="478" font-size="12.5" fill="#475569" text-anchor="middle">E2E_NETWORK_ZONE — явно</text>
 
-  <!-- Left mode card -->
-  <rect x="24.3" y="550" width="449.55" height="626" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
-  <path d="M35.64 550H462.51Q473.85 550 473.85 564V626H24.3V564Q24.3 550 35.64 550Z" fill="#fef2f2"/>
+  <!-- Result card -->
+  <rect x="24.3" y="550" width="923.4" height="514" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+  <path d="M35.64 550H936.36Q947.7 550 947.7 564V626H24.3V564Q24.3 550 35.64 550Z" fill="#fef2f2"/>
   <text x="40.5" y="584" font-size="17" font-weight="700" fill="#991b1b">partition · DROP · 60 с</text>
   <text x="40.5" y="610" font-size="12.5" fill="#7f1d1d">action: partition · direction: both · окно E2E_NETWORK_OUTAGE_S</text>
 
@@ -112,46 +108,23 @@
   <text x="40.5" y="834" font-size="13" fill="#334155">• репликация восстанавливается за 13,8–14,2 с,</text>
   <text x="53.5" y="856" font-size="13" fill="#334155">writes_lost: 0</text>
 
-  <line x1="40.5" y1="878" x2="457.65" y2="878" stroke="#e2e8f0"/>
-  <text x="40.5" y="908" font-size="15.5" font-weight="700" fill="#3730a3">valkey-operator</text>
-  <text x="40.5" y="940" font-size="13" fill="#334155">• изоляция зоны с большинством мастеров шардов →</text>
-  <text x="53.5" y="962" font-size="13" fill="#334155">cluster_state:fail</text>
-  <text x="40.5" y="986" font-size="13" fill="#334155">• slots_fail_max: 5462; запись в окне подтверждается</text>
-  <text x="53.5" y="1008" font-size="13" fill="#334155">только после восстановления</text>
-  <text x="40.5" y="1032" font-size="13" fill="#334155">• после снятия: slots_fail: 0, cluster_state:ok,</text>
-  <text x="53.5" y="1054" font-size="13" fill="#334155">16384 слота; writes_lost: 0</text>
-  <text x="40.5" y="1078" font-size="13" fill="#334155">• ошибки writer: CLUSTERDOWN=643, WAIT=15</text>
-  <text x="53.5" y="1100" font-size="13" fill="#334155">при 878 подтверждённых записях</text>
-  <text x="40.5" y="1130" font-size="12" fill="#64748b">У Sentinel-вариантов ошибки writer — WAIT и timeout</text>
-  <text x="40.5" y="1148" font-size="12" fill="#64748b">при смене мастера и в отрезанной зоне.</text>
+  <text x="514.35" y="662" font-size="15.5" font-weight="700" fill="#3730a3">valkey-operator</text>
+  <text x="514.35" y="694" font-size="13" fill="#334155">• изоляция зоны с большинством мастеров шардов →</text>
+  <text x="527.35" y="716" font-size="13" fill="#334155">cluster_state:fail</text>
+  <text x="514.35" y="740" font-size="13" fill="#334155">• slots_fail_max: 5462; запись в окне подтверждается</text>
+  <text x="527.35" y="762" font-size="13" fill="#334155">только после восстановления</text>
+  <text x="514.35" y="786" font-size="13" fill="#334155">• после снятия: slots_fail: 0, cluster_state:ok,</text>
+  <text x="527.35" y="808" font-size="13" fill="#334155">16384 слота; writes_lost: 0</text>
+  <text x="514.35" y="832" font-size="13" fill="#334155">• ошибки writer: CLUSTERDOWN=643, WAIT=15</text>
+  <text x="527.35" y="854" font-size="13" fill="#334155">при 878 подтверждённых записях</text>
 
-  <!-- Right mode card -->
-  <rect x="498.15" y="550" width="449.55" height="626" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
-  <path d="M509.49 550H936.36Q947.7 550 947.7 564V626H498.15V564Q498.15 550 509.49 550Z" fill="#eef2ff"/>
-  <text x="514.35" y="584" font-size="17" font-weight="700" fill="#3730a3">degradation · netem · 60 с</text>
-  <text x="514.35" y="610" font-size="12.5" fill="#3730a3">action: netem · latency 150 мс · jitter 50 мс · loss 10 %</text>
+  <line x1="40.5" y1="886" x2="931.5" y2="886" stroke="#e2e8f0"/>
+  <text x="40.5" y="916" font-size="15.5" font-weight="700" fill="#3730a3">Инварианты прогона</text>
+  <text x="40.5" y="942" font-size="13" fill="#334155">• health_ok · write_resumed · replication_restored · no_split_brain · rpo_ok</text>
+  <text x="40.5" y="964" font-size="13" fill="#334155">• у Sentinel — quorum_restored, у кластера — slots_ok</text>
+  <text x="40.5" y="988" font-size="13" fill="#334155">Оба режима прошли все инварианты на всех четырёх вариантах.</text>
+  <text x="40.5" y="1016" font-size="12" fill="#64748b">CoreDNS живёт в kube-system вне namespace-scoped Chaos Mesh: мёртвые DNS-endpoints здесь не моделируются — это DNS-матрица.</text>
+  <text x="40.5" y="1040" font-size="12" fill="#64748b">У Sentinel-вариантов ошибки writer — WAIT и timeout при смене мастера и в отрезанной зоне.</text>
 
-  <text x="514.35" y="662" font-size="15.5" font-weight="700" fill="#3730a3">Что происходит</text>
-  <text x="514.35" y="694" font-size="13" fill="#334155">• мастер не менялся, masters_max: 1,</text>
-  <text x="527.35" y="716" font-size="13" fill="#334155">split-brain не наблюдался</text>
-  <text x="514.35" y="740" font-size="13" fill="#334155">• valkey-operator: cluster_fail_seen: false,</text>
-  <text x="527.35" y="762" font-size="13" fill="#334155">slots_fail_max: 0</text>
-  <text x="514.35" y="786" font-size="13" fill="#334155">• запись в окне подтверждается: первая запись</text>
-  <text x="527.35" y="808" font-size="13" fill="#334155">через 0,2–0,5 с</text>
-  <text x="514.35" y="832" font-size="13" fill="#334155">• writes_lost: 0; ошибки writer — в основном</text>
-  <text x="527.35" y="854" font-size="13" fill="#334155">таймауты redis-cli</text>
-  <text x="514.35" y="878" font-size="13" fill="#334155">• репликация восстанавливается за 1,1 с</text>
-  <text x="527.35" y="900" font-size="13" fill="#334155">после снятия правил</text>
-
-  <line x1="514.35" y1="920" x2="931.5" y2="920" stroke="#e2e8f0"/>
-  <text x="514.35" y="950" font-size="15.5" font-weight="700" fill="#3730a3">Инварианты прогона</text>
-  <text x="514.35" y="982" font-size="13" fill="#334155">• health_ok · write_resumed ·</text>
-  <text x="527.35" y="1004" font-size="13" fill="#334155">replication_restored · no_split_brain · rpo_ok</text>
-  <text x="514.35" y="1028" font-size="13" fill="#334155">• у Sentinel — quorum_restored,</text>
-  <text x="527.35" y="1050" font-size="13" fill="#334155">у кластера — slots_ok</text>
-  <text x="514.35" y="1078" font-size="13" fill="#334155">Оба режима прошли все инварианты на всех четырёх вариантах.</text>
-  <text x="514.35" y="1112" font-size="12" fill="#64748b">CoreDNS живёт в kube-system вне namespace-scoped Chaos Mesh:</text>
-  <text x="514.35" y="1130" font-size="12" fill="#64748b">мёртвые DNS-endpoints здесь не моделируются — это DNS-матрица.</text>
-
-  <text x="24.3" y="1206" font-size="13" fill="#64748b">Запуск: E2E_ALLOW_DESTRUCTIVE=1 pytest -m "cluster and destructive" -k network_partition.</text>
+  <text x="24.3" y="1098" font-size="13" fill="#64748b">Запуск: E2E_ALLOW_DESTRUCTIVE=1 pytest -m "cluster and destructive" -k network_partition.</text>
 </svg>

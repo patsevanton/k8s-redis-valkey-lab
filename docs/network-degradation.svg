@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 980" width="972" height="980" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#16a34a"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d97706"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4f46e5"/>
+    </marker>
+  </defs>
+
+  <rect width="972" height="980" fill="#f8fafc"/>
+
+  <text x="24.3" y="44" font-size="26" font-weight="700" fill="#0f172a">Деградация сети между зонами: Chaos Mesh NetworkChaos, netem</text>
+  <text x="24.3" y="74" font-size="15" fill="#475569">Узлы, kubelet, API и диски живы; правила tc действуют только в network namespace подов варианта и подов-проб.</text>
+
+  <!-- Topology -->
+  <rect x="24.3" y="94" width="923.4" height="440" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="40.5" y="130" font-size="17" font-weight="700" fill="#0f172a">Эксперимент на namespace redis-valkey-lab</text>
+  <text x="931.5" y="128" font-size="12.5" fill="#64748b" text-anchor="end">namespace-scoped: clusterScoped: false · targetNamespace: redis-valkey-lab</text>
+
+  <!-- Zone A -->
+  <rect x="40.5" y="154" width="225" height="352" rx="8.1" fill="#fffbeb" stroke="#f59e0b"/>
+  <text x="153" y="184" font-size="14.5" font-weight="700" fill="#92400e" text-anchor="middle">ru-central1-a (деградация)</text>
+  <rect x="52.5" y="196" width="201" height="92" rx="6.48" fill="#ffffff" stroke="#d97706"/>
+  <text x="153" y="222" font-size="13.5" font-weight="700" fill="#92400e" text-anchor="middle">поды варианта:</text>
+  <text x="153" y="244" font-size="13" fill="#92400e" text-anchor="middle">данные, Sentinel</text>
+  <text x="153" y="264" font-size="11.5" fill="#64748b" text-anchor="middle">имена подов в selector.pods</text>
+  <text x="153" y="280" font-size="11.5" fill="#64748b" text-anchor="middle">и target.selector.pods</text>
+  <rect x="52.5" y="300" width="201" height="74" rx="6.48" fill="#ffffff" stroke="#d97706"/>
+  <text x="153" y="326" font-size="13.5" font-weight="700" fill="#92400e" text-anchor="middle">под-проба с redis-cli</text>
+  <text x="153" y="350" font-size="12" fill="#64748b" text-anchor="middle">writer и пробы живут</text>
+  <text x="153" y="366" font-size="12" fill="#64748b" text-anchor="middle">в каждой зоне</text>
+  <text x="153" y="414" font-size="12.5" fill="#475569" text-anchor="middle">запись идёт из пода-пробы,</text>
+  <text x="153" y="434" font-size="12.5" fill="#475569" text-anchor="middle">а не через kubectl port-forward:</text>
+  <text x="153" y="454" font-size="12.5" fill="#475569" text-anchor="middle">port-forward идёт мимо правил</text>
+  <text x="153" y="474" font-size="12.5" fill="#475569" text-anchor="middle">пода и не видел бы задержки</text>
+
+  <!-- Barrier A-D -->
+  <rect x="288.5" y="196" width="62" height="190" rx="8.1" fill="#fffbeb" stroke="#d97706" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="319.5" y="234" font-size="14" font-weight="700" fill="#92400e" text-anchor="middle">netem</text>
+  <text x="319.5" y="258" font-size="11.5" fill="#b45309" text-anchor="middle">задержка</text>
+  <text x="319.5" y="276" font-size="11.5" fill="#b45309" text-anchor="middle">150 мс</text>
+  <text x="319.5" y="300" font-size="11.5" fill="#b45309" text-anchor="middle">джиттер</text>
+  <text x="319.5" y="318" font-size="11.5" fill="#b45309" text-anchor="middle">50 мс</text>
+  <text x="319.5" y="342" font-size="11.5" fill="#b45309" text-anchor="middle">потери</text>
+  <text x="319.5" y="360" font-size="11.5" fill="#b45309" text-anchor="middle">10 %</text>
+
+  <!-- Zone D -->
+  <rect x="373.5" y="154" width="225" height="352" rx="8.1" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="486" y="184" font-size="15.5" font-weight="700" fill="#0f172a" text-anchor="middle">ru-central1-d</text>
+  <rect x="385.5" y="196" width="201" height="92" rx="6.48" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="486" y="222" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">поды варианта:</text>
+  <text x="486" y="244" font-size="13" fill="#0f172a" text-anchor="middle">данные, Sentinel</text>
+  <text x="486" y="268" font-size="12" fill="#64748b" text-anchor="middle">не затронуты</text>
+  <text x="486" y="286" font-size="12" fill="#64748b" text-anchor="middle">правилами зоны A</text>
+  <rect x="385.5" y="300" width="201" height="74" rx="6.48" fill="#fffbeb" stroke="#f59e0b"/>
+  <text x="486" y="326" font-size="13.5" font-weight="700" fill="#92400e" text-anchor="middle">под-проба с redis-cli</text>
+  <text x="486" y="350" font-size="12" fill="#64748b" text-anchor="middle">пишет и читает</text>
+  <text x="486" y="366" font-size="12" fill="#64748b" text-anchor="middle">на своей стороне</text>
+  <text x="486" y="414" font-size="12.5" fill="#475569" text-anchor="middle">мастер не менялся:</text>
+  <text x="486" y="434" font-size="12.5" fill="#475569" text-anchor="middle">masters_max: 1,</text>
+  <text x="486" y="454" font-size="12.5" fill="#475569" text-anchor="middle">split-brain не наблюдался</text>
+
+  <!-- Barrier D-F -->
+  <rect x="621.5" y="196" width="62" height="190" rx="8.1" fill="#fffbeb" stroke="#d97706" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="652.5" y="234" font-size="14" font-weight="700" fill="#92400e" text-anchor="middle">netem</text>
+  <text x="652.5" y="258" font-size="11.5" fill="#b45309" text-anchor="middle">задержка</text>
+  <text x="652.5" y="276" font-size="11.5" fill="#b45309" text-anchor="middle">150 мс</text>
+  <text x="652.5" y="300" font-size="11.5" fill="#b45309" text-anchor="middle">джиттер</text>
+  <text x="652.5" y="318" font-size="11.5" fill="#b45309" text-anchor="middle">50 мс</text>
+  <text x="652.5" y="342" font-size="11.5" fill="#b45309" text-anchor="middle">потери</text>
+  <text x="652.5" y="360" font-size="11.5" fill="#b45309" text-anchor="middle">10 %</text>
+
+  <!-- Zone F -->
+  <rect x="706.5" y="154" width="225" height="352" rx="8.1" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="819" y="184" font-size="15.5" font-weight="700" fill="#0f172a" text-anchor="middle">ru-central1-f</text>
+  <rect x="718.5" y="196" width="201" height="92" rx="6.48" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="819" y="222" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">поды варианта:</text>
+  <text x="819" y="244" font-size="13" fill="#0f172a" text-anchor="middle">данные, Sentinel</text>
+  <text x="819" y="268" font-size="12" fill="#64748b" text-anchor="middle">не затронуты</text>
+  <text x="819" y="286" font-size="12" fill="#64748b" text-anchor="middle">правилами зоны A</text>
+  <rect x="718.5" y="300" width="201" height="74" rx="6.48" fill="#fffbeb" stroke="#f59e0b"/>
+  <text x="819" y="326" font-size="13.5" font-weight="700" fill="#92400e" text-anchor="middle">под-проба с redis-cli</text>
+  <text x="819" y="350" font-size="12" fill="#64748b" text-anchor="middle">пишет и читает</text>
+  <text x="819" y="366" font-size="12" fill="#64748b" text-anchor="middle">на своей стороне</text>
+  <text x="819" y="402" font-size="12.5" fill="#475569" text-anchor="middle">по умолчанию</text>
+  <text x="819" y="420" font-size="12.5" fill="#475569" text-anchor="middle">замедляется зона</text>
+  <text x="819" y="438" font-size="12.5" fill="#475569" text-anchor="middle">текущего мастера или</text>
+  <text x="819" y="456" font-size="12.5" fill="#475569" text-anchor="middle">зона с большинством</text>
+  <text x="819" y="474" font-size="12.5" fill="#475569" text-anchor="middle">мастеров шардов;</text>
+  <text x="819" y="492" font-size="12.5" fill="#475569" text-anchor="middle">E2E_NETWORK_ZONE — явно</text>
+
+  <!-- Result card -->
+  <rect x="24.3" y="550" width="923.4" height="374" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+  <path d="M35.64 550H936.36Q947.7 550 947.7 564V626H24.3V564Q24.3 550 35.64 550Z" fill="#eef2ff"/>
+  <text x="40.5" y="584" font-size="17" font-weight="700" fill="#3730a3">degradation · netem · 60 с</text>
+  <text x="40.5" y="610" font-size="12.5" fill="#3730a3">action: netem · latency 150 мс · jitter 50 мс · loss 10 %</text>
+
+  <text x="40.5" y="662" font-size="15.5" font-weight="700" fill="#3730a3">Что происходит</text>
+  <text x="40.5" y="694" font-size="13" fill="#334155">• мастер не менялся, masters_max: 1,</text>
+  <text x="53.5" y="716" font-size="13" fill="#334155">split-brain не наблюдался</text>
+  <text x="40.5" y="740" font-size="13" fill="#334155">• valkey-operator: cluster_fail_seen: false,</text>
+  <text x="53.5" y="762" font-size="13" fill="#334155">slots_fail_max: 0</text>
+  <text x="40.5" y="786" font-size="13" fill="#334155">• запись в окне подтверждается: первая запись</text>
+  <text x="53.5" y="808" font-size="13" fill="#334155">через 0,2–0,5 с</text>
+  <text x="40.5" y="832" font-size="13" fill="#334155">• writes_lost: 0; ошибки writer — в основном</text>
+  <text x="53.5" y="854" font-size="13" fill="#334155">таймауты redis-cli</text>
+  <text x="40.5" y="878" font-size="13" fill="#334155">• репликация восстанавливается за 1,1 с</text>
+  <text x="53.5" y="900" font-size="13" fill="#334155">после снятия правил</text>
+
+  <text x="514.35" y="662" font-size="15.5" font-weight="700" fill="#3730a3">Инварианты прогона</text>
+  <text x="514.35" y="694" font-size="13" fill="#334155">• health_ok · write_resumed ·</text>
+  <text x="527.35" y="716" font-size="13" fill="#334155">replication_restored · no_split_brain · rpo_ok</text>
+  <text x="514.35" y="740" font-size="13" fill="#334155">• у Sentinel — quorum_restored,</text>
+  <text x="527.35" y="762" font-size="13" fill="#334155">у кластера — slots_ok</text>
+  <text x="514.35" y="794" font-size="13" fill="#334155">Оба режима прошли все инварианты на всех</text>
+  <text x="514.35" y="814" font-size="13" fill="#334155">четырёх вариантах.</text>
+  <text x="514.35" y="846" font-size="12" fill="#64748b">CoreDNS живёт в kube-system вне namespace-scoped</text>
+  <text x="514.35" y="864" font-size="12" fill="#64748b">Chaos Mesh: мёртвые DNS-endpoints здесь не</text>
+  <text x="514.35" y="882" font-size="12" fill="#64748b">моделируются — это DNS-матрица.</text>
+
+  <text x="24.3" y="958" font-size="13" fill="#64748b">Запуск: E2E_ALLOW_DESTRUCTIVE=1 pytest -m "cluster and destructive" -k network_partition.</text>
+</svg>
