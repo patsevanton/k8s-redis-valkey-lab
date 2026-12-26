@@ -6,6 +6,8 @@
 
 Ошибка в чарте проект не исключает: три варианта ждут исправления. У [start-codex/valkey-helm-chart](https://github.com/start-codex/valkey-helm-chart/blob/main/values.yaml) зашит `tag: "latest"` для образа Chainguard — нужен пин по digest или `valkey/valkey` с тегом. Встроенные чарты [SAP/redis-operator](https://github.com/SAP/redis-operator/blob/main/pkg/operator/data/charts/redis/values.yaml) и [SAP/valkey-operator](https://github.com/SAP/valkey-operator/blob/main/pkg/operator/data/charts/valkey/values.yaml) несут `bitnami/redis:7.2.5` и `bitnami/valkey:8.1.2` — нужна возможность переопределить образ в CR.
 
+Не тестируется [DataDog/redis-cluster-kubernetes-operator](https://github.com/DataDog/redis-cluster-kubernetes-operator): `kubeVersion` в чарте исключает Kubernetes 1.34 и 1.35 ([#34](https://github.com/DataDog/redis-cluster-kubernetes-operator/issues/34), открыт), установка на стенде невозможна.
+
 Отсутствие PDB, standalone вместо репликации и отсутствие Sentinel к исключению не приводят: такие варианты тестируются как есть, их поведение при `drain` и отказе — результат сравнения.
 
 Граница проходит по коммитам, а не релизам: [hyperspike/valkey-operator](https://github.com/hyperspike/valkey-operator) с релизом [v0.5.4 от 2026-12-18](https://github.com/hyperspike/valkey-operator/releases/tag/v0.5.4) и последним коммитом 2026-12-18 в охвате; [magefleet/helm-chart-redis](https://github.com/magefleet/helm-chart-redis) с последним коммитом 2025-11-09 — нет; [alauda/redis-operator](https://github.com/alauda/redis-operator) без релизов, но со свежими коммитами, в охвате и ставится из репозитория.
