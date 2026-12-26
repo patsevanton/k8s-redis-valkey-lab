@@ -104,6 +104,7 @@ Performance в параллельный прогон не входит: заме
 | `E2E_STABILIZE_S` | `30` | сколько писать до отказа |
 | `E2E_RTO_TIMEOUT_S` | `180` | предел ожидания нового мастера и записи |
 | `E2E_RECOVERY_TIMEOUT_S` | `300` | предел восстановления здоровья варианта |
+| `E2E_POD_RETURN_TIMEOUT_S` | `E2E_RECOVERY_TIMEOUT_S` | предел ожидания возврата пересозданного пода в роль реплики в `test_failover` |
 | `E2E_INSTALL_TIMEOUT_S` | `900` | таймаут установки копии в `test_coexistence` |
 | `E2E_COEXISTENCE_METRICS_TIMEOUT_S` | `180` | ожидание метрик обеих копий в `test_coexistence` |
 | `E2E_COEXISTENCE_CLEANUP_TIMEOUT_S` | `240` | ожидание удаления namespace и PV копии (`b`, затем `a`) |
@@ -390,7 +391,8 @@ CPU узла, процент памяти, самый нагруженный п�
 ## Что уже есть и чего нет
 
 Реализовано: каркас `lab/`, четыре адаптера, `test_install`,
-`test_failover` + RPO, `test_performance` (девять профилей нагрузки, включая
+`test_failover` + RPO и возврат пересозданного пода в роль реплики
+(инвариант `pod_returned`), `test_performance` (девять профилей нагрузки, включая
 насыщение двумя клиентами и сэмплер загрузки узлов), `test_drain` за флагом
 `E2E_ALLOW_DESTRUCTIVE=1`, `test_dns_matrix` (`lab/dns.py`, за флагами
 `E2E_DNS_MATRIX=1` и `E2E_ALLOW_DESTRUCTIVE=1`), `test_network_partition`
@@ -400,10 +402,12 @@ Chaos Mesh), `test_coexistence` (две копии каждого вариант
 
 Пока нет (по вехам из `e2e/DESIGN.md`):
 
-- `test_pod_return`;
 - создание и удаление стенда в `lab/stand.py`, `test_node_failure` /
   `test_zone_failure`;
 - ночной прогон и сравнение с прошлым запуском.
+
+Проверка возврата пода в кластер вошла в `test_failover`: отдельного сценария
+`test_pod_return` нет.
 
 Все четыре адаптера проверены живьём на стенде: установка,
 подъём кластера и отказ мастера проходят. У `valkey-operator` селектор подов —

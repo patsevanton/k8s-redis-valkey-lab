@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 Role = Literal["master", "replica", "unknown"]
 
@@ -40,6 +40,34 @@ class Node:
     @property
     def address(self) -> str:
         return f"{self.ip}:{self.port}"
+
+
+@dataclass(frozen=True)
+class PodReturnState:
+    """Состояние пересозданного пода на пути возврата в кластер.
+
+    Для Sentinel ожидается `role:slave` и `master_link_status:up`, для
+    кластера — запись replica в `CLUSTER NODES` и `cluster_slots_fail:0`.
+    У valkey-operator после failback под может снова стать primary: это
+    отличимо от одиночного мастера без слотов и считается возвратом.
+    """
+
+    pod: str
+    expected_role: str
+    returned: bool
+    exists: bool = False
+    phase: str | None = None
+    ready: bool | None = None
+    ip: str | None = None
+    node: str | None = None
+    role: str = "unknown"
+    master_link_status: str | None = None
+    replication: dict[str, str] = field(default_factory=dict)
+    replication_raw: str = ""
+    cluster_node: dict[str, Any] | None = None
+    cluster_nodes: str = ""
+    cluster_info: dict[str, str] = field(default_factory=dict)
+    reason: str = ""
 
 
 @dataclass(frozen=True)

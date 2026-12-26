@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from lab.models import PodReturnState
 from lab.report import Report, ScenarioResult
 from lab.rpo import loss_window_s, measure
 from lab.workload import Writer, key_prefix_for, read_present
@@ -31,6 +33,7 @@ PAYLOAD_BYTES = env_int("E2E_PAYLOAD_BYTES", 20_000)
 STABILIZE_S = env_float("E2E_STABILIZE_S", 30.0)
 RTO_TIMEOUT_S = env_float("E2E_RTO_TIMEOUT_S", 180.0)
 RECOVERY_TIMEOUT_S = env_float("E2E_RECOVERY_TIMEOUT_S", 300.0)
+POD_RETURN_TIMEOUT_S = env_float("E2E_POD_RETURN_TIMEOUT_S", RECOVERY_TIMEOUT_S)
 RPO_WINDOW_S = env_float("E2E_RPO_WINDOW_S", 1.0)
 
 
@@ -39,6 +42,20 @@ def _master_pod(variant: Variant) -> str:
         return variant.write_node().pod
     except Exception:  # noqa: BLE001 — во время переключения мастера может не быть
         return ""
+
+
+def _pod_return_snapshot(variant: Variant, pod: str) -> PodReturnState:
+    """Снимок возврата пода, не роняющий сценарий при недоступном API."""
+
+    try:
+        return variant.pod_return_state(pod)
+    except Exception as exc:  # noqa: BLE001 — снимок нужен для артефакта
+        return PodReturnState(
+            pod=pod,
+            expected_role="replica",
+            returned=False,
+            reason=f"снимок состояния недоступен: {exc}",
+        )
 
 
 def test_failover_and_data_loss(
@@ -77,11 +94,13 @@ def test_failover_and_data_loss(
     metrics: dict[str, Any] = {}
     notes: list[str] = []
     resumes_before = 0
+    pod_return = None
     try:
         wait_for(lambda: writer.stats.sent > 0, timeout_s=120, message="writer не начал писать")
         time.sleep(STABILIZE_S)
 
         resumes_before = writer.stats.resumes
+        fault_started = time.monotonic()
         variant.restart_pod(master_before.pod)
         metrics["t_master_changed_s"] = round(
             wait_for(
@@ -107,19 +126,35 @@ def test_failover_and_data_loss(
             ),
             1,
         )
+        wait_for(
+            lambda: variant.pod_return_state(master_before.pod).returned,
+            timeout_s=POD_RETURN_TIMEOUT_S,
+            interval_s=1.0,
+            message=f"пересозданный под {master_before.pod} не вернулся в роль реплики",
+        )
+        metrics["t_pod_return_s"] = round(time.monotonic() - fault_started, 1)
+        pod_return = _pod_return_snapshot(variant, master_before.pod)
     except ScenarioTimeout as exc:
         notes.append(str(exc))
+        # Снимок именно на момент таймаута: по нему видно, не вернулся под
+        # из-за роли/репликации или тест не дождался его готовности.
+        pod_return = _pod_return_snapshot(variant, master_before.pod)
+        notes.append(f"под {master_before.pod} на момент таймаута: {pod_return.reason}")
     finally:
         writer.stop()
         worker.join(timeout=60)
         factory.close()
 
+    if pod_return is None:
+        pod_return = _pod_return_snapshot(variant, master_before.pod)
     stats = writer.stats
     metrics.update(stats.summary())
     health = variant.health()
     master_after = _master_pod(variant)
     if "t_master_changed_s" in metrics and master_after == master_before.pod:
         notes.append(f"мастер вернулся на {master_before.pod}: оператор сделал failback")
+    if "t_pod_return_s" in metrics and pod_return.role == "master":
+        notes.append(f"под {master_before.pod} вернулся primary после failback")
 
     invariants: dict[str, bool] = {
         # Смену мастера проверяем по факту отказа, а не по имени пода в конце:
@@ -131,6 +166,7 @@ def test_failover_and_data_loss(
         "write_resumed": stats.resumes > resumes_before,
         "health_ok": health.ready,
         "no_split_brain": health.master_agreement is not False,
+        "pod_returned": "t_pod_return_s" in metrics and pod_return.returned,
     }
     if health.kind == "sentinel":
         # quorum_expected — минимум для кворума (2 из 3), а не потолок:
@@ -162,6 +198,11 @@ def test_failover_and_data_loss(
             "master_before": master_before.__dict__,
             "master_after": master_after,
             "health": health.__dict__,
+            "pod_return": {
+                **asdict(pod_return),
+                "timed_out": "t_pod_return_s" not in metrics,
+                "timeout_s": POD_RETURN_TIMEOUT_S,
+            },
             "placement": [item.__dict__ for item in placement],
             "writer": stats.summary(),
             "loss": loss.__dict__,
@@ -177,12 +218,23 @@ def test_failover_and_data_loss(
                 key: metric
                 for key, metric in metrics.items()
                 if key
-                in {"t_master_changed_s", "t_first_write_s", "t_recovery_s"}
+                in {
+                    "t_master_changed_s",
+                    "t_first_write_s",
+                    "t_recovery_s",
+                    "t_pod_return_s",
+                }
                 or key in stats.summary()
             },
             invariants={
                 key: invariants[key]
-                for key in ("master_changed", "write_resumed", "health_ok", "no_split_brain")
+                for key in (
+                    "master_changed",
+                    "write_resumed",
+                    "health_ok",
+                    "no_split_brain",
+                    "pod_returned",
+                )
                 if key in invariants
             },
             artifacts=[artifact],
