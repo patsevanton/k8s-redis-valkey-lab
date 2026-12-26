@@ -76,9 +76,7 @@
 
 Проверялось, переживают ли варианты полную потерю одной зоны доступности, где не остаётся живых узлов для переезда подов с зональными PVC. Тест останавливает обе ВМ зоны `ru-central1-a` (два прохода с разным размещением мастеров) и фиксирует `Pending`, переключение мастеров, состояние кворума/слотов и время возврата.
 
-![Отказ зоны: 6 подов в Pending, возврат 18 подов за ~4,3 минуты](docs/zone-failure.svg)
-
-**Вывод:** 6 подов с зональными PVC висят в `Pending` до возврата узлов, все 18 подов возвращаются в `Ready` за 250,8–265,2 с; Sentinel-мастера переключаются за 10,1–16,4 с, `valkey-operator` сохраняет `cluster_state:ok` при одном мастере в упавшей зоне и уходит в `cluster_state:fail` при двух; у FQDN-вариантов Sentinel страдает из-за мёртвого endpoint CoreDNS, а у `redis-groundhog2k` снова растут `num-other-sentinels` ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284), [groundhog2k/helm-charts#1640](https://github.com/groundhog2k/helm-charts/issues/1640)). Подробности и таблицы — в [docs/zone-failure.md](docs/zone-failure.md).
+При отказе зоны проявляются такие проблемы: поды с зональными PVC висят в `Pending` до возврата узлов; Sentinel-мастера переключаются; `valkey-operator` сохраняет `cluster_state:ok` при одном мастере в упавшей зоне и уходит в `cluster_state:fail` при двух; у FQDN-вариантов Sentinel блокируется на мёртвом endpoint CoreDNS; у `redis-groundhog2k` растут `num-other-sentinels`. Эти проблемы разобраны ниже, подробности и таблицы — в [docs/zone-failure.md](docs/zone-failure.md).
 
 #### Возврат мастера шарда valkey-operator после failover
 
@@ -134,7 +132,7 @@
 
 ### Зависший IP реплики CoreDNS в Endpoints kube-dns
 
-Проверялось, сколько живёт неотвечающий IP пода CoreDNS в Endpoints `kube-dns` и почему окно бывает коротким и длинным. Пять повторов `zone` для `redis-cloudpirates` без NodeLocal на узле (issue [#198](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/198)): под CoreDNS опрашивали напрямую по его IP мимо сервиса `kube-dns` из пода в `ru-central1-f` каждые 0,2 с (таймаут 0,5 с), параллельно каждые 0,5 с читали `subsets[].addresses` и `notReadyAddresses` сервиса `kube-dns`, раз в секунду — условие `Ready` и taint-и узла.
+Проверялось, сколько живёт неотвечающий IP пода CoreDNS в Endpoints `kube-dns` и почему окно бывает коротким и длинным. Пять повторов `zone` для `redis-cloudpirates` без NodeLocal на узле: под CoreDNS опрашивали напрямую по его IP мимо сервиса `kube-dns` из пода в `ru-central1-f` каждые 0,2 с (таймаут 0,5 с), параллельно каждые 0,5 с читали `subsets[].addresses` и `notReadyAddresses` сервиса `kube-dns`, раз в секунду — условие `Ready` и taint-и узла.
 
 ![DNS-путь пода и мёртвый endpoint CoreDNS](docs/dns-path.svg)
 
