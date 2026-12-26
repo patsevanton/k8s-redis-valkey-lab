@@ -1,181 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 840" width="972" height="840" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
-  <rect width="972" height="840" fill="#f8fafc"/>
-
-  <text x="24.3" y="42" font-size="21.06" font-weight="700" fill="#0f172a">Sentinel или кластер: две схемы</text>
-  <text x="24.3" y="66" font-size="10.94" fill="#475569">Мастер, переключение, память, семантика и слабые места — по одной картинке на семейство.</text>
-
-  <!-- Panels -->
-  <rect x="24.3" y="84" width="449.55" height="730" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
-  <rect x="498.15" y="84" width="449.55" height="730" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
-
-  <path d="M35.64 84H462.51Q473.85 84 473.85 98V158H24.3V98Q24.3 84 35.64 84Z" fill="#fef2f2"/>
-  <path d="M509.49 84H936.36Q947.7 84 947.7 98V158H498.15V98Q498.15 84 509.49 84Z" fill="#eef2ff"/>
-
-  <text x="48.6" y="118" font-size="16.2" font-weight="700" fill="#991b1b">Репликация + Sentinel</text>
-  <text x="48.6" y="140" font-size="9.72" fill="#7f1d1d">три Helm-чарта · один мастер</text>
-
-  <text x="522.45" y="118" font-size="16.2" font-weight="700" fill="#3730a3">Кластер (valkey-operator)</text>
-  <text x="522.45" y="140" font-size="9.72" fill="#3730a3">три шарда · три мастера</text>
-
-  <!-- ===== Левая панель: Sentinel ===== -->
-  <text x="249.08" y="183" font-size="9.31" font-weight="700" fill="#92400e" text-anchor="middle">Мастеров 1 · мастера выбирает Sentinel</text>
-
-  <!-- Sentinel trio -->
-  <g>
-    <rect x="93.15" y="195" width="89.1" height="42" rx="7.29" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
-    <text x="137.7" y="221" font-size="9.72" font-weight="700" fill="#92400e" text-anchor="middle">Sentinel 1</text>
-    <rect x="204.12" y="195" width="89.1" height="42" rx="7.29" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
-    <text x="248.67" y="221" font-size="9.72" font-weight="700" fill="#92400e" text-anchor="middle">Sentinel 2</text>
-    <rect x="315.09" y="195" width="89.1" height="42" rx="7.29" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
-    <text x="359.64" y="221" font-size="9.72" font-weight="700" fill="#92400e" text-anchor="middle">Sentinel 3</text>
-
-    <rect x="198.45" y="246" width="101.25" height="25" rx="10.12" fill="#fde68a" stroke="#f59e0b"/>
-    <text x="249.08" y="263" font-size="9.31" font-weight="700" fill="#78350f" text-anchor="middle">кворум 2 из 3</text>
-
-    <line x1="249.08" y1="271" x2="249.08" y2="325" stroke="#d97706" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
-    <text x="257.58" y="300" font-size="8.5" fill="#92400e">failover</text>
-  </g>
-
-  <!-- Master and replicas -->
-  <g>
-    <rect x="184.28" y="330" width="129.6" height="84" rx="8.1" fill="#dc2626" stroke="#dc2626"/>
-    <text x="249.08" y="364" font-size="12.15" font-weight="700" fill="#ffffff" text-anchor="middle">МАСТЕР · 1</text>
-    <text x="249.08" y="384" font-size="8.91" fill="#fee2e2" text-anchor="middle">запись и чтение</text>
-
-    <rect x="48.6" y="330" width="109.35" height="84" rx="8.1" fill="#ffffff" stroke="#dc2626" stroke-width="2"/>
-    <text x="103.28" y="364" font-size="10.53" font-weight="700" fill="#991b1b" text-anchor="middle">РЕПЛИКА</text>
-    <text x="103.28" y="384" font-size="8.5" fill="#64748b" text-anchor="middle">чтение / резерв</text>
-
-    <rect x="340.2" y="330" width="109.35" height="84" rx="8.1" fill="#ffffff" stroke="#dc2626" stroke-width="2"/>
-    <text x="394.88" y="364" font-size="10.53" font-weight="700" fill="#991b1b" text-anchor="middle">РЕПЛИКА</text>
-    <text x="394.88" y="384" font-size="8.5" fill="#64748b" text-anchor="middle">чтение / резерв</text>
-
-    <line x1="184.28" y1="372" x2="159.57" y2="372" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrow-red)"/>
-    <line x1="313.88" y1="372" x2="338.58" y2="372" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrow-red)"/>
-    <text x="249.08" y="424" font-size="8.5" fill="#64748b" text-anchor="middle">репликация с одного мастера на две реплики</text>
-  </g>
-
-  <!-- ===== Правая панель: кластер ===== -->
-  <text x="722.93" y="183" font-size="9.31" font-weight="700" fill="#3730a3" text-anchor="middle">Мастеров 3 · мастера переключает сам кластер</text>
-
-  <!-- Shard 0 -->
-  <g>
-    <text x="583.2" y="207" font-size="11.34" font-weight="700" fill="#7c3aed" text-anchor="middle">Шард 0</text>
-    <text x="583.2" y="223" font-size="8.5" fill="#64748b" text-anchor="middle">слоты 0–5460</text>
-    <rect x="522.45" y="236" width="121.5" height="80" rx="8.1" fill="#7c3aed"/>
-    <text x="583.2" y="269" font-size="10.53" font-weight="700" fill="#ffffff" text-anchor="middle">МАСТЕР</text>
-    <text x="583.2" y="288" font-size="8.5" fill="#ede9fe" text-anchor="middle">запись и чтение</text>
-    <line x1="583.2" y1="316" x2="583.2" y2="349" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arrow-violet)"/>
-    <text x="588.06" y="336" font-size="7.7" fill="#64748b">репликация</text>
-    <rect x="522.45" y="352" width="121.5" height="72" rx="8.1" fill="#ffffff" stroke="#7c3aed" stroke-width="2"/>
-    <text x="583.2" y="384" font-size="10.12" font-weight="700" fill="#6d28d9" text-anchor="middle">РЕПЛИКА</text>
-    <text x="583.2" y="403" font-size="8.5" fill="#64748b" text-anchor="middle">резерв</text>
-  </g>
-
-  <!-- Shard 1 -->
-  <g>
-    <text x="722.52" y="207" font-size="11.34" font-weight="700" fill="#059669" text-anchor="middle">Шард 1</text>
-    <text x="722.52" y="223" font-size="8.5" fill="#64748b" text-anchor="middle">слоты 5461–10922</text>
-    <rect x="661.77" y="236" width="121.5" height="80" rx="8.1" fill="#059669"/>
-    <text x="722.52" y="269" font-size="10.53" font-weight="700" fill="#ffffff" text-anchor="middle">МАСТЕР</text>
-    <text x="722.52" y="288" font-size="8.5" fill="#d1fae5" text-anchor="middle">запись и чтение</text>
-    <line x1="722.52" y1="316" x2="722.52" y2="349" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)"/>
-    <text x="727.38" y="336" font-size="7.7" fill="#64748b">репликация</text>
-    <rect x="661.77" y="352" width="121.5" height="72" rx="8.1" fill="#ffffff" stroke="#059669" stroke-width="2"/>
-    <text x="722.52" y="384" font-size="10.12" font-weight="700" fill="#047857" text-anchor="middle">РЕПЛИКА</text>
-    <text x="722.52" y="403" font-size="8.5" fill="#64748b" text-anchor="middle">резерв</text>
-  </g>
-
-  <!-- Shard 2 -->
-  <g>
-    <text x="862.65" y="207" font-size="11.34" font-weight="700" fill="#ea580c" text-anchor="middle">Шард 2</text>
-    <text x="862.65" y="223" font-size="8.5" fill="#64748b" text-anchor="middle">слоты 10923–16383</text>
-    <rect x="801.9" y="236" width="121.5" height="80" rx="8.1" fill="#ea580c"/>
-    <text x="862.65" y="269" font-size="10.53" font-weight="700" fill="#ffffff" text-anchor="middle">МАСТЕР</text>
-    <text x="862.65" y="288" font-size="8.5" fill="#ffedd5" text-anchor="middle">запись и чтение</text>
-    <line x1="862.65" y1="316" x2="862.65" y2="349" stroke="#ea580c" stroke-width="1.8" marker-end="url(#arrow-orange)"/>
-    <text x="867.51" y="336" font-size="7.7" fill="#64748b">репликация</text>
-    <rect x="801.9" y="352" width="121.5" height="72" rx="8.1" fill="#ffffff" stroke="#ea580c" stroke-width="2"/>
-    <text x="862.65" y="384" font-size="10.12" font-weight="700" fill="#c2410c" text-anchor="middle">РЕПЛИКА</text>
-    <text x="862.65" y="403" font-size="8.5" fill="#64748b" text-anchor="middle">резерв</text>
-  </g>
-
-  <!-- ===== Память и семантика ===== -->
-  <g>
-    <rect x="48.6" y="440" width="400.95" height="120" rx="9.72" fill="#f8fafc" stroke="#cbd5e1"/>
-    <text x="63.18" y="466" font-size="10.94" font-weight="700" fill="#0f172a">Память одного узла</text>
-    <rect x="63.18" y="478" width="371.79" height="19" rx="4.05" fill="#dc2626"/>
-    <text x="249.08" y="492" font-size="8.5" font-weight="700" fill="#ffffff" text-anchor="middle">один узел</text>
-    <text x="63.18" y="520" font-size="9.31" fill="#475569">Обычный Redis/Valkey: db0…db15, MULTI и Lua по многим</text>
-    <text x="63.18" y="538" font-size="9.31" fill="#475569">ключам, SCAN по всему набору ключей.</text>
-  </g>
-
-  <g>
-    <rect x="522.45" y="440" width="400.95" height="120" rx="9.72" fill="#f8fafc" stroke="#cbd5e1"/>
-    <text x="537.03" y="466" font-size="10.94" font-weight="700" fill="#0f172a">Память — сумма трёх шардов</text>
-    <rect x="537.03" y="478" width="122.31" height="19" rx="4.05" fill="#7c3aed"/>
-    <text x="598.18" y="492" font-size="8.5" font-weight="700" fill="#ffffff" text-anchor="middle">шард 0</text>
-    <rect x="661.77" y="478" width="122.31" height="19" rx="4.05" fill="#059669"/>
-    <text x="722.93" y="492" font-size="8.5" font-weight="700" fill="#ffffff" text-anchor="middle">шард 1</text>
-    <rect x="786.51" y="478" width="122.31" height="19" rx="4.05" fill="#ea580c"/>
-    <text x="847.67" y="492" font-size="8.5" font-weight="700" fill="#ffffff" text-anchor="middle">шард 2</text>
-    <text x="537.03" y="520" font-size="9.31" fill="#475569">Кластерный режим: только db0, MULTI и Lua — в одном</text>
-    <text x="537.03" y="538" font-size="9.31" fill="#475569">слоте (хеш-теги), нужен cluster-aware клиент.</text>
-  </g>
-
-  <!-- ===== Слабые места ===== -->
-  <g>
-    <rect x="48.6" y="582" width="400.95" height="212" rx="9.72" fill="#fff7ed" stroke="#f59e0b"/>
-    <circle cx="69.66" cy="609" r="12" fill="#f59e0b"/>
-    <text x="69.66" y="614" font-size="10.53" font-weight="700" fill="#ffffff" text-anchor="middle">!</text>
-    <text x="85.86" y="614" font-size="11.34" font-weight="700" fill="#9a3412">Слабые места</text>
-    <text x="64.8" y="646" font-size="10.12" fill="#7c2d12">• Кворум и задержка Sentinel при переключении</text>
-    <text x="64.8" y="668" font-size="10.12" fill="#7c2d12">• Два Sentinel в одной зоне — кворум 2 из 3 потерян</text>
-
-    <rect x="66.42" y="700" width="170.1" height="56" rx="6.48" fill="#fef2f2" stroke="#fca5a5"/>
-    <text x="76.14" y="733" font-size="8.91" font-weight="700" fill="#991b1b">зона A</text>
-    <rect x="142.56" y="716" width="38.88" height="28" rx="4.86" fill="#fde68a" stroke="#d97706"/>
-    <text x="162" y="734" font-size="8.91" font-weight="700" fill="#78350f" text-anchor="middle">S1</text>
-    <rect x="186.3" y="716" width="38.88" height="28" rx="4.86" fill="#fde68a" stroke="#d97706"/>
-    <text x="205.74" y="734" font-size="8.91" font-weight="700" fill="#78350f" text-anchor="middle">S2</text>
-
-    <rect x="248.67" y="700" width="170.1" height="56" rx="6.48" fill="#f8fafc" stroke="#cbd5e1"/>
-    <text x="258.39" y="733" font-size="8.91" font-weight="700" fill="#475569">зона B</text>
-    <rect x="324.81" y="716" width="38.88" height="28" rx="4.86" fill="#fde68a" stroke="#d97706"/>
-    <text x="344.25" y="734" font-size="8.91" font-weight="700" fill="#78350f" text-anchor="middle">S3</text>
-
-    <text x="64.8" y="780" font-size="8.5" fill="#9a3412">Отказ зоны A: из трёх Sentinel жив один — кворума нет.</text>
-  </g>
-
-  <g>
-    <rect x="522.45" y="582" width="400.95" height="212" rx="9.72" fill="#fff7ed" stroke="#f59e0b"/>
-    <circle cx="543.51" cy="609" r="12" fill="#f59e0b"/>
-    <text x="543.51" y="614" font-size="10.53" font-weight="700" fill="#ffffff" text-anchor="middle">!</text>
-    <text x="559.71" y="614" font-size="11.34" font-weight="700" fill="#9a3412">Слабые места</text>
-    <text x="537.03" y="646" font-size="10.12" fill="#7c2d12">• Шард без реплики в живой зоне</text>
-    <text x="537.03" y="668" font-size="10.12" fill="#7c2d12">• Два мастера из трёх в отказавшей зоне —</text>
-    <text x="548.37" y="686" font-size="9.31" font-weight="700" fill="#b91c1c" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">cluster_state:fail</text>
-
-    <rect x="537.03" y="700" width="115.83" height="56" rx="6.48" fill="#fef2f2" stroke="#fca5a5"/>
-    <text x="546.75" y="718" font-size="8.1" font-weight="700" fill="#991b1b">зона a</text>
-    <circle cx="555.66" cy="738" r="9" fill="#7c3aed"/>
-    <text x="555.66" y="741.5" font-size="6.89" font-weight="700" fill="#ffffff" text-anchor="middle">0</text>
-    <circle cx="573.48" cy="738" r="9" fill="#ea580c"/>
-    <text x="573.48" y="741.5" font-size="6.89" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
-
-    <rect x="665.01" y="700" width="115.83" height="56" rx="6.48" fill="#f8fafc" stroke="#cbd5e1"/>
-    <text x="674.73" y="718" font-size="8.1" font-weight="700" fill="#475569">зона d</text>
-    <circle cx="683.64" cy="738" r="9" fill="#059669"/>
-    <text x="683.64" y="741.5" font-size="6.89" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
-
-    <rect x="792.99" y="700" width="115.83" height="56" rx="6.48" fill="#f8fafc" stroke="#cbd5e1"/>
-    <text x="802.71" y="718" font-size="8.1" font-weight="700" fill="#475569">зона f</text>
-    <text x="850.91" y="741" font-size="8.1" fill="#94a3b8" text-anchor="middle">мастеров нет</text>
-
-    <text x="537.03" y="780" font-size="8.5" fill="#9a3412">Два мастера из трёх в одной зоне — cluster_state:fail.</text>
-  </g>
-
-  <!-- Arrowhead markers -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 1170" width="972" height="1170" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
   <defs>
     <marker id="arrow-amber" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
       <path d="M0,0 L8,4 L0,8 Z" fill="#d97706"/>
@@ -193,4 +16,183 @@
       <path d="M0,0 L8,4 L0,8 Z" fill="#ea580c"/>
     </marker>
   </defs>
+
+  <rect width="972" height="1170" fill="#f8fafc"/>
+
+  <text x="24.3" y="44" font-size="29" font-weight="700" fill="#0f172a">Sentinel или кластер: две схемы</text>
+  <text x="24.3" y="72" font-size="15" fill="#475569">Мастер, переключение, память, семантика и слабые места — по одной картинке на семейство.</text>
+
+  <!-- Panels -->
+  <rect x="24.3" y="94" width="449.55" height="1052" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+  <rect x="498.15" y="94" width="449.55" height="1052" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+
+  <path d="M35.64 94H462.51Q473.85 94 473.85 108V182H24.3V108Q24.3 94 35.64 94Z" fill="#fef2f2"/>
+  <path d="M509.49 94H936.36Q947.7 94 947.7 108V182H498.15V108Q498.15 94 509.49 94Z" fill="#eef2ff"/>
+
+  <text x="48.6" y="136" font-size="19" font-weight="700" fill="#991b1b">Репликация + Sentinel</text>
+  <text x="48.6" y="162" font-size="13" fill="#7f1d1d">три Helm-чарта · один мастер</text>
+
+  <text x="522.45" y="136" font-size="19" font-weight="700" fill="#3730a3">Кластер (valkey-operator)</text>
+  <text x="522.45" y="162" font-size="13" fill="#3730a3">три шарда · три мастера</text>
+
+  <!-- ===== Левая панель: Sentinel ===== -->
+  <text x="249.08" y="214" font-size="14" font-weight="700" fill="#92400e" text-anchor="middle">Мастеров 1 · мастера выбирает Sentinel</text>
+
+  <!-- Sentinel trio -->
+  <g>
+    <rect x="48.6" y="228" width="118" height="54" rx="7.29" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="107.6" y="262" font-size="14.5" font-weight="700" fill="#92400e" text-anchor="middle">Sentinel 1</text>
+    <rect x="190.08" y="228" width="118" height="54" rx="7.29" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="249.08" y="262" font-size="14.5" font-weight="700" fill="#92400e" text-anchor="middle">Sentinel 2</text>
+    <rect x="331.55" y="228" width="118" height="54" rx="7.29" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="390.55" y="262" font-size="14.5" font-weight="700" fill="#92400e" text-anchor="middle">Sentinel 3</text>
+
+    <rect x="184.08" y="294" width="130" height="38" rx="19" fill="#fde68a" stroke="#f59e0b"/>
+    <text x="249.08" y="319" font-size="13.5" font-weight="700" fill="#78350f" text-anchor="middle">кворум 2 из 3</text>
+
+    <line x1="249.08" y1="340" x2="249.08" y2="398" stroke="#d97706" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+    <text x="258" y="378" font-size="12.5" fill="#92400e">failover</text>
+  </g>
+
+  <!-- Master and replicas -->
+  <g>
+    <rect x="190.08" y="404" width="118" height="112" rx="8.1" fill="#dc2626" stroke="#dc2626"/>
+    <text x="249.08" y="456" font-size="14.5" font-weight="700" fill="#ffffff" text-anchor="middle">МАСТЕР · 1</text>
+    <text x="249.08" y="484" font-size="12.5" fill="#fee2e2" text-anchor="middle">запись и чтение</text>
+
+    <rect x="48.6" y="404" width="118" height="112" rx="8.1" fill="#ffffff" stroke="#dc2626" stroke-width="2"/>
+    <text x="107.6" y="456" font-size="14.5" font-weight="700" fill="#991b1b" text-anchor="middle">РЕПЛИКА</text>
+    <text x="107.6" y="484" font-size="12" fill="#64748b" text-anchor="middle">чтение / резерв</text>
+
+    <rect x="331.55" y="404" width="118" height="112" rx="8.1" fill="#ffffff" stroke="#dc2626" stroke-width="2"/>
+    <text x="390.55" y="456" font-size="14.5" font-weight="700" fill="#991b1b" text-anchor="middle">РЕПЛИКА</text>
+    <text x="390.55" y="484" font-size="12" fill="#64748b" text-anchor="middle">чтение / резерв</text>
+
+    <line x1="190.08" y1="460" x2="170" y2="460" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrow-red)"/>
+    <line x1="308.08" y1="460" x2="329" y2="460" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrow-red)"/>
+    <text x="249.08" y="542" font-size="12.5" fill="#64748b" text-anchor="middle">репликация с одного мастера на две реплики</text>
+  </g>
+
+  <!-- ===== Правая панель: кластер ===== -->
+  <text x="722.93" y="214" font-size="14" font-weight="700" fill="#3730a3" text-anchor="middle">Мастеров 3 · мастера переключает сам кластер</text>
+
+  <!-- Shard 0 -->
+  <g>
+    <text x="583.2" y="248" font-size="15" font-weight="700" fill="#7c3aed" text-anchor="middle">Шард 0</text>
+    <text x="583.2" y="268" font-size="12" fill="#64748b" text-anchor="middle">слоты 0–5460</text>
+    <rect x="522.45" y="280" width="121.5" height="88" rx="8.1" fill="#7c3aed"/>
+    <text x="583.2" y="318" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">МАСТЕР</text>
+    <text x="583.2" y="342" font-size="12" fill="#ede9fe" text-anchor="middle">запись и чтение</text>
+    <line x1="583.2" y1="368" x2="583.2" y2="398" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arrow-violet)"/>
+    <text x="575.2" y="390" font-size="12" fill="#64748b" text-anchor="end">репликация</text>
+    <rect x="522.45" y="404" width="121.5" height="80" rx="8.1" fill="#ffffff" stroke="#7c3aed" stroke-width="2"/>
+    <text x="583.2" y="440" font-size="14" font-weight="700" fill="#6d28d9" text-anchor="middle">РЕПЛИКА</text>
+    <text x="583.2" y="462" font-size="12" fill="#64748b" text-anchor="middle">резерв</text>
+  </g>
+
+  <!-- Shard 1 -->
+  <g>
+    <text x="722.52" y="248" font-size="15" font-weight="700" fill="#059669" text-anchor="middle">Шард 1</text>
+    <text x="722.52" y="268" font-size="12" fill="#64748b" text-anchor="middle">слоты 5461–10922</text>
+    <rect x="661.77" y="280" width="121.5" height="88" rx="8.1" fill="#059669"/>
+    <text x="722.52" y="318" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">МАСТЕР</text>
+    <text x="722.52" y="342" font-size="12" fill="#d1fae5" text-anchor="middle">запись и чтение</text>
+    <line x1="722.52" y1="368" x2="722.52" y2="398" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+    <text x="714.52" y="390" font-size="12" fill="#64748b" text-anchor="end">репликация</text>
+    <rect x="661.77" y="404" width="121.5" height="80" rx="8.1" fill="#ffffff" stroke="#059669" stroke-width="2"/>
+    <text x="722.52" y="440" font-size="14" font-weight="700" fill="#047857" text-anchor="middle">РЕПЛИКА</text>
+    <text x="722.52" y="462" font-size="12" fill="#64748b" text-anchor="middle">резерв</text>
+  </g>
+
+  <!-- Shard 2 -->
+  <g>
+    <text x="862.65" y="248" font-size="15" font-weight="700" fill="#ea580c" text-anchor="middle">Шард 2</text>
+    <text x="862.65" y="268" font-size="12" fill="#64748b" text-anchor="middle">слоты 10923–16383</text>
+    <rect x="801.9" y="280" width="121.5" height="88" rx="8.1" fill="#ea580c"/>
+    <text x="862.65" y="318" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">МАСТЕР</text>
+    <text x="862.65" y="342" font-size="12" fill="#ffedd5" text-anchor="middle">запись и чтение</text>
+    <line x1="862.65" y1="368" x2="862.65" y2="398" stroke="#ea580c" stroke-width="1.8" marker-end="url(#arrow-orange)"/>
+    <text x="854.65" y="390" font-size="12" fill="#64748b" text-anchor="end">репликация</text>
+    <rect x="801.9" y="404" width="121.5" height="80" rx="8.1" fill="#ffffff" stroke="#ea580c" stroke-width="2"/>
+    <text x="862.65" y="440" font-size="14" font-weight="700" fill="#c2410c" text-anchor="middle">РЕПЛИКА</text>
+    <text x="862.65" y="462" font-size="12" fill="#64748b" text-anchor="middle">резерв</text>
+  </g>
+
+  <!-- ===== Память и семантика ===== -->
+  <g>
+    <rect x="48.6" y="566" width="400.95" height="164" rx="9.72" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="63.18" y="598" font-size="15" font-weight="700" fill="#0f172a">Память одного узла</text>
+    <rect x="63.18" y="612" width="371.79" height="28" rx="4.05" fill="#dc2626"/>
+    <text x="249.08" y="632" font-size="13.5" font-weight="700" fill="#ffffff" text-anchor="middle">один узел</text>
+    <text x="63.18" y="670" font-size="13" fill="#475569">Обычный Redis/Valkey: db0…db15, MULTI и Lua</text>
+    <text x="63.18" y="694" font-size="13" fill="#475569">по многим ключам, SCAN по всему набору ключей.</text>
+  </g>
+
+  <g>
+    <rect x="522.45" y="566" width="400.95" height="164" rx="9.72" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="537.03" y="598" font-size="15" font-weight="700" fill="#0f172a">Память — сумма трёх шардов</text>
+    <rect x="537.03" y="612" width="123.93" height="28" rx="4.05" fill="#7c3aed"/>
+    <text x="598.995" y="632" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">шард 0</text>
+    <rect x="660.96" y="612" width="123.93" height="28" rx="4.05" fill="#059669"/>
+    <text x="722.925" y="632" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">шард 1</text>
+    <rect x="784.89" y="612" width="123.93" height="28" rx="4.05" fill="#ea580c"/>
+    <text x="846.855" y="632" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">шард 2</text>
+    <text x="537.03" y="670" font-size="13" fill="#475569">Кластерный режим: только db0, MULTI и Lua — в одном</text>
+    <text x="537.03" y="694" font-size="13" fill="#475569">слоте (хеш-теги), нужен cluster-aware клиент.</text>
+  </g>
+
+  <!-- ===== Слабые места ===== -->
+  <g>
+    <rect x="48.6" y="756" width="400.95" height="366" rx="9.72" fill="#fff7ed" stroke="#f59e0b"/>
+    <circle cx="69.66" cy="792" r="15" fill="#f59e0b"/>
+    <text x="69.66" y="798" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">!</text>
+    <text x="93" y="799" font-size="17" font-weight="700" fill="#9a3412">Слабые места</text>
+    <text x="63.18" y="838" font-size="13.5" fill="#7c2d12">• Кворум и задержка Sentinel при переключении</text>
+    <text x="63.18" y="866" font-size="13.5" fill="#7c2d12">• Два Sentinel в одной зоне — кворум</text>
+    <text x="76" y="892" font-size="13.5" fill="#7c2d12">2 из 3 потерян</text>
+
+    <rect x="63.18" y="924" width="176.9" height="118" rx="6.48" fill="#fef2f2" stroke="#fca5a5"/>
+    <text x="76" y="956" font-size="14" font-weight="700" fill="#991b1b">зона A</text>
+    <rect x="80" y="974" width="64" height="44" rx="4.86" fill="#fde68a" stroke="#d97706"/>
+    <text x="112" y="1002" font-size="14" font-weight="700" fill="#78350f" text-anchor="middle">S1</text>
+    <rect x="157" y="974" width="64" height="44" rx="4.86" fill="#fde68a" stroke="#d97706"/>
+    <text x="189" y="1002" font-size="14" font-weight="700" fill="#78350f" text-anchor="middle">S2</text>
+
+    <rect x="258.05" y="924" width="176.9" height="118" rx="6.48" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="271" y="956" font-size="14" font-weight="700" fill="#475569">зона B</text>
+    <rect x="314.5" y="974" width="64" height="44" rx="4.86" fill="#fde68a" stroke="#d97706"/>
+    <text x="346.5" y="1002" font-size="14" font-weight="700" fill="#78350f" text-anchor="middle">S3</text>
+
+    <text x="63.18" y="1072" font-size="13" fill="#9a3412">Отказ зоны A: из трёх Sentinel жив один —</text>
+    <text x="63.18" y="1092" font-size="13" fill="#9a3412">кворума нет.</text>
+  </g>
+
+  <g>
+    <rect x="522.45" y="756" width="400.95" height="366" rx="9.72" fill="#fff7ed" stroke="#f59e0b"/>
+    <circle cx="543.51" cy="792" r="15" fill="#f59e0b"/>
+    <text x="543.51" y="798" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">!</text>
+    <text x="567" y="799" font-size="17" font-weight="700" fill="#9a3412">Слабые места</text>
+    <text x="537.03" y="838" font-size="13.5" fill="#7c2d12">• Шард без реплики в живой зоне</text>
+    <text x="537.03" y="866" font-size="13.5" fill="#7c2d12">• Два мастера из трёх в отказавшей зоне —</text>
+    <text x="548.37" y="894" font-size="13.5" font-weight="700" fill="#b91c1c" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">cluster_state:fail</text>
+
+    <rect x="537.03" y="924" width="118" height="118" rx="6.48" fill="#fef2f2" stroke="#fca5a5"/>
+    <text x="547" y="956" font-size="13.5" font-weight="700" fill="#991b1b">зона a</text>
+    <circle cx="580.03" cy="1002" r="13" fill="#7c3aed"/>
+    <text x="580.03" y="1006.5" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">0</text>
+    <circle cx="614.03" cy="1002" r="13" fill="#ea580c"/>
+    <text x="614.03" y="1006.5" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+
+    <rect x="664.03" y="924" width="118" height="118" rx="6.48" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="674" y="956" font-size="13.5" font-weight="700" fill="#475569">зона d</text>
+    <circle cx="723.03" cy="1002" r="13" fill="#059669"/>
+    <text x="723.03" y="1006.5" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+
+    <rect x="791.03" y="924" width="118" height="118" rx="6.48" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="801" y="956" font-size="13.5" font-weight="700" fill="#475569">зона f</text>
+    <text x="850.03" y="1007" font-size="12.5" fill="#94a3b8" text-anchor="middle">мастеров нет</text>
+
+    <text x="537.03" y="1072" font-size="13" fill="#9a3412">Два мастера из трёх в одной зоне —</text>
+    <text x="537.03" y="1092" font-size="13" fill="#9a3412">cluster_state:fail.</text>
+  </g>
 </svg>

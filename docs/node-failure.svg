@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 600" width="972" height="600" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 936" width="972" height="936" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
   <defs>
     <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/>
@@ -11,81 +11,97 @@
     </marker>
   </defs>
 
-  <rect width="972" height="600" fill="#f8fafc"/>
+  <rect width="972" height="936" fill="#f8fafc"/>
 
-  <text x="24.3" y="42" font-size="21.06" font-weight="700" fill="#0f172a">Отказ узла: поды переезжают на второй узел своей зоны</text>
-  <text x="24.3" y="66" font-size="10.94" fill="#475569">Остановлена одна ВМ через yc compute instance stop; kubelet, поды и диск недоступны, второй узел той же зоны остаётся жив.</text>
+  <text x="24.3" y="44" font-size="29" font-weight="700" fill="#0f172a">Отказ узла: поды переезжают на второй узел своей зоны</text>
+  <text x="24.3" y="72" font-size="15" fill="#475569">Остановлена одна ВМ через yc compute instance stop; kubelet, поды и диск недоступны,</text>
+  <text x="24.3" y="94" font-size="15" fill="#475569">второй узел той же зоны остаётся жив.</text>
 
   <!-- Zone A visual -->
-  <rect x="24.3" y="92" width="453.6" height="278" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
-  <text x="40.5" y="122" font-size="12.15" font-weight="700" fill="#0f172a">ru-central1-a · два узла, одна ВМ остановлена</text>
+  <rect x="24.3" y="114" width="453.6" height="460" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="40.5" y="148" font-size="16" font-weight="700" fill="#0f172a">ru-central1-a · два узла, одна ВМ остановлена</text>
 
-  <rect x="40.5" y="142" width="194.4" height="150" rx="8.1" fill="#fef2f2" stroke="#fca5a5"/>
-  <text x="137.7" y="166" font-size="10.12" font-weight="700" fill="#991b1b" text-anchor="middle">узел 1 · ВМ остановлена</text>
-  <rect x="53.46" y="178" width="168.48" height="96" rx="6.48" fill="#ffffff" stroke="#dc2626" stroke-dasharray="5 4"/>
-  <text x="137.7" y="198" font-size="8.91" fill="#b91c1c" text-anchor="middle">✕ kubelet и поды недоступны</text>
-  <text x="137.7" y="215" font-size="8.5" fill="#64748b" text-anchor="middle">NotReady через 10–12 с</text>
-  <text x="137.7" y="232" font-size="8.5" fill="#64748b" text-anchor="middle">диск ещё числится за ВМ</text>
-  <text x="137.7" y="249" font-size="8.5" fill="#64748b" text-anchor="middle">→ Multi-Attach error у PVC</text>
-  <text x="137.7" y="266" font-size="8.5" fill="#64748b" text-anchor="middle">поды ждут отсоединения диска</text>
+  <rect x="40.5" y="170" width="190" height="266" rx="8.1" fill="#fef2f2" stroke="#fca5a5"/>
+  <text x="135.5" y="198" font-size="13" font-weight="700" fill="#991b1b" text-anchor="middle">узел 1 · ВМ остановлена</text>
+  <rect x="53.46" y="212" width="164" height="212" rx="6.48" fill="#ffffff" stroke="#dc2626" stroke-dasharray="5 4"/>
+  <text x="135.5" y="240" font-size="13.5" font-weight="700" fill="#b91c1c" text-anchor="middle">✕ kubelet и поды</text>
+  <text x="135.5" y="260" font-size="13.5" font-weight="700" fill="#b91c1c" text-anchor="middle">недоступны</text>
+  <text x="135.5" y="286" font-size="12.5" fill="#64748b" text-anchor="middle">NotReady через 10–12 с</text>
+  <text x="135.5" y="308" font-size="12.5" fill="#64748b" text-anchor="middle">диск ещё числится за ВМ</text>
+  <text x="135.5" y="330" font-size="12.5" fill="#64748b" text-anchor="middle">→ Multi-Attach error</text>
+  <text x="135.5" y="348" font-size="12.5" fill="#64748b" text-anchor="middle">у PVC</text>
+  <text x="135.5" y="372" font-size="12.5" fill="#64748b" text-anchor="middle">поды ждут</text>
+  <text x="135.5" y="390" font-size="12.5" fill="#64748b" text-anchor="middle">отсоединения диска</text>
 
-  <path d="M236.52 213H270.54" fill="none" stroke="#16a34a" stroke-width="2" marker-end="url(#arrow-green)"/>
-  <text x="254.34" y="203" font-size="7.7" fill="#166534" text-anchor="middle">переезд</text>
+  <path d="M231 335H279.5" fill="none" stroke="#16a34a" stroke-width="2" marker-end="url(#arrow-green)"/>
+  <text x="255" y="323" font-size="11.5" fill="#166534" text-anchor="middle">переезд</text>
 
-  <rect x="275.4" y="142" width="186.3" height="150" rx="8.1" fill="#f0fdf4" stroke="#86efac"/>
-  <text x="368.55" y="166" font-size="10.12" font-weight="700" fill="#166534" text-anchor="middle">узел 2 · жив</text>
-  <rect x="288.36" y="178" width="160.38" height="96" rx="6.48" fill="#ffffff" stroke="#16a34a"/>
-  <text x="368.55" y="198" font-size="8.91" fill="#166534" text-anchor="middle">принимает поды своей зоны</text>
-  <text x="368.55" y="215" font-size="8.5" fill="#64748b" text-anchor="middle">node affinity и зональный PVC</text>
-  <text x="368.55" y="232" font-size="8.5" fill="#64748b" text-anchor="middle">под переезжает в пределах зоны</text>
-  <text x="368.55" y="249" font-size="8.5" fill="#64748b" text-anchor="middle">поды Ready через 89–98 с</text>
-  <text x="368.55" y="266" font-size="8.5" fill="#64748b" text-anchor="middle">раньше возврата самой ВМ</text>
+  <rect x="283.5" y="170" width="178" height="266" rx="8.1" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="372.5" y="198" font-size="13.5" font-weight="700" fill="#166534" text-anchor="middle">узел 2 · жив</text>
+  <rect x="296.5" y="212" width="152" height="212" rx="6.48" fill="#ffffff" stroke="#16a34a"/>
+  <text x="372.5" y="240" font-size="13.5" font-weight="700" fill="#166534" text-anchor="middle">принимает поды</text>
+  <text x="372.5" y="258" font-size="13.5" font-weight="700" fill="#166534" text-anchor="middle">своей зоны</text>
+  <text x="372.5" y="284" font-size="12.5" fill="#64748b" text-anchor="middle">node affinity и</text>
+  <text x="372.5" y="302" font-size="12.5" fill="#64748b" text-anchor="middle">зональный PVC</text>
+  <text x="372.5" y="324" font-size="12.5" fill="#64748b" text-anchor="middle">под переезжает</text>
+  <text x="372.5" y="342" font-size="12.5" fill="#64748b" text-anchor="middle">в пределах зоны</text>
+  <text x="372.5" y="364" font-size="12.5" fill="#64748b" text-anchor="middle">поды Ready через</text>
+  <text x="372.5" y="382" font-size="12.5" fill="#64748b" text-anchor="middle">89–98 с</text>
+  <text x="372.5" y="404" font-size="12.5" fill="#64748b" text-anchor="middle">раньше возврата</text>
+  <text x="372.5" y="420" font-size="12.5" fill="#64748b" text-anchor="middle">самой ВМ</text>
 
-  <rect x="40.5" y="306" width="421.2" height="48" rx="6.48" fill="#eff6ff" stroke="#bfdbfe"/>
-  <text x="251.1" y="326" font-size="8.91" fill="#1d4ed8" text-anchor="middle">ВМ: STOPPED → STARTING через 302 с → RUNNING через 310 с → узел Ready через 390 с</text>
-  <text x="251.1" y="344" font-size="8.5" fill="#1e40af" text-anchor="middle">instance group пересоздаёт ВМ; до возврата узла поды уже работают на соседнем узле зоны</text>
+  <rect x="40.5" y="464" width="421.2" height="96" rx="6.48" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="251.1" y="492" font-size="13" fill="#1d4ed8" text-anchor="middle">ВМ: STOPPED → STARTING через 302 с</text>
+  <text x="251.1" y="512" font-size="13" fill="#1d4ed8" text-anchor="middle">→ RUNNING через 310 с → узел Ready через 390 с</text>
+  <text x="251.1" y="536" font-size="12.5" fill="#1e40af" text-anchor="middle">instance group пересоздаёт ВМ; до возврата узла</text>
+  <text x="251.1" y="554" font-size="12.5" fill="#1e40af" text-anchor="middle">поды уже работают на соседнем узле зоны</text>
 
   <!-- Right facts -->
-  <rect x="494.1" y="92" width="453.6" height="278" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
-  <text x="510.3" y="122" font-size="12.15" font-weight="700" fill="#0f172a">Что происходит на всех вариантах</text>
+  <rect x="494.1" y="114" width="453.6" height="460" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="510.3" y="148" font-size="17" font-weight="700" fill="#0f172a">Что происходит на всех вариантах</text>
 
-  <rect x="510.3" y="142" width="202.5" height="78" rx="8.1" fill="#fffbeb" stroke="#fcd34d"/>
-  <text x="611.55" y="166" font-size="10.12" font-weight="700" fill="#92400e" text-anchor="middle">Переключение мастера</text>
-  <text x="611.55" y="190" font-size="14.58" font-weight="700" fill="#78350f" text-anchor="middle">5,4–6,5 с</text>
-  <text x="611.55" y="209" font-size="8.5" fill="#92400e" text-anchor="middle">от остановки ВМ</text>
+  <rect x="510.3" y="170" width="202.5" height="104" rx="8.1" fill="#fffbeb" stroke="#fcd34d"/>
+  <text x="611.55" y="200" font-size="13.5" font-weight="700" fill="#92400e" text-anchor="middle">Переключение мастера</text>
+  <text x="611.55" y="232" font-size="20" font-weight="700" fill="#78350f" text-anchor="middle">5,4–6,5 с</text>
+  <text x="611.55" y="256" font-size="12.5" fill="#92400e" text-anchor="middle">от остановки ВМ</text>
 
-  <rect x="727.38" y="142" width="204.12" height="78" rx="8.1" fill="#f0fdf4" stroke="#86efac"/>
-  <text x="829.44" y="166" font-size="10.12" font-weight="700" fill="#166534" text-anchor="middle">Поды Ready</text>
-  <text x="829.44" y="190" font-size="14.58" font-weight="700" fill="#166534" text-anchor="middle">89–98 с</text>
-  <text x="829.44" y="209" font-size="8.5" fill="#166534" text-anchor="middle">все 18 подов вернулись</text>
+  <rect x="727.38" y="170" width="204.12" height="104" rx="8.1" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="829.44" y="200" font-size="13.5" font-weight="700" fill="#166534" text-anchor="middle">Поды Ready</text>
+  <text x="829.44" y="232" font-size="20" font-weight="700" fill="#166534" text-anchor="middle">89–98 с</text>
+  <text x="829.44" y="256" font-size="12.5" fill="#166534" text-anchor="middle">все 18 подов вернулись</text>
 
-  <rect x="510.3" y="234" width="421.2" height="124" rx="8.1" fill="#fef2f2" stroke="#fca5a5"/>
-  <text x="526.5" y="258" font-size="9.72" font-weight="700" fill="#991b1b">Отдельный случай: redis-groundhog2k и #77</text>
-  <text x="526.5" y="279" font-size="8.5" fill="#475569">Устаревшие записи Sentinel после прошлых смен IP поднимают порог кворума:</text>
-  <text x="526.5" y="297" font-size="8.5" fill="#475569">на одном поде ckquorum показывает NOQUORUM 3 usable Sentinels,</text>
-  <text x="526.5" y="315" font-size="8.5" fill="#475569">num-other-sentinels растёт выше ожидаемых 2.</text>
-  <text x="526.5" y="341" font-size="8.5" fill="#991b1b">Лечится только SENTINEL RESET на всех трёх подах.</text>
+  <rect x="510.3" y="290" width="421.2" height="250" rx="8.1" fill="#fef2f2" stroke="#fca5a5"/>
+  <text x="526.5" y="322" font-size="14.5" font-weight="700" fill="#991b1b">Отдельный случай: redis-groundhog2k и #77</text>
+  <text x="526.5" y="354" font-size="13" fill="#475569">Устаревшие записи Sentinel после прошлых</text>
+  <text x="526.5" y="374" font-size="13" fill="#475569">смен IP поднимают порог кворума:</text>
+  <text x="526.5" y="398" font-size="13" fill="#475569">на одном поде ckquorum показывает</text>
+  <text x="526.5" y="418" font-size="13" fill="#475569">NOQUORUM 3 usable Sentinels,</text>
+  <text x="526.5" y="440" font-size="13" fill="#475569">num-other-sentinels растёт выше ожидаемых 2.</text>
+  <text x="526.5" y="482" font-size="13" fill="#991b1b">Лечится только SENTINEL RESET на всех трёх подах.</text>
 
   <!-- Bottom table -->
-  <rect x="24.3" y="390" width="923.4" height="178" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
-  <text x="40.5" y="420" font-size="11.34" font-weight="700" fill="#0f172a">Замер на rc1f-redis-udev: что было на узле и итог</text>
+  <rect x="24.3" y="598" width="923.4" height="282" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="40.5" y="634" font-size="17" font-weight="700" fill="#0f172a">Замер на rc1f-redis-udev: что было на узле и итог</text>
 
-  <rect x="40.5" y="434" width="891" height="26" rx="4.86" fill="#f1f5f9"/>
-  <text x="53.46" y="452" font-size="8.91" font-weight="700" fill="#475569">Вариант</text>
-  <text x="218.7" y="452" font-size="8.91" font-weight="700" fill="#475569">Что было на rc1f-redis-udev</text>
-  <text x="567" y="452" font-size="8.91" font-weight="700" fill="#475569">Итог</text>
+  <rect x="40.5" y="650" width="891" height="44" rx="4.86" fill="#f1f5f9"/>
+  <text x="53.46" y="678" font-size="13.5" font-weight="700" fill="#475569">Вариант</text>
+  <text x="230" y="678" font-size="13.5" font-weight="700" fill="#475569">Что было на rc1f-redis-udev</text>
+  <text x="510" y="678" font-size="13.5" font-weight="700" fill="#475569">Итог</text>
 
-  <text x="53.46" y="484" font-size="9.31" fill="#991b1b">redis-cloudpirates</text>
-  <text x="218.7" y="484" font-size="9.31" fill="#334155">мастер redis-cloudpirates-1</text>
-  <text x="567" y="484" font-size="9.31" fill="#334155">failover на redis-cloudpirates-0: +switch-master через 5,4 с; вернулся репликой</text>
+  <text x="53.46" y="728" font-size="13.5" fill="#991b1b">redis-cloudpirates</text>
+  <text x="230" y="728" font-size="13.5" fill="#334155">мастер redis-cloudpirates-1</text>
+  <text x="510" y="728" font-size="13.5" fill="#334155">failover на redis-cloudpirates-0:</text>
+  <text x="510" y="748" font-size="13.5" fill="#334155">+switch-master через 5,4 с; вернулся репликой</text>
 
-  <text x="53.46" y="510" font-size="9.31" fill="#3730a3">valkey-official</text>
-  <text x="218.7" y="510" font-size="9.31" fill="#334155">мастер valkey-official-0</text>
-  <text x="567" y="510" font-size="9.31" fill="#334155">+switch-master через 6,5 с на valkey-official-2</text>
+  <text x="53.46" y="790" font-size="13.5" fill="#3730a3">valkey-official</text>
+  <text x="230" y="790" font-size="13.5" fill="#334155">мастер valkey-official-0</text>
+  <text x="510" y="790" font-size="13.5" fill="#334155">+switch-master через 6,5 с на valkey-official-2</text>
 
-  <text x="53.46" y="536" font-size="9.31" fill="#3730a3">valkey-operator</text>
-  <text x="218.7" y="536" font-size="9.31" fill="#334155">мастер шарда 2 · valkey-valkey-cluster-2-0-0</text>
-  <text x="567" y="536" font-size="9.31" fill="#334155">реплика 2-1-0 подхватила шард, cluster_state:ok, slots_fail:0</text>
+  <text x="53.46" y="832" font-size="13.5" fill="#3730a3">valkey-operator</text>
+  <text x="230" y="832" font-size="13.5" fill="#334155">мастер шарда 2 ·</text>
+  <text x="230" y="852" font-size="13.5" fill="#334155">valkey-valkey-cluster-2-0-0</text>
+  <text x="510" y="832" font-size="13.5" fill="#334155">реплика 2-1-0 подхватила шард,</text>
+  <text x="510" y="852" font-size="13.5" fill="#334155">cluster_state:ok, slots_fail:0</text>
 
-  <text x="24.3" y="592" font-size="9.31" fill="#64748b">Хронология и полная таблица — в docs/node-failure.md. При node_count = 3 отказ узла совпадает с отказом зоны.</text>
+  <text x="24.3" y="912" font-size="13" fill="#64748b">Хронология и полная таблица — в docs/node-failure.md. При node_count = 3 отказ узла совпадает с отказом зоны.</text>
 </svg>
