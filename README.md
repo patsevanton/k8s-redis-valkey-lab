@@ -60,13 +60,15 @@
 
 ![Отказ мастера: новый мастер и первая подтверждённая запись](docs/failover-master.svg)
 
+Полный замер e2e по вариантам: время нового мастера считается от удаления пода, время первой записи — от обнаружения мастера; `WAIT N` показывает, от скольких реплик `WAIT` получил ответ.
+
+![Полный замер e2e: новый мастер и первая подтверждённая запись](docs/failover-master-table.svg)
+
 **Вывод:** все четыре варианта переживают отказ мастера — новый мастер появляется за 3,0–4,0 с у Sentinel-схем и за 8,1 с у `valkey-operator`, первая запись, подтверждённая всеми репликами через `WAIT N`, проходит за 8,8–16,0 с (быстрее у `valkey-operator`, медленнее у `valkey-official`). Это время до подтверждения репликами, а не до первого `SET` в нового мастера. Подробности и команды — в [docs/failover-master.md](docs/failover-master.md#отказ-мастера).
 
 #### Потеря данных
 
 Проверялось, теряются ли записи, которые клиент уже получил как подтверждённые. Тест до отказа непрерывно пишет ключи с монотонным счётчиком (при `appendonly yes`, `appendfsync everysec`), после — сверяет максимальный сохранённый ключ.
-
-![Потеря данных: подтверждённые записи не теряются](docs/failover-data.svg)
 
 **Вывод:** потерь подтверждённых записей нет ни у одного варианта (0 у всех четырёх). Таблица — в [docs/failover-master.md](docs/failover-master.md#потеря-данных).
 
@@ -86,9 +88,11 @@
 
 **Вывод:** 6 подов с зональными PVC висят в `Pending` до возврата узлов, все 18 подов возвращаются в `Ready` за 250,8–265,2 с; Sentinel-мастера переключаются за 10,1–16,4 с, `valkey-operator` сохраняет `cluster_state:ok` при одном мастере в упавшей зоне и уходит в `cluster_state:fail` при двух; у FQDN-вариантов Sentinel страдает из-за мёртвого endpoint CoreDNS, а у `redis-groundhog2k` снова растут `num-other-sentinels` ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284), [groundhog2k/helm-charts#1640](https://github.com/groundhog2k/helm-charts/issues/1640)). Подробности и таблицы — в [docs/zone-failure.md](docs/zone-failure.md).
 
-#### Возврат мастера шарда после failover
+#### Возврат мастера шарда valkey-operator после failover
 
-`valkey-operator` не возвращает мастера шарда на прежний под сам: `scheduling.zone.pinning` задаёт зону поду при создании, а не текущую роль мастера. После прошлых failover-тестов мастер шарда 2 остался на реплике `2-1-0` в `ru-central1-a` вместо `2-0-0` в `ru-central1-f`. При отказе зоны A в ней оказались два мастера из трёх — раскладка 2/1/0, и кластер ушёл в `cluster_state:fail`, хотя слотов не потерял (`cluster_slots_assigned:16384`, `cluster_slots_fail:0`). Вернуть раскладку 1/1/1 можно было только вручную, через `CLUSTER FAILOVER`.
+`valkey-operator` не возвращает мастера шарда на прежний под сам: `scheduling.zone.pinning` задаёт зону поду при создании, а не текущую роль мастера. После прошлого отказа узла `rc1f-redis-udev` в зоне F мастер шарда 2 остался на реплике `2-1-0` в `ru-central1-a` вместо `2-0-0` в `ru-central1-f`. При отказе зоны A в ней оказались два мастера из трёх — раскладка 2/1/0, и кластер ушёл в `cluster_state:fail`, хотя слотов не потерял (`cluster_slots_assigned:16384`, `cluster_slots_fail:0`). Вернуть раскладку 1/1/1 можно было только вручную, через `CLUSTER FAILOVER`.
+
+![valkey-operator: отказ узла в зоне F — мастер шарда 2 перешёл на 2-1-0 в зоне A](docs/zone-failure-shards-origin.svg)
 
 ![valkey-operator: мастера и реплики шардов до прохода — раскладка 2/1/0](docs/zone-failure-shards-before.svg)
 
@@ -138,7 +142,7 @@
 
 ### Зависший IP реплики CoreDNS в Endpoints kube-dns
 
-**CoreDNS.** Проверялось, сколько живёт неотвечающий IP пода CoreDNS в Endpoints `kube-dns` и почему окно бывает коротким и длинным. Пять повторов `zone` для `redis-cloudpirates` без NodeLocal на узле `rc1a-redis-ejel` (issue [#198](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/198)): под CoreDNS опрашивали напрямую по его IP мимо сервиса `kube-dns` из пода в `ru-central1-f` каждые 0,2 с (таймаут 0,5 с), параллельно каждые 0,5 с читали `subsets[].addresses` и `notReadyAddresses` сервиса `kube-dns`, раз в секунду — условие `Ready` и taint-и узла.
+Проверялось, сколько живёт неотвечающий IP пода CoreDNS в Endpoints `kube-dns` и почему окно бывает коротким и длинным. Пять повторов `zone` для `redis-cloudpirates` без NodeLocal на узле (issue [#198](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/198)): под CoreDNS опрашивали напрямую по его IP мимо сервиса `kube-dns` из пода в `ru-central1-f` каждые 0,2 с (таймаут 0,5 с), параллельно каждые 0,5 с читали `subsets[].addresses` и `notReadyAddresses` сервиса `kube-dns`, раз в секунду — условие `Ready` и taint-и узла.
 
 ![DNS-путь пода и мёртвый endpoint CoreDNS](docs/dns-path.svg)
 
