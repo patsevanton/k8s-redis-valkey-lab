@@ -130,7 +130,7 @@
 
   <!-- NAT outbound -->
   <path d="M243 880H199.26" fill="none" stroke="#16a34a" stroke-width="1.8" marker-end="url(#arrow-green)"/>
-  <text x="221.13" y="868" font-size="12" fill="#166534" text-anchor="middle">egress</text>
+  <text x="221.13" y="868" font-size="12" fill="#166534" text-anchor="middle">интернет</text>
   </g>
 
   <!-- Arrows external -> cluster -->
