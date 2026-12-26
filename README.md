@@ -49,26 +49,17 @@
 
 Четыре варианта делятся на два семейства. В первом (три Helm-чарта) данные реплицируются, а мастера выбирает Sentinel: у [groundhog2k](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) и [CloudPirates](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) он запущен сайдкаром в поде с данными, у [официального чарта Valkey](https://github.com/valkey-io/valkey-helm/tree/main/valkey) — отдельными подами. Во втором ([оператор Valkey](https://github.com/valkey-io/valkey-operator)) Sentinel нет вообще: это кластерный режим, где три шарда разложены по узлам, а отказоустойчивость даёт реплика внутри шарда.
 
-| Вариант                                                                                                              | Режим                 | Версия       | Поды (данные + Sentinel) |
-| -------------------------------------------------------------------------------------------------------------------- | --------------------- | ------------ | ------------------------ |
-| [`redis-groundhog2k`](https://github.com/groundhog2k/helm-charts/tree/master/charts/redis) (Helm, community-чарт)    | репликация + Sentinel | Redis 8.12.2 | 3 (Sentinel сайдкаром)   |
-| [`redis-cloudpirates`](https://github.com/CloudPirates-io/helm-charts/tree/main/charts/redis) (Helm, community-чарт) | репликация + Sentinel | Redis 8.12.2 | 3 (Sentinel сайдкаром)   |
-| [`valkey-official`](https://github.com/valkey-io/valkey-helm/tree/main/valkey) (Helm, valkey-io)                     | репликация + Sentinel | Valkey 9.2.2 | 6 (3 данных + 3 Sentinel) |
-| [`valkey-operator`](https://github.com/valkey-io/valkey-operator) (оператор valkey-io)                               | Valkey Cluster        | Valkey 9.2.2 | 6 (3 шарда × 1 реплика)  |
+На схеме ниже — режим, версия, число подов и их размещение по зонам; под оператора в подсчёт не входит. Во всех четырёх вариантах явно включены AOF (`appendonly yes`, `appendfsync everysec`), `redis_exporter` и класс хранения `yc-network-ssd`. При отказе зоны под с зональным PVC другой узел не подхватывает: замена остаётся в `Pending`, пока узел не вернётся.
 
-Под оператора в подсчёт не входит. Во всех четырёх вариантах явно включены AOF (`appendonly yes`, `appendfsync everysec`), `redis_exporter` и класс хранения `yc-network-ssd`. При отказе зоны под с зональным PVC другой узел не подхватывает: замена остаётся в `Pending`, пока узел не вернётся.
+![Размещение подов по зонам](docs/placement.svg)
+
+У Helm-вариантов поды разложены 1/1/1 по зонам (`topologySpreadConstraints`), у `redis-groundhog2k` и `redis-cloudpirates` Sentinel — сайдкар в поде данных, у `valkey-official` — отдельные поды. У `valkey-operator` `scheduling.zone.pinning` раздаёт мастеров шардов по зонам a/d/f, а реплику каждого шарда — в соседнюю зону. Поды самого оператора (2 реплики в namespace `valkey-operator`) на схеме не показаны.
 
 ### Выбор между Sentinel или кластерный режим
 
 **Sentinel нужен**, когда данные и запись помещаются на один узел, а нужна привычная семантика одного пространства ключей: `MULTI`, Lua по нескольким ключам, `SCAN` по всему набору, несколько логических баз. **Кластерный режим нужен**, когда данные или запись не влезают в один узел — взамен остаются только `db0`, мультиключевые операции по хеш-тегам в одном слоте и cluster-aware клиент.
 
-|                         | Репликация + Sentinel (три чарта)                                      | Кластер (valkey-operator)                                                                   |
-| ----------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Мастеров                | 1                                                                      | 3, по шарду                                                                                 |
-| Кто переключает мастера | Sentinel, кворум 2 из 3                                                | сам кластер                                                                                 |
-| Память                  | один узел                                                              | сумма трёх шардов                                                                           |
-| Семантика               | обычный Redis и Valkey                                                 | ограничения кластерного режима                                                              |
-| Слабые места            | кворум и задержка Sentinel; два сторожа в одной зоне — кворум теряется | шард без реплики в живой зоне; два мастера из трёх в отказавшей зоне — `cluster_state:fail` |
+![Сравнение схем: репликация + Sentinel и кластер](docs/compare.svg)
 
 ## Стенд
 
