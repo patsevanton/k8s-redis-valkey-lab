@@ -1,5 +1,7 @@
 # Мониторинг: VictoriaMetrics, Grafana и Traefik
 
+![Мониторинг: от экспортёра до Grafana](monitoring-stack.svg)
+
 Для сохранения метрик от `redis_exporter` используется [VictoriaMetrics K8s Stack](https://docs.victoriametrics.com/helm/victoria-metrics-k8s-stack/) 0.101.0. Хранилище — VMCluster из трёх vmstorage с `replicationFactor: 3`.
 
 Стек не входит в сравнение вариантов и только снимает метрики: 23 постоянных пода, около 1 vCPU, 2,5 ГиБ requests и 34 ГиБ дисков; для чистых замеров его лучше снять. Детали конфигурации — выключенные скрейпы control-plane, `dedup.minScrapeInterval: 30s`, HA-пара VMAgent, kube-state-metrics без шардинга, обновление CRD VMKS — в комментариях [helm/victoriametrics/values.yaml](https://github.com/patsevanton/k8s-redis-valkey-lab/blob/main/helm/victoriametrics/values.yaml); CRD для `ServiceMonitor`, `PodMonitor` и `PrometheusRule` ставит `prometheus-operator-crds`.
