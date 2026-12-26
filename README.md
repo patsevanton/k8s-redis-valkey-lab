@@ -110,11 +110,13 @@
 
 **Вывод:** все восемь прогонов сохраняют 0 потерь подтверждённых записей и полностью восстанавливаются после снятия правил; в `partition` у Sentinel кратковременно видны 2 мастера (split-brain в изоляции), у `valkey-operator` при изоляции большинства мастеров возникает `cluster_state:fail`; при деградации `netem` мастер не меняется. Методика запуска и таблицы — в [docs/network-partition.md](docs/network-partition.md).
 
-### DNS-матрица: CoreDNS
+### Зависший IP реплики CoreDNS в Endpoints kube-dns
 
-**CoreDNS.** Проверялось, сколько живёт неотвечающий IP пода CoreDNS в Endpoints `kube-dns` и почему окно бывает коротким и длинным. Пять повторов `zone` для `redis-cloudpirates` без NodeLocal на узле `rc1a-redis-ejel` (issue #198): под CoreDNS опрашивали напрямую по его IP мимо сервиса `kube-dns` из пода в `ru-central1-f` каждые 0,2 с (таймаут 0,5 с), параллельно каждые 0,5 с читали `subsets[].addresses` и `notReadyAddresses` сервиса `kube-dns`, раз в секунду — условие `Ready` и taint-и узла. **Вывод:** IP неотвечающего пода CoreDNS остаётся в готовых `addresses` `kube-dns` 148,7–297,4 с после последнего ответа (и не попадает в `notReadyAddresses`) из-за бага Kubernetes при переходе узла `Ready=False -> Unknown` ([#112733](https://github.com/kubernetes/kubernetes/issues/112733), [#109998](https://github.com/kubernetes/kubernetes/issues/109998)); узел проходит `Ready=False` через 3,5–7,8 с, `Unknown` через 63,9–66,5 с, а адрес убирается через 300 с toleration или одновременно с ранним возвратом узла. Разброс «короткое/длинное окно» вызван попаданием пробы на живую или мёртвую реплику: короткое окно — первый успех до удаления endpoint, длинное — восстановление после его удаления.
+**CoreDNS.** Проверялось, сколько живёт неотвечающий IP пода CoreDNS в Endpoints `kube-dns` и почему окно бывает коротким и длинным. Пять повторов `zone` для `redis-cloudpirates` без NodeLocal на узле `rc1a-redis-ejel` (issue #198): под CoreDNS опрашивали напрямую по его IP мимо сервиса `kube-dns` из пода в `ru-central1-f` каждые 0,2 с (таймаут 0,5 с), параллельно каждые 0,5 с читали `subsets[].addresses` и `notReadyAddresses` сервиса `kube-dns`, раз в секунду — условие `Ready` и taint-и узла.
 
 ![DNS-путь пода и мёртвый endpoint CoreDNS](docs/dns-path.svg)
+
+**Вывод:** IP неотвечающего пода CoreDNS остаётся в готовых `addresses` `kube-dns` 148,7–297,4 с после последнего ответа (и не попадает в `notReadyAddresses`) из-за бага Kubernetes при переходе узла `Ready=False -> Unknown` ([#112733](https://github.com/kubernetes/kubernetes/issues/112733), [#109998](https://github.com/kubernetes/kubernetes/issues/109998)); узел проходит `Ready=False` через 3,5–7,8 с, `Unknown` через 63,9–66,5 с, а адрес убирается через 300 с toleration или одновременно с ранним возвратом узла. Разброс «короткое/длинное окно» вызван попаданием пробы на живую или мёртвую реплику: короткое окно — первый успех до удаления endpoint, длинное — восстановление после его удаления.
 
 Все таблицы и разбор — в [docs/dns-coredns.md](docs/dns-coredns.md).
 
