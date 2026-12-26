@@ -86,7 +86,7 @@
 
 ![Отказ узла: поды переезжают на второй узел своей зоны](docs/node-failure.svg)
 
-**Вывод:** поды с зональным PVC переезжают на второй узел своей зоны и возвращаются в `Ready` за 89–98 с (раньше возврата самой ВМ), а переключение мастера занимает 5,4–6,5 с; у `redis-groundhog2k` проявляются устаревшие записи Sentinel после прошлых смен IP ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)). Хронология и таблица — в [docs/node-failure.md](docs/node-failure.md).
+**Вывод:** поды с зональным PVC переезжают на второй узел своей зоны и возвращаются в `Ready` за 89–98 с (раньше возврата самой ВМ), а переключение мастера занимает 5,4–6,5 с; у `redis-groundhog2k` проявляются устаревшие записи Sentinel после прошлых смен IP ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284)). Хронология и таблица — в [docs/node-failure.md](docs/node-failure.md).
 
 #### Отказ зоны
 
@@ -94,13 +94,13 @@
 
 ![Отказ зоны: 6 подов в Pending, возврат 18 подов за ~4,3 минуты](docs/zone-failure.svg)
 
-**Вывод:** 6 подов с зональными PVC висят в `Pending` до возврата узлов, все 18 подов возвращаются в `Ready` за 250,8–265,2 с; Sentinel-мастера переключаются за 10,1–16,4 с, `valkey-operator` сохраняет `cluster_state:ok` при одном мастере в упавшей зоне и уходит в `cluster_state:fail` при двух; у FQDN-вариантов Sentinel страдает из-за мёртвого endpoint CoreDNS, а у `redis-groundhog2k` снова растут `num-other-sentinels` ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)). Подробности и таблицы — в [docs/zone-failure.md](docs/zone-failure.md).
+**Вывод:** 6 подов с зональными PVC висят в `Pending` до возврата узлов, все 18 подов возвращаются в `Ready` за 250,8–265,2 с; Sentinel-мастера переключаются за 10,1–16,4 с, `valkey-operator` сохраняет `cluster_state:ok` при одном мастере в упавшей зоне и уходит в `cluster_state:fail` при двух; у FQDN-вариантов Sentinel страдает из-за мёртвого endpoint CoreDNS, а у `redis-groundhog2k` снова растут `num-other-sentinels` ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284)). Подробности и таблицы — в [docs/zone-failure.md](docs/zone-failure.md).
 
 #### Плановое обслуживание: drain узла
 
 Проверялось, укладывается ли плановое обслуживание узла в бюджет PDB и возвращаются ли варианты в здоровое состояние после `uncordon`. Тест (`test_drain`) по очереди выполняет `kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=120s` на всех шести узлах, затем `kubectl uncordon`.
 
-**Вывод:** на шести узлах все drain проходят без таймаута за 8,8–63,5 с (поды переезжают на второй узел своей зоны); три варианта сохраняют здоровье на всех шести узлах, а `redis-groundhog2k` теряет кворум после серии смен IP (#77) — его возвращает только `SENTINEL RESET redisha`. Таблицы — в [docs/drain.md](docs/drain.md).
+**Вывод:** на шести узлах все drain проходят без таймаута за 8,8–63,5 с (поды переезжают на второй узел своей зоны); три варианта сохраняют здоровье на всех шести узлах, а `redis-groundhog2k` теряет кворум после серии смен IP ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284)) — его возвращает только `SENTINEL RESET redisha`. Таблицы — в [docs/drain.md](docs/drain.md).
 
 #### Потеря сети между зонами
 
@@ -154,11 +154,3 @@
 
 **1. Когда `valkey-operator` выигрывает, а когда нет?**  
 Он выигрывает по суммарной пропускной способности на нескольких шардах (до 2,4× по SET и 2,6× по GET в `saturation-1kb`), когда нагрузка хорошо шардируется. Он проигрывает на одном шарде (на 20 % медленнее по SET и на 41 % по GET на 64 Б), при горячих ключах и мультиключевых операциях, а также по времени переключения (+170 %), возврату после `uncordon` (+88 %) и задержке `latency-1kb` p99 (+95 % к лучшему варианту).
-
-## Issue
-
-Задачи этого репозитория. Состояние — текущее.
-
-**patsevanton/k8s-redis-valkey-lab**
-
-- [#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) — `redis-groundhog2k`: после смены IP пода Sentinel помнит старый адрес, порог кворума растёт, и второй вытесненный под уже не переживается (`NOQUORUM`). Заменяет [#73](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/73); на чарте 2.5.6 кворум возвращает только `SENTINEL RESET`.
