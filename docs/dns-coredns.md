@@ -1,6 +1,6 @@
-# DNS-матрица: CoreDNS
+# Зависший IP реплики CoreDNS в Endpoints kube-dns
 
-Краткое резюме — в [README.md](../README.md#dns-матрица-coredns). Замеры и сравнение с NodeLocal DNSCache — в [docs/dns-nodelocal.md](dns-nodelocal.md).
+Краткое резюме — в [README.md](../README.md#зависший-ip-реплики-coredns-в-endpoints-kube-dns). Замеры и сравнение с NodeLocal DNSCache — в [docs/dns-nodelocal.md](dns-nodelocal.md).
 
 **Прямой замер неотвечающего IP в Endpoints (issue #198).** Пять повторов `zone` только для `redis-cloudpirates` без NodeLocal на одном узле `rc1a-redis-ejel` (`ru-central1-a`, инстанс `fhm3tkstnc4g31ll8pub`) с репликой CoreDNS (`E2E_DNS_STOP_NODE=rc1a-redis-ejel`, `E2E_DNS_REPEATS=5`, артефакты `dns-zone-plain-r1..r5.json` в `20261225-issue198-zone-5`). Под CoreDNS проверялся напрямую по его IP мимо сервиса `kube-dns`: из пода `redis-cloudpirates-1` (`rc1f-redis-aqit`, зона `ru-central1-f`, контейнер `sentinel`) цикл `kubectl exec -i` каждые 0,2 с слал UDP-пакет на `kubernetes.default.svc.cluster.local:53` с таймаутом 0,5 с; в `resolv.conf` пробного пода во всех ячейках `nameserver 10.96.0.2` и `options ndots:2 timeout:1 attempts:2`. Погрешность `unresponsive_in_endpoints_s` — интервал плюс таймаут, 0,7 с. Параллельно `EndpointsWatch` каждые 0,5 с читал `subsets[].addresses` и `subsets[].notReadyAddresses`, `NodeWatch` раз в секунду — условие `Ready` и taint-и узла. Ноль времени — начало вызова `yc compute instance stop`, его конец — `t_stop_call_end`.
 
