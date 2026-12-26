@@ -136,7 +136,7 @@
 
 ## Какие проекты не тестируются и почему
 
-Список неподходящих проектов и проектов, ждущих исправления, — в [docs/untested.md](docs/untested.md).
+Список неподходящих проектов и проектов, ждущих исправления, — в [docs/untested.md](docs/untested.md). [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) выведен из стенда из-за [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978): после удаления пода мастера пересозданный под поднимается одиночным мастером с одним слотом, шард остаётся с `cluster_slots_fail`, а оператор зацикливается на `cluster create`. Дефект статуса CR — [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985), `RedisCluster` оставался `Ready` после потери шарда, — исправлен в 0.28.1 (PR [#2031](https://github.com/OT-CONTAINER-KIT/redis-operator/pull/2031)) и на возврат оператора в стенд не влияет.
 
 ## Удаление
 
@@ -150,11 +150,6 @@
 ## Issue
 
 Сгруппировано по проектам: сначала upstream-issue, из-за которых в стенде есть обходы, затем задачи этого репозитория. Состояние — текущее.
-
-**OT-CONTAINER-KIT/redis-operator**
-
-- [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978) — после удаления пода мастера пересозданный под поднимается одиночным мастером с одним слотом, шард остаётся с `cluster_slots_fail`, а оператор зацикливается на `cluster create`. Открыт; из-за него оператор выведен из стенда.
-- [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985) — `RedisCluster` остаётся `Ready` после потери шарда: здоровье проверяется только при переходе в `Ready`, а не постоянно. Исправление в `main` (PR [#2031](https://github.com/OT-CONTAINER-KIT/redis-operator/pull/2031), смержен 2026-12-12; мейнтейнер заменил повторную проверку через `pods/exec` на прямой `CLUSTER INFO` по лидерам), issue закрыт. Исправление вошло в релиз 0.28.1 (2026-12-21). На возврат оператора в стенд это не влияет — он выведен из-за [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978).
 
 **DataDog/redis-cluster-kubernetes-operator**
 
@@ -181,5 +176,4 @@
 
 **patsevanton/k8s-redis-valkey-lab**
 
-- [#78](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/78) — воспроизведение дефекта OT-оператора на стенде, заменяет [#6](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/6): после отказа мастера пересозданный под не возвращается в кластер. На 0.28.1 не исправлено (релиз 2026-12-21 #1978 не затрагивает); логи и шаги — в upstream [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978). Вариант выведен из стенда до появления upstream-исправления, повторить можно только после opt-in для `NODE_CONF_DIR`.
 - [#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77) — `redis-groundhog2k`: после смены IP пода Sentinel помнит старый адрес, порог кворума растёт, и второй вытесненный под уже не переживается (`NOQUORUM`). Заменяет [#73](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/73); на чарте 2.5.6 кворум возвращает только `SENTINEL RESET`.
