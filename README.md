@@ -110,17 +110,19 @@
 
 **Вывод:** все восемь прогонов сохраняют 0 потерь подтверждённых записей и полностью восстанавливаются после снятия правил; в `partition` у Sentinel кратковременно видны 2 мастера (split-brain в изоляции), у `valkey-operator` при изоляции большинства мастеров возникает `cluster_state:fail`; при деградации `netem` мастер не меняется. Методика запуска и таблицы — в [docs/network-partition.md](docs/network-partition.md).
 
-### DNS-матрица: NodeLocal DNSCache
-
-Проверялось, сокращает ли установка NodeLocal DNSCache окно недоступности Sentinel при отказе узла с репликой CoreDNS или при полном отказе CoreDNS. Тестировали `redis-cloudpirates` в двух ячейках — остановка узла с репликой CoreDNS (`zone`) и `CoreDNS scale 0` на 180 с (`dns`) — с NodeLocal DNSCache 1.26.4 и без него, затем 20 повторов `zone` (issue #187). NodeLocal ставился официальным манифестом в `kube-system` без меток `addonmanager.kubernetes.io/mode: Reconcile` и `kubernetes.io/cluster-service: "true"` (с ними Managed K8s удаляет DaemonSet через 10–20 с), после смены его состояния поды варианта пересоздавались; у пробных подов `nameserver 10.96.0.2`. **Вывод:** на стенде Cilium (`kube-proxy-replacement: strict`) NodeLocal DNSCache вообще не участвует в DNS-трафике подов: сервис `kube-dns` DNAT-ится BPF-картой Cilium прямо в поды CoreDNS мимо `169.254.20.10`, счётчики `coredns_cache_requests_total` пода NodeLocal не меняются (1/1/10/10), а у CoreDNS растут (4632 → 4919), поэтому ячейки с NodeLocal и без меряют один путь. Распределения окон перекрываются (без NodeLocal 10,2–297,3 с, медиана 26,9 с; с ним 5,2–232,2 с, медиана 17,0 с), систематического сокращения окна нет. Проверить NodeLocal на этом стенде можно только на кластере без Cilium kube-proxy replacement или с `dnsConfig.nameservers: [169.254.20.10]`.
-
 ### DNS-матрица: CoreDNS
 
 **CoreDNS.** Проверялось, сколько живёт неотвечающий IP пода CoreDNS в Endpoints `kube-dns` и почему окно бывает коротким и длинным. Пять повторов `zone` для `redis-cloudpirates` без NodeLocal на узле `rc1a-redis-ejel` (issue #198): под CoreDNS опрашивали напрямую по его IP мимо сервиса `kube-dns` из пода в `ru-central1-f` каждые 0,2 с (таймаут 0,5 с), параллельно каждые 0,5 с читали `subsets[].addresses` и `notReadyAddresses` сервиса `kube-dns`, раз в секунду — условие `Ready` и taint-и узла. **Вывод:** IP неотвечающего пода CoreDNS остаётся в готовых `addresses` `kube-dns` 148,7–297,4 с после последнего ответа (и не попадает в `notReadyAddresses`) из-за бага Kubernetes при переходе узла `Ready=False -> Unknown` ([#112733](https://github.com/kubernetes/kubernetes/issues/112733), [#109998](https://github.com/kubernetes/kubernetes/issues/109998)); узел проходит `Ready=False` через 3,5–7,8 с, `Unknown` через 63,9–66,5 с, а адрес убирается через 300 с toleration или одновременно с ранним возвратом узла. Разброс «короткое/длинное окно» вызван попаданием пробы на живую или мёртвую реплику: короткое окно — первый успех до удаления endpoint, длинное — восстановление после его удаления.
 
 ![DNS-путь пода и мёртвый endpoint CoreDNS](docs/dns-path.svg)
 
-Все таблицы и разбор — в [docs/dns-matrix.md](docs/dns-matrix.md).
+Все таблицы и разбор — в [docs/dns-coredns.md](docs/dns-coredns.md).
+
+### DNS-матрица: NodeLocal DNSCache
+
+Проверялось, сокращает ли установка NodeLocal DNSCache окно недоступности Sentinel при отказе узла с репликой CoreDNS или при полном отказе CoreDNS. Тестировали `redis-cloudpirates` в двух ячейках — остановка узла с репликой CoreDNS (`zone`) и `CoreDNS scale 0` на 180 с (`dns`) — с NodeLocal DNSCache 1.26.4 и без него, затем 20 повторов `zone` (issue #187). NodeLocal ставился официальным манифестом в `kube-system` без меток `addonmanager.kubernetes.io/mode: Reconcile` и `kubernetes.io/cluster-service: "true"` (с ними Managed K8s удаляет DaemonSet через 10–20 с), после смены его состояния поды варианта пересоздавались; у пробных подов `nameserver 10.96.0.2`. **Вывод:** на стенде Cilium (`kube-proxy-replacement: strict`) NodeLocal DNSCache вообще не участвует в DNS-трафике подов: сервис `kube-dns` DNAT-ится BPF-картой Cilium прямо в поды CoreDNS мимо `169.254.20.10`, счётчики `coredns_cache_requests_total` пода NodeLocal не меняются (1/1/10/10), а у CoreDNS растут (4632 → 4919), поэтому ячейки с NodeLocal и без меряют один путь. Распределения окон перекрываются (без NodeLocal 10,2–297,3 с, медиана 26,9 с; с ним 5,2–232,2 с, медиана 17,0 с), систематического сокращения окна нет. Проверить NodeLocal на этом стенде можно только на кластере без Cilium kube-proxy replacement или с `dnsConfig.nameservers: [169.254.20.10]`.
+
+Все таблицы и разбор — в [docs/dns-nodelocal.md](docs/dns-nodelocal.md).
 
 ### Две копии в разных namespace
 
