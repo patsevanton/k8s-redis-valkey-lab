@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 458" width="972" height="458" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <rect width="972" height="458" fill="#f8fafc"/>
+
+  <!-- Timeline -->
+  <rect x="24.3" y="24" width="923.4" height="410" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="40.5" y="60" font-size="17" font-weight="700" fill="#0f172a">Почему окно бывает и коротким, и длинным (issue #168, #187)</text>
+  <text x="40.5" y="86" font-size="13" fill="#475569">Шкала от T0 — начала остановки узла с репликой CoreDNS. Значения — сводка по ячейкам zone и повторам.</text>
+
+  <!-- axis -->
+  <line x1="81" y1="174" x2="915.3" y2="174" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="81" y="200" font-size="12.5" fill="#64748b" text-anchor="middle">0 с</text>
+  <text x="275.4" y="200" font-size="12.5" fill="#64748b" text-anchor="middle">100 с</text>
+  <text x="469.8" y="200" font-size="12.5" fill="#64748b" text-anchor="middle">200 с</text>
+  <text x="664.2" y="200" font-size="12.5" fill="#64748b" text-anchor="middle">300 с</text>
+  <text x="826.2" y="200" font-size="12.5" fill="#64748b" text-anchor="middle">340–345 с</text>
+
+  <!-- bars -->
+  <rect x="81" y="132" width="729" height="26" rx="3.24" fill="#fee2e2" stroke="#fca5a5"/>
+  <rect x="81" y="132" width="22.68" height="26" rx="3.24" fill="#fca5a5"/>
+  <text x="81" y="116" font-size="12.5" font-weight="700" fill="#991b1b">узел остановлен</text>
+
+  <rect x="380.7" y="236" width="348.3" height="26" rx="3.24" fill="#fef3c7" stroke="#fcd34d"/>
+  <text x="554.85" y="224" font-size="12.5" font-weight="700" fill="#92400e" text-anchor="middle">IP мёртвой реплики остаётся в готовых addresses kube-dns</text>
+  <text x="554.85" y="284" font-size="12.5" fill="#92400e" text-anchor="middle">148,7–310,9 с после последнего ответа · удалён ~306–311 с</text>
+
+  <!-- markers -->
+  <line x1="602.64" y1="232" x2="602.64" y2="280" stroke="#d97706" stroke-width="1.4"/>
+  <line x1="81" y1="158" x2="81" y2="356" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text x="98" y="316" font-size="12" fill="#991b1b">узел Ready=False → Unknown</text>
+  <text x="98" y="334" font-size="12" fill="#991b1b">markPodsNotReady не срабатывает</text>
+  <text x="98" y="352" font-size="12" fill="#991b1b">(#112733, #109998)</text>
+
+  <line x1="834.3" y1="132" x2="834.3" y2="356" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="824" y="316" font-size="12" fill="#166534" text-anchor="end">новая реплика CoreDNS</text>
+  <text x="824" y="334" font-size="12" fill="#166534" text-anchor="end">становится Ready (~340–345 с)</text>
+
+  <rect x="40.5" y="374" width="891" height="36" rx="5" fill="#fef2f2" stroke="#fecaca"/>
+  <text x="486" y="398" font-size="13" fill="#7f1d1d" text-anchor="middle">Устойчивое восстановление начинается после удаления мёртвого endpoint (~306–311 с), а не с первым успехом пробы.</text>
+
+</svg>
