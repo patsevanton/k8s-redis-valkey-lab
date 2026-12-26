@@ -102,12 +102,7 @@
 
 **Что показал прогон:**
 
-- Sentinel-варианты: мастер в отрезанной зоне остаётся и продолжает принимать запись в изоляции; 2 из 3 Sentinel в живых зонах выбирают нового мастера; `masters_max: 2` — split-brain только внутри изоляции, клиенты туда не попадают; кворум в окне до 1 из 3, после снятия снова 3 из 3; репликация восстанавливается за 13,8–14,2 с, `writes_lost: 0`.
-- `valkey-operator`: изоляция зоны с большинством мастеров шардов → `cluster_state:fail`; `slots_fail_max: 5462`, запись в окне подтверждается только после восстановления; после снятия `slots_fail: 0`, `cluster_state:ok`, 16384 слота, `writes_lost: 0`; ошибки writer: `CLUSTERDOWN=643`, `WAIT=15` при 878 подтверждённых записях.
-- У Sentinel-вариантов ошибки writer — `WAIT` и timeout при смене мастера и в отрезанной зоне.
-- Инварианты: `health_ok`, `write_resumed`, `replication_restored`, `no_split_brain`, `rpo_ok`, у Sentinel — `quorum_restored`, у кластера — `slots_ok`. Оба режима прошли все инварианты на всех четырёх вариантах.
-- CoreDNS живёт в `kube-system` вне namespace-scoped Chaos Mesh: мёртвые DNS-endpoints здесь не моделируются — это DNS-матрица.
-- Запуск: `E2E_ALLOW_DESTRUCTIVE=1 pytest -m "cluster and destructive" -k network_partition`.
+- 2 из 3 Sentinel в живых зонах выбирают нового мастера за 1,1–12,3 с. Потерь данных нет.
 
 **Вывод:** подтверждённых записей не потеряно ни в одном из прогонов (0 у всех четырёх вариантов), после снятия правил восстанавливаются репликация, здоровье, кворум у Sentinel и слоты у `valkey-operator`; у Sentinel кратковременно видны 2 мастера (split-brain в изоляции), у `valkey-operator` при изоляции большинства мастеров возникает `cluster_state:fail`. Методика запуска и таблицы — в [docs/network-partition.md](docs/network-partition.md).
 
@@ -120,13 +115,9 @@
 **Что показал прогон:**
 
 - мастер не менялся, `masters_max: 1`, split-brain не наблюдался;
-- `valkey-operator`: `cluster_fail_seen: false`, `slots_fail_max: 0`;
 - запись в окне подтверждается: первая запись через 0,2–0,5 с;
 - `writes_lost: 0`; ошибки writer — в основном таймауты `redis-cli`;
 - репликация восстанавливается за 1,1 с после снятия правил;
-- инварианты: `health_ok`, `write_resumed`, `replication_restored`, `no_split_brain`, `rpo_ok`, у Sentinel — `quorum_restored`, у кластера — `slots_ok`. Оба режима прошли все инварианты на всех четырёх вариантах;
-- CoreDNS живёт в `kube-system` вне namespace-scoped Chaos Mesh: мёртвые DNS-endpoints здесь не моделируются — это DNS-матрица;
-- запуск: `E2E_ALLOW_DESTRUCTIVE=1 pytest -m "cluster and destructive" -k network_partition`.
 
 **Вывод:** мастер не менялся, split-brain не наблюдался, у `valkey-operator` `cluster_fail_seen: false` и `slots_fail_max: 0`, `writes_lost: 0` у всех четырёх вариантов; репликация восстанавливается за 1,1 с после снятия правил. Подробности — в [docs/network-partition.md](docs/network-partition.md).
 
