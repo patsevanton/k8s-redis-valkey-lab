@@ -1,6 +1,6 @@
-# DNS-матрица: NodeLocal DNSCache
+# NodeLocal DNS и окно недоступности Sentinel при отказе узла с репликой CoreDNS
 
-Краткое резюме — в [README.md](../README.md#dns-матрица-nodelocal-dnscache). Поведение CoreDNS без NodeLocal — в [docs/dns-coredns.md](dns-coredns.md).
+Краткое резюме — в [README.md](../README.md#nodelocal-dns-и-окно-недоступности-sentinel-при-отказе-узла-с-репликой-coredns). Поведение CoreDNS без NodeLocal — в [docs/dns-coredns.md](dns-coredns.md).
 
 Замер (`20261223-adf-dns-zone` и `20261223-adf-dns-dns`): три реплики CoreDNS, `kube-dns-autoscaler` на время ячейки остановлен, ячейки `dns` и `zone` прогнаны с NodeLocal DNSCache 1.26.4 и без него только для `redis-cloudpirates`. NodeLocal ставился официальным манифестом (`E2E_NODELOCALDNS_MANIFEST`) в `kube-system`, из манифеста убраны метки `addonmanager.kubernetes.io/mode: Reconcile` и `kubernetes.io/cluster-service: "true"`: Managed K8s удаляет с ними DaemonSet через 10–20 с после старта. Окно — от первого отказа пробы Sentinel до восстановления, кворум — минимум `SENTINEL ckquorum`, endpoint удалён и CoreDNS ready — секунды от начала отказа.
 
