@@ -104,7 +104,7 @@
 
 ### Зависший IP реплики CoreDNS в Endpoints kube-dns
 
-**CoreDNS.** Проверялось, сколько живёт неотвечающий IP пода CoreDNS в Endpoints `kube-dns` и почему окно бывает коротким и длинным. Пять повторов `zone` для `redis-cloudpirates` без NodeLocal на узле `rc1a-redis-ejel` (issue #198): под CoreDNS опрашивали напрямую по его IP мимо сервиса `kube-dns` из пода в `ru-central1-f` каждые 0,2 с (таймаут 0,5 с), параллельно каждые 0,5 с читали `subsets[].addresses` и `notReadyAddresses` сервиса `kube-dns`, раз в секунду — условие `Ready` и taint-и узла.
+**CoreDNS.** Проверялось, сколько живёт неотвечающий IP пода CoreDNS в Endpoints `kube-dns` и почему окно бывает коротким и длинным. Пять повторов `zone` для `redis-cloudpirates` без NodeLocal на узле `rc1a-redis-ejel` (issue [#198](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/198)): под CoreDNS опрашивали напрямую по его IP мимо сервиса `kube-dns` из пода в `ru-central1-f` каждые 0,2 с (таймаут 0,5 с), параллельно каждые 0,5 с читали `subsets[].addresses` и `notReadyAddresses` сервиса `kube-dns`, раз в секунду — условие `Ready` и taint-и узла.
 
 ![DNS-путь пода и мёртвый endpoint CoreDNS](docs/dns-path.svg)
 
@@ -114,7 +114,7 @@
 
 ### DNS-матрица: NodeLocal DNSCache
 
-Проверялось, сокращает ли установка NodeLocal DNSCache окно недоступности Sentinel при отказе узла с репликой CoreDNS или при полном отказе CoreDNS. Тестировали `redis-cloudpirates` в двух ячейках — остановка узла с репликой CoreDNS (`zone`) и `CoreDNS scale 0` на 180 с (`dns`) — с NodeLocal DNSCache 1.26.4 и без него, затем 20 повторов `zone` (issue #187). NodeLocal ставился официальным манифестом в `kube-system` без меток `addonmanager.kubernetes.io/mode: Reconcile` и `kubernetes.io/cluster-service: "true"` (с ними Managed K8s удаляет DaemonSet через 10–20 с), после смены его состояния поды варианта пересоздавались; у пробных подов `nameserver 10.96.0.2`.
+Проверялось, сокращает ли установка NodeLocal DNSCache окно недоступности Sentinel при отказе узла с репликой CoreDNS или при полном отказе CoreDNS. Тестировали `redis-cloudpirates` в двух ячейках — остановка узла с репликой CoreDNS (`zone`) и `CoreDNS scale 0` на 180 с (`dns`) — с NodeLocal DNSCache 1.26.4 и без него, затем 20 повторов `zone` (issue [#187](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/187)). NodeLocal ставился официальным манифестом в `kube-system` без меток `addonmanager.kubernetes.io/mode: Reconcile` и `kubernetes.io/cluster-service: "true"` (с ними Managed K8s удаляет DaemonSet через 10–20 с), после смены его состояния поды варианта пересоздавались; у пробных подов `nameserver 10.96.0.2`.
 
 **Вывод:** на стенде Cilium (`kube-proxy-replacement: strict`) NodeLocal DNSCache вообще не участвует в DNS-трафике подов: сервис `kube-dns` DNAT-ится BPF-картой Cilium прямо в поды CoreDNS мимо `169.254.20.10`, счётчики `coredns_cache_requests_total` пода NodeLocal не меняются (1/1/10/10), а у CoreDNS растут (4632 → 4919), поэтому ячейки с NodeLocal и без меряют один путь. Распределения окон перекрываются (без NodeLocal 10,2–297,3 с, медиана 26,9 с; с ним 5,2–232,2 с, медиана 17,0 с), систематического сокращения окна нет. Проверить NodeLocal на этом стенде можно только на кластере без Cilium kube-proxy replacement или с `dnsConfig.nameservers: [169.254.20.10]`.
 
@@ -134,7 +134,7 @@
 
 ## Какие проекты не тестируются и почему
 
-Список неподходящих проектов и проектов, ждущих исправления, — в [docs/untested.md](docs/untested.md). [OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator) выведен из стенда из-за [#1978](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1978): после удаления пода мастера пересозданный под поднимается одиночным мастером с одним слотом, шард остаётся с `cluster_slots_fail`, а оператор зацикливается на `cluster create`. Дефект статуса CR — [#1985](https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1985), `RedisCluster` оставался `Ready` после потери шарда, — исправлен в 0.28.1 (PR [#2031](https://github.com/OT-CONTAINER-KIT/redis-operator/pull/2031)) и на возврат оператора в стенд не влияет.
+Отсутствие PDB, standalone вместо репликации и отсутствие Sentinel к исключению не приводят: такие варианты тестируются как есть, их поведение при `drain` и отказе — результат сравнения. Список неподходящих проектов и проектов, ждущих исправления, — в [docs/untested.md](docs/untested.md).
 
 ## Удаление
 
@@ -145,3 +145,5 @@
 Ни один из четырёх вариантов не потерял подтверждённые записи при отказе мастера, узла, зоны и сетевом разрыве, и все восстанавливаются после возврата узлов; плановый drain шести узлов проходит без таймаута. Выбор поэтому не про сохранность данных, а про топологию и эксплуатационную цену. Sentinel-схемы переключают мастера быстрее (3,0–4,0 с при отказе пода, 5,4–6,5 с при отказе узла, 10,1–16,4 с при отказе зоны), но у FQDN-вариантов переключение при отказе зоны задерживает мёртвый endpoint CoreDNS, а `redis-groundhog2k` после серии смен IP теряет кворум и возвращается только через `SENTINEL RESET redisha`. `valkey-operator` переключает мастера за 8,1 с, при двух упавших мастерах в зоне уходит в `cluster_state:fail`, а на одном шарде уступает Sentinel-вариантам на 20 % по SET и на 41 % по GET на 64 Б; зато шардирует ключи и на трёх мастерах даёт кратный суммарный выигрыш (до 2,4× по SET и 2,6× по GET в `saturation-1kb`).
 
 Движок сам по себе стенд не ускоряет: Redis и Valkey при одинаковой топологии дают сопоставимые цифры с разницей обычно до 15–20 %. NodeLocal DNSCache на стенде с Cilium в DNS-тракте подов не участвует, поэтому сократить окно недоступности Sentinel через него не удалось; причина долгого окна — зависший IP CoreDNS в Endpoints `kube-dns`. Две копии одного варианта в разных namespace друг другу не мешают. Итог: Sentinel — когда данные и запись помещаются на один узел и нужна привычная семантика одного пространства ключей, `valkey-operator` — когда нагрузка хорошо шардируется и важна суммарная пропускная способность.
+
+**Рекомендация:** для типовой установки с одним мастером берите Sentinel-вариант — `redis-cloudpirates` (Redis) или `valkey-official` (Valkey): движок на результат не влияет, поэтому между Redis и Valkey выбирайте по лицензии и привычкам команды, а `redis-groundhog2k` избегайте из-за потери кворума после смен IP. `valkey-operator` выбирайте, только когда данные или запись не помещаются на один узел и нагрузка хорошо шардируется.
