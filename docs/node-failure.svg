@@ -103,5 +103,5 @@
   <text x="510" y="832" font-size="13.5" fill="#334155">реплика 2-1-0 подхватила шард,</text>
   <text x="510" y="852" font-size="13.5" fill="#334155">cluster_state:ok, slots_fail:0</text>
 
-  <text x="24.3" y="912" font-size="13" fill="#64748b">Хронология и полная таблица — в docs/node-failure.md. При node_count = 3 отказ узла совпадает с отказом зоны.</text>
+  <text x="24.3" y="912" font-size="13" fill="#64748b">При node_count = 3 отказ узла совпадает с отказом зоны.</text>
 </svg>

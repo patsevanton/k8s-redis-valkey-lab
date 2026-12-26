@@ -54,5 +54,5 @@
   <rect x="689.31" y="436" width="206.55" height="44" rx="6.48" fill="#f0fdf4" stroke="#86efac"/>
   <text x="792.18" y="464" font-size="13.5" fill="#166534" text-anchor="middle">valkey-operator · 0</text>
 
-  <text x="24.3" y="542" font-size="13" fill="#64748b">Таблица и команды — в docs/failover-master.md. Отказ узла и диска с потерей самого диска отдельно не моделируется.</text>
+  <text x="24.3" y="542" font-size="13" fill="#64748b">Отказ узла и диска с потерей самого диска отдельно не моделируется.</text>
 </svg>

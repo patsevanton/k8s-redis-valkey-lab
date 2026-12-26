@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 1184" width="972" height="1184" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
-  <rect width="972" height="1184" fill="#f8fafc"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 1110" width="972" height="1110" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <rect width="972" height="1110" fill="#f8fafc"/>
 
   <text x="24.3" y="44" font-size="29" font-weight="700" fill="#0f172a">Размещение подов по зонам</text>
   <text x="24.3" y="74" font-size="15" fill="#475569">Стенд: 6 узлов (по 2 в каждой зоне), 18 подов данных и Sentinel. Поды оператора не показаны.</text>
@@ -210,7 +210,5 @@
     <rect x="502" y="1066" width="32" height="28" rx="6" fill="#ea580c"/>
     <text x="544" y="1086" font-size="13.5" fill="#334155">шард 2</text>
 
-    <text x="24.3" y="1132" font-size="13" fill="#475569">У Sentinel-вариантов роль не закреплена за зоной: мастера выбирает Sentinel, при failover роли меняются.</text>
-    <text x="24.3" y="1158" font-size="13" fill="#475569">У valkey-operator зоны шардов закреплены scheduling.zone.pinning; мастер и реплика шарда при failover меняются ролями.</text>
   </g>
 </svg>
