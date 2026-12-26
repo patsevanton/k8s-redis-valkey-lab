@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 604" width="972" height="604" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
-  <rect width="972" height="604" fill="#f8fafc"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 516" width="972" height="516" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <rect width="972" height="516" fill="#f8fafc"/>
 
-  <text x="24" y="42" font-size="23" font-weight="700" fill="#991b1b">valkey-operator: мастера и реплики шардов во время cluster_state:fail</text>
+  <text x="24" y="42" font-size="23" font-weight="700" fill="#991b1b">valkey-operator: 2 мастера оказались в зоне упавшей зоне А и недоступны</text>
   <text x="24" y="70" font-size="14.5" fill="#475569">Первый проход отказа зоны ru-central1-a: остановлены два мастера из трёх — большинства мастеров нет</text>
 
   <!-- zone A -->
@@ -37,7 +37,4 @@
   <text x="514" y="436" font-size="12.5" font-weight="700" fill="#5b21b6">R2 · реплика шарда 2</text>
   <text x="514" y="458" font-size="11.5" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">valkey-valkey-cluster-2-0-0 · не повышен</text>
 
-  <text x="24" y="524" font-size="13" fill="#475569">Реплики 0-1-0 и 2-0-0 живы, но без большинства мастеров повыситься не могут.</text>
-  <text x="24" y="548" font-size="13" fill="#475569">Во время отказа A: cluster_state:fail при cluster_slots_assigned:16384 и cluster_slots_fail:0.</text>
-  <text x="24" y="582" font-size="12" fill="#64748b">Имя пода: valkey-valkey-cluster-&lt;шард&gt;-&lt;узел&gt;-0 · M — мастер, R — реплика, слоты шардов 0 и 2 не обслуживаются</text>
 </svg>
