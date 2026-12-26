@@ -33,6 +33,7 @@ from lab.models import LabError, Pod
 from scenarios.test_dns_matrix import (
     DNS_MATRIX_VARIANTS,
     _ask,
+    _matrix_variants,
     _metric_delta,
     _probe_pods,
     _wait_outage_and_recovery,
@@ -101,6 +102,19 @@ def test_dns_matrix_measures_only_redis_cloudpirates() -> None:
     """Issue #123: влияние NodeLocal DNSCache нужно только для cloudpirates."""
 
     assert DNS_MATRIX_VARIANTS == ("redis-cloudpirates",)
+
+
+def test_dns_matrix_variants_env_override(monkeypatch) -> None:
+    """Issue #240: отдельный прогон может выбрать другой вариант матрицы."""
+
+    monkeypatch.delenv("E2E_DNS_MATRIX_VARIANTS", raising=False)
+    assert _matrix_variants() == ("redis-cloudpirates",)
+
+    monkeypatch.setenv("E2E_DNS_MATRIX_VARIANTS", "redis-groundhog2k")
+    assert _matrix_variants() == ("redis-groundhog2k",)
+
+    monkeypatch.setenv("E2E_DNS_MATRIX_VARIANTS", "redis-cloudpirates, redis-groundhog2k")
+    assert _matrix_variants() == ("redis-cloudpirates", "redis-groundhog2k")
 
 
 def test_wait_replicas_requires_ready_coredns_pods(monkeypatch) -> None:

@@ -77,7 +77,22 @@ pytestmark = [pytest.mark.cluster, pytest.mark.destructive, pytest.mark.dns_matr
 
 OUTAGE_MODES = ("dns", "zone")
 NODE_LOCAL_CELLS = (False, True)
-DNS_MATRIX_VARIANTS = ("redis-cloudpirates",)
+
+
+def _matrix_variants() -> tuple[str, ...]:
+    """Варианты DNS-матрицы: по умолчанию только cloudpirates (issue #123).
+
+    `E2E_DNS_MATRIX_VARIANTS` позволяет отдельным прогоном (issue #240)
+    измерить другой вариант, не меняя профиль по умолчанию.
+    """
+
+    raw = os.environ.get("E2E_DNS_MATRIX_VARIANTS", "").strip()
+    if not raw:
+        return ("redis-cloudpirates",)
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+DNS_MATRIX_VARIANTS = _matrix_variants()
 
 CORE_DNS_REPLICAS = env_int("E2E_DNS_COREDNS_REPLICAS", 3)
 DNS_OUTAGE_S = env_float("E2E_DNS_OUTAGE_S", 180.0)
@@ -711,7 +726,8 @@ def _run_cell(
     node_local = NodeLocalDns(kube)
     variants = _measured_variants(kube)
     if not variants:
-        raise LabError("в namespace нет подов redis-cloudpirates: мерить нечего")
+        names = ", ".join(DNS_MATRIX_VARIANTS)
+        raise LabError(f"в namespace нет подов вариантов {names}: мерить нечего")
 
     original_replicas = coredns.replicas()
     node_local_before = node_local.installed()
@@ -846,7 +862,7 @@ def _run_cell(
             )
             if probe_pod is None:
                 raise LabError(
-                    "нет пробного пода redis-cloudpirates на другом узле "
+                    f"нет пробного пода {variant.name} на другом узле "
                     f"для прямого опроса CoreDNS ({stopped_node})"
                 )
             probe_pod_info = pods_meta[probe_pod]
