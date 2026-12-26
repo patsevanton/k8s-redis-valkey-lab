@@ -17,7 +17,6 @@
 
 ## Детали сценариев
 
-- [Функциональность и версия](functionality.md)
 - [Отказ мастера и потеря данных](failover-master.md)
 - [Отказ узла](node-failure.md)
 - [Отказ зоны](zone-failure.md)
