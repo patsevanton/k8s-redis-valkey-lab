@@ -49,7 +49,7 @@
   <text x="728.35" y="216" font-size="13.5" font-weight="700" fill="#3730a3">valkey-operator · 6 подов</text>
   <text x="728.35" y="242" font-size="11.5" fill="#4338ca">VMPodScrape valkey-operator</text>
   <text x="728.35" y="264" font-size="11.5" fill="#4338ca">своего PodMonitor нет</text>
-  <text x="728.35" y="282" font-size="11.5" fill="#4338ca">(issue #893)</text>
+  <text x="728.35" y="282" font-size="11.5" fill="#4338ca">(valkey-operator#893)</text>
   <text x="728.35" y="310" font-size="11.5" fill="#64748b">селектор по метке</text>
   <text x="728.35" y="328" font-size="11.5" fill="#64748b">valkey.io/cluster</text>
 
