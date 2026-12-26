@@ -11,7 +11,7 @@
   <rect width="1200" height="560" fill="#f8fafc"/>
 
   <text x="30" y="42" font-size="26" font-weight="700" fill="#0f172a">Отказ мастера: новый мастер и первая подтверждённая запись</text>
-  <text x="30" y="66" font-size="13.5" fill="#475569">test_failover удаляет под текущего мастера и непрерывно пишет с подтверждением WAIT N; N — число реплик варианта.</text>
+  <text x="30" y="66" font-size="13.5" fill="#475569">test_failover удаляет под текущего мастера и непрерывно пишет: запись подтверждена, когда WAIT N получил ответ от всех N реплик варианта.</text>
 
   <!-- Top flow -->
   <rect x="30" y="92" width="1140" height="182" rx="14" fill="#ffffff" stroke="#dbe3ee"/>
@@ -32,7 +32,7 @@
   <text x="480" y="138" font-size="12.5" font-weight="700" fill="#166534" text-anchor="middle">ru-central1-d</text>
   <rect x="376" y="152" width="208" height="40" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
   <text x="480" y="169" font-size="11.5" font-weight="700" fill="#166534" text-anchor="middle">реплика → новый мастер</text>
-  <text x="480" y="184" font-size="10" fill="#15803d" text-anchor="middle">мастер выбран, запись пошла</text>
+  <text x="480" y="184" font-size="10" fill="#15803d" text-anchor="middle">мастер выбран, ждём подтверждения</text>
   <text x="480" y="213" font-size="10.5" fill="#64748b" text-anchor="middle">Sentinel выбирает мастера</text>
   <text x="480" y="229" font-size="10.5" fill="#64748b" text-anchor="middle">или слоты шарда — оператор</text>
 
@@ -54,12 +54,12 @@
   <!-- Table -->
   <rect x="30" y="290" width="1140" height="216" rx="14" fill="#ffffff" stroke="#dbe3ee"/>
   <text x="50" y="320" font-size="15" font-weight="700" fill="#0f172a">Полный замер e2e</text>
-  <text x="1150" y="320" font-size="11" fill="#64748b" text-anchor="end">время от удаления пода мастера</text>
+  <text x="1150" y="320" font-size="11" fill="#64748b" text-anchor="end">мастер — от удаления пода; запись — от обнаружения мастера</text>
 
   <rect x="50" y="334" width="1100" height="30" rx="6" fill="#f1f5f9"/>
   <text x="66" y="354" font-size="11.5" font-weight="700" fill="#475569">Вариант</text>
   <text x="430" y="354" font-size="11.5" font-weight="700" fill="#475569">Новый мастер</text>
-  <text x="720" y="354" font-size="11.5" font-weight="700" fill="#475569">Первая подтверждённая запись</text>
+  <text x="720" y="354" font-size="11.5" font-weight="700" fill="#475569">Первая запись, подтверждённая репликами</text>
   <text x="1010" y="354" font-size="11.5" font-weight="700" fill="#475569">WAIT N</text>
 
   <text x="66" y="394" font-size="12" fill="#991b1b">redis-cloudpirates</text>
@@ -82,5 +82,5 @@
   <text x="720" y="472" font-size="12" font-weight="700" fill="#166534">8,8 с · минимум</text>
   <text x="1010" y="472" font-size="12" fill="#0f172a">1</text>
 
-  <text x="30" y="540" font-size="11.5" fill="#64748b">Подробности, команды и оговорка о WAIT N — в docs/failover-master.md. Ручные замеры одним клиентом быстрее: writer в e2e ждёт подтверждения каждой репликой.</text>
+  <text x="30" y="540" font-size="11.5" fill="#64748b">Первая подтверждённая запись — это не первый SET в мастере, а запись после WAIT N. Подробности — в docs/failover-master.md.</text>
 </svg>
