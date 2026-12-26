@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 604" width="972" height="604" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <rect width="972" height="604" fill="#f8fafc"/>
+
+  <text x="24" y="42" font-size="23" font-weight="700" fill="#0f172a">valkey-operator: мастера и реплики шардов до прохода</text>
+  <text x="24" y="70" font-size="14.5" fill="#475569">Первый проход отказа зоны · раскладка 2/1/0 после прошлых failover-тестов: в ru-central1-a два мастера шардов из трёх</text>
+
+  <!-- zone A -->
+  <rect x="24" y="96" width="924" height="124" rx="7.29" fill="#fff7ed" stroke="#fdba74" stroke-dasharray="5 4"/>
+  <text x="40" y="124" font-size="14" font-weight="700" fill="#9a3412">ru-central1-a · упадёт при отказе</text>
+  <text x="932" y="124" font-size="12" font-weight="700" fill="#9a3412" text-anchor="end">2 мастера</text>
+  <rect x="40" y="136" width="432" height="66" rx="6.48" fill="#eff6ff" stroke="#2563eb"/>
+  <text x="54" y="164" font-size="12.5" font-weight="700" fill="#1e40af">M0 · мастер шарда 0</text>
+  <text x="54" y="186" font-size="11.5" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">valkey-valkey-cluster-0-0-0</text>
+  <rect x="500" y="136" width="432" height="66" rx="6.48" fill="#eff6ff" stroke="#2563eb"/>
+  <text x="514" y="164" font-size="12.5" font-weight="700" fill="#1e40af">M2 · мастер шарда 2</text>
+  <text x="514" y="186" font-size="11.5" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">valkey-valkey-cluster-2-1-0</text>
+
+  <!-- zone D -->
+  <rect x="24" y="232" width="924" height="124" rx="7.29" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="40" y="260" font-size="14" font-weight="700" fill="#0f172a">ru-central1-d · живёт</text>
+  <text x="932" y="260" font-size="12" fill="#64748b" text-anchor="end">1 мастер · 1 реплика</text>
+  <rect x="40" y="272" width="432" height="66" rx="6.48" fill="#f0fdf4" stroke="#16a34a"/>
+  <text x="54" y="300" font-size="12.5" font-weight="700" fill="#166534">R0 · реплика шарда 0</text>
+  <text x="54" y="322" font-size="11.5" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">valkey-valkey-cluster-0-1-0</text>
+  <rect x="500" y="272" width="432" height="66" rx="6.48" fill="#eff6ff" stroke="#2563eb"/>
+  <text x="514" y="300" font-size="12.5" font-weight="700" fill="#1e40af">M1 · мастер шарда 1</text>
+  <text x="514" y="322" font-size="11.5" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">valkey-valkey-cluster-1-0-0</text>
+
+  <!-- zone F -->
+  <rect x="24" y="368" width="924" height="124" rx="7.29" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="40" y="396" font-size="14" font-weight="700" fill="#0f172a">ru-central1-f · живёт</text>
+  <text x="932" y="396" font-size="12" fill="#64748b" text-anchor="end">2 реплики</text>
+  <rect x="40" y="408" width="432" height="66" rx="6.48" fill="#f0fdf4" stroke="#16a34a"/>
+  <text x="54" y="436" font-size="12.5" font-weight="700" fill="#166534">R1 · реплика шарда 1</text>
+  <text x="54" y="458" font-size="11.5" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">valkey-valkey-cluster-1-1-0</text>
+  <rect x="500" y="408" width="432" height="66" rx="6.48" fill="#f0fdf4" stroke="#16a34a"/>
+  <text x="514" y="436" font-size="12.5" font-weight="700" fill="#166534">R2 · реплика шарда 2</text>
+  <text x="514" y="458" font-size="11.5" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">valkey-valkey-cluster-2-0-0</text>
+
+  <text x="24" y="524" font-size="13" fill="#475569">Раскладка 2/1/0: мастера M0 и M2 в A, M1 в D, в F мастеров нет; реплики R0 в D, R1 и R2 в F.</text>
+  <text x="24" y="548" font-size="13" fill="#475569">Шард 0: M 0-0-0 (A) → R 0-1-0 (D) · шард 1: M 1-0-0 (D) → R 1-1-0 (F) · шард 2: M 2-1-0 (A) → R 2-0-0 (F)</text>
+  <text x="24" y="582" font-size="12" fill="#64748b">Имя пода: valkey-valkey-cluster-&lt;шард&gt;-&lt;узел&gt;-0 · M — мастер, R — реплика</text>
+</svg>

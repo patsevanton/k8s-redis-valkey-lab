@@ -86,6 +86,21 @@
 
 **Вывод:** 6 подов с зональными PVC висят в `Pending` до возврата узлов, все 18 подов возвращаются в `Ready` за 250,8–265,2 с; Sentinel-мастера переключаются за 10,1–16,4 с, `valkey-operator` сохраняет `cluster_state:ok` при одном мастере в упавшей зоне и уходит в `cluster_state:fail` при двух; у FQDN-вариантов Sentinel страдает из-за мёртвого endpoint CoreDNS, а у `redis-groundhog2k` снова растут `num-other-sentinels` ([redis/redis#6194](https://github.com/redis/redis/issues/6194), [redis/redis#2284](https://github.com/redis/redis/issues/2284), [groundhog2k/helm-charts#1640](https://github.com/groundhog2k/helm-charts/issues/1640)). Подробности и таблицы — в [docs/zone-failure.md](docs/zone-failure.md).
 
+#### Возврат мастера шарда после failover
+
+`valkey-operator` не возвращает мастера шарда на прежний под сам: `scheduling.zone.pinning` задаёт зону поду при создании, а не текущую роль мастера. После прошлых failover-тестов мастер шарда 2 остался на реплике `2-1-0` в `ru-central1-a` вместо `2-0-0` в `ru-central1-f`. При отказе зоны A в ней оказались два мастера из трёх — раскладка 2/1/0, и кластер ушёл в `cluster_state:fail`, хотя слотов не потерял (`cluster_slots_assigned:16384`, `cluster_slots_fail:0`). Вернуть раскладку 1/1/1 можно было только вручную, через `CLUSTER FAILOVER`.
+
+![valkey-operator: мастера и реплики шардов до прохода — раскладка 2/1/0](docs/zone-failure-shards-before.svg)
+
+![valkey-operator: мастера и реплики шардов во время cluster_state:fail](docs/zone-failure-shards-fail.svg)
+
+[#311](https://github.com/valkey-io/valkey-operator/issues/311) закрыт (PR [#617](https://github.com/valkey-io/valkey-operator/pull/617)) и вошёл в [v1.0.0-rc1](https://github.com/valkey-io/valkey-operator/releases/tag/v1.0.0-rc1) от 16 декабря 2026. В нём появился failback — как раз то, чего не хватало для постоянной раскладки мастеров по зонам:
+
+- в новом API `valkey.io/v1beta1` есть блок `failover.failback`: `mode: Enabled` и `quietPeriodSeconds` (по умолчанию 300 с). По умолчанию failback выключен — включается явно ([документация v1.0.0-rc1](https://github.com/valkey-io/valkey-operator/blob/v1.0.0-rc1/docs/valkeycluster.md#failback));
+- возврат делается штатным `CLUSTER FAILOVER` на `node-index=0`, когда тот `Ready`, синхронизирован с мастером и шард стабилен. В нашем стенде это вернуло бы мастера шарда 2 на `2-0-0` в зону F, а шарда 0 — на `0-0-0` в зону A, то есть восстановило бы 1/1/1 без ручного вмешательства.
+
+Стенд ставит Helm-чарт `valkey-operator` 0.10.1 с оператором v0.10.0, где failback ещё нет; `v1.0.0-rc1` — prerelease, и 1.0 CRD пока не поставляется Helm-чартом.
+
 #### Плановое обслуживание: drain узла
 
 Проверялось, укладывается ли плановое обслуживание узла в бюджет PDB и возвращаются ли варианты в здоровое состояние после `uncordon`. Тест (`test_drain`) по очереди выполняет `kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=120s` на всех шести узлах, затем `kubectl uncordon`.
@@ -128,6 +143,10 @@
 ![DNS-путь пода и мёртвый endpoint CoreDNS](docs/dns-path.svg)
 
 Короткое DNS-окно 14–43 с — случайные попадания пробы на живую реплику до удаления endpoint: между успехами остаются таймауты. В длинной ячейке `plain r2` с 16 до 306 с не проходил даже шаг Sentinel: его поток блокировался синхронным DNS-разрешением мёртвого имени. В ячейке `dns` (CoreDNS `scale 0` на 180 с) endpoint удаляется за 0,6 с, CoreDNS ready через 33,6–36,9 с, окно 215,3–216,5 с.
+
+![Sentinel с FQDN-адресами и мёртвый endpoint CoreDNS](docs/dns-fqdn.svg)
+
+У FQDN-вариантов `redis-cloudpirates` и `valkey-official` два живых Sentinel из трёх формально составляют большинство и могут собрать кворум, но при отказе зоны с репликой CoreDNS их поток блокируется в `getaddrinfo` на мёртвом IP в `Endpoints` `kube-dns`: каждый новый DNS-запрос может попасть на неотвечающий backend. У `redis-cloudpirates` `dnsConfig` (`timeout: 1`, `attempts: 2`) ограничивает один запрос примерно 2 с, у `valkey-official` без него — примерно 20 с; поэтому в окне отказа команды Sentinel висят или падают, `ckquorum` показывает `NOQUORUM`, а у `valkey-official` отвечают 0–1 Sentinel из 3. Причина не в числе живых Sentinel, а в DNS-зависимости: после удаления мёртвого endpoint кворум возвращается к 3 из 3 ([docs/zone-failure.md](docs/zone-failure.md)). У `redis-groundhog2k` адреса заданы IP, поэтому DNS его не задевает, но у него отдельная проблема — устаревший список Sentinel.
 
 ![Почему окно бывает и коротким, и длинным: таймлайн](docs/dns-window.svg)
 
