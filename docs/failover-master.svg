@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 560" width="972" height="560" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
   <defs>
     <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/>
@@ -8,79 +8,79 @@
     </marker>
   </defs>
 
-  <rect width="1200" height="560" fill="#f8fafc"/>
+  <rect width="972" height="560" fill="#f8fafc"/>
 
-  <text x="30" y="42" font-size="26" font-weight="700" fill="#0f172a">Отказ мастера: новый мастер и первая подтверждённая запись</text>
-  <text x="30" y="66" font-size="13.5" fill="#475569">test_failover удаляет под текущего мастера и непрерывно пишет: запись подтверждена, когда WAIT N получил ответ от всех N реплик варианта.</text>
+  <text x="24.3" y="42" font-size="21.06" font-weight="700" fill="#0f172a">Отказ мастера: новый мастер и первая подтверждённая запись</text>
+  <text x="24.3" y="66" font-size="10.94" fill="#475569">test_failover удаляет под текущего мастера и непрерывно пишет: запись подтверждена, когда WAIT N получил ответ от всех N реплик варианта.</text>
 
   <!-- Top flow -->
-  <rect x="30" y="92" width="1140" height="182" rx="14" fill="#ffffff" stroke="#dbe3ee"/>
+  <rect x="24.3" y="92" width="923.4" height="182" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
 
-  <rect x="50" y="114" width="240" height="138" rx="10" fill="#fef2f2" stroke="#fca5a5"/>
-  <text x="170" y="138" font-size="12.5" font-weight="700" fill="#991b1b" text-anchor="middle">ru-central1-a</text>
-  <rect x="66" y="152" width="208" height="40" rx="8" fill="#ffffff" stroke="#dc2626" stroke-dasharray="5 4"/>
-  <text x="170" y="169" font-size="11.5" font-weight="700" fill="#991b1b" text-anchor="middle">под мастера удалён</text>
-  <text x="170" y="184" font-size="10" fill="#b91c1c" text-anchor="middle">✕ нет пода / соединение оборвано</text>
-  <text x="170" y="213" font-size="10.5" fill="#64748b" text-anchor="middle">writer теряет соединение</text>
-  <text x="170" y="229" font-size="10.5" fill="#64748b" text-anchor="middle">и повторяет запись</text>
+  <rect x="40.5" y="114" width="194.4" height="138" rx="8.1" fill="#fef2f2" stroke="#fca5a5"/>
+  <text x="137.7" y="138" font-size="10.12" font-weight="700" fill="#991b1b" text-anchor="middle">ru-central1-a</text>
+  <rect x="53.46" y="152" width="168.48" height="40" rx="6.48" fill="#ffffff" stroke="#dc2626" stroke-dasharray="5 4"/>
+  <text x="137.7" y="169" font-size="9.31" font-weight="700" fill="#991b1b" text-anchor="middle">под мастера удалён</text>
+  <text x="137.7" y="184" font-size="8.1" fill="#b91c1c" text-anchor="middle">✕ нет пода / соединение оборвано</text>
+  <text x="137.7" y="213" font-size="8.5" fill="#64748b" text-anchor="middle">writer теряет соединение</text>
+  <text x="137.7" y="229" font-size="8.5" fill="#64748b" text-anchor="middle">и повторяет запись</text>
 
-  <line x1="290" y1="183" x2="356" y2="183" stroke="#dc2626" stroke-width="2" marker-end="url(#arrow-red)"/>
-  <text x="323" y="173" font-size="10" font-weight="700" fill="#991b1b" text-anchor="middle">Sentinel /</text>
-  <text x="323" y="201" font-size="10" font-weight="700" fill="#991b1b" text-anchor="middle">кластер</text>
+  <line x1="234.9" y1="183" x2="288.36" y2="183" stroke="#dc2626" stroke-width="2" marker-end="url(#arrow-red)"/>
+  <text x="261.63" y="173" font-size="8.1" font-weight="700" fill="#991b1b" text-anchor="middle">Sentinel /</text>
+  <text x="261.63" y="201" font-size="8.1" font-weight="700" fill="#991b1b" text-anchor="middle">кластер</text>
 
-  <rect x="360" y="114" width="240" height="138" rx="10" fill="#f0fdf4" stroke="#86efac"/>
-  <text x="480" y="138" font-size="12.5" font-weight="700" fill="#166534" text-anchor="middle">ru-central1-d</text>
-  <rect x="376" y="152" width="208" height="40" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
-  <text x="480" y="169" font-size="11.5" font-weight="700" fill="#166534" text-anchor="middle">реплика → новый мастер</text>
-  <text x="480" y="184" font-size="10" fill="#15803d" text-anchor="middle">мастер выбран, ждём подтверждения</text>
-  <text x="480" y="213" font-size="10.5" fill="#64748b" text-anchor="middle">Sentinel выбирает мастера</text>
-  <text x="480" y="229" font-size="10.5" fill="#64748b" text-anchor="middle">или слоты шарда — оператор</text>
+  <rect x="291.6" y="114" width="194.4" height="138" rx="8.1" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="388.8" y="138" font-size="10.12" font-weight="700" fill="#166534" text-anchor="middle">ru-central1-d</text>
+  <rect x="304.56" y="152" width="168.48" height="40" rx="6.48" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="388.8" y="169" font-size="9.31" font-weight="700" fill="#166534" text-anchor="middle">реплика → новый мастер</text>
+  <text x="388.8" y="184" font-size="8.1" fill="#15803d" text-anchor="middle">мастер выбран, ждём подтверждения</text>
+  <text x="388.8" y="213" font-size="8.5" fill="#64748b" text-anchor="middle">Sentinel выбирает мастера</text>
+  <text x="388.8" y="229" font-size="8.5" fill="#64748b" text-anchor="middle">или слоты шарда — оператор</text>
 
-  <rect x="650" y="114" width="240" height="138" rx="10" fill="#f8fafc" stroke="#dbe3ee"/>
-  <text x="770" y="138" font-size="12.5" font-weight="700" fill="#0f172a" text-anchor="middle">ru-central1-f</text>
-  <rect x="666" y="152" width="208" height="40" rx="8" fill="#ffffff" stroke="#94a3b8"/>
-  <text x="770" y="169" font-size="11.5" font-weight="700" fill="#0f172a" text-anchor="middle">реплика жива</text>
-  <text x="770" y="184" font-size="10" fill="#64748b" text-anchor="middle">ждёт подтверждения записи</text>
-  <text x="770" y="213" font-size="10.5" fill="#64748b" text-anchor="middle">подтверждение через WAIT N</text>
-  <text x="770" y="229" font-size="10.5" fill="#64748b" text-anchor="middle">N = 2 у Sentinel, 1 у кластера</text>
+  <rect x="526.5" y="114" width="194.4" height="138" rx="8.1" fill="#f8fafc" stroke="#dbe3ee"/>
+  <text x="623.7" y="138" font-size="10.12" font-weight="700" fill="#0f172a" text-anchor="middle">ru-central1-f</text>
+  <rect x="539.46" y="152" width="168.48" height="40" rx="6.48" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="623.7" y="169" font-size="9.31" font-weight="700" fill="#0f172a" text-anchor="middle">реплика жива</text>
+  <text x="623.7" y="184" font-size="8.1" fill="#64748b" text-anchor="middle">ждёт подтверждения записи</text>
+  <text x="623.7" y="213" font-size="8.5" fill="#64748b" text-anchor="middle">подтверждение через WAIT N</text>
+  <text x="623.7" y="229" font-size="8.5" fill="#64748b" text-anchor="middle">N = 2 у Sentinel, 1 у кластера</text>
 
-  <rect x="930" y="114" width="220" height="138" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
-  <text x="1040" y="142" font-size="13" font-weight="700" fill="#92400e" text-anchor="middle">0 потерянных данных</text>
-  <text x="1040" y="166" font-size="10.5" fill="#92400e" text-anchor="middle">у всех четырёх вариантов</text>
-  <line x1="950" y1="183" x2="1130" y2="183" stroke="#fde68a"/>
-  <text x="1040" y="205" font-size="10.5" fill="#92400e" text-anchor="middle">при appendfsync everysec</text>
-  <text x="1040" y="223" font-size="10.5" fill="#92400e" text-anchor="middle">граница потери ~1 с</text>
+  <rect x="753.3" y="114" width="178.2" height="138" rx="8.1" fill="#fffbeb" stroke="#fcd34d"/>
+  <text x="842.4" y="142" font-size="10.53" font-weight="700" fill="#92400e" text-anchor="middle">0 потерянных данных</text>
+  <text x="842.4" y="166" font-size="8.5" fill="#92400e" text-anchor="middle">у всех четырёх вариантов</text>
+  <line x1="769.5" y1="183" x2="915.3" y2="183" stroke="#fde68a"/>
+  <text x="842.4" y="205" font-size="8.5" fill="#92400e" text-anchor="middle">при appendfsync everysec</text>
+  <text x="842.4" y="223" font-size="8.5" fill="#92400e" text-anchor="middle">граница потери ~1 с</text>
 
   <!-- Table -->
-  <rect x="30" y="290" width="1140" height="216" rx="14" fill="#ffffff" stroke="#dbe3ee"/>
-  <text x="50" y="320" font-size="15" font-weight="700" fill="#0f172a">Полный замер e2e</text>
-  <text x="1150" y="320" font-size="11" fill="#64748b" text-anchor="end">мастер — от удаления пода; запись — от обнаружения мастера</text>
+  <rect x="24.3" y="290" width="923.4" height="216" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="40.5" y="320" font-size="12.15" font-weight="700" fill="#0f172a">Полный замер e2e</text>
+  <text x="931.5" y="320" font-size="8.91" fill="#64748b" text-anchor="end">мастер — от удаления пода; запись — от обнаружения мастера</text>
 
-  <rect x="50" y="334" width="1100" height="30" rx="6" fill="#f1f5f9"/>
-  <text x="66" y="354" font-size="11.5" font-weight="700" fill="#475569">Вариант</text>
-  <text x="430" y="354" font-size="11.5" font-weight="700" fill="#475569">Новый мастер</text>
-  <text x="720" y="354" font-size="11.5" font-weight="700" fill="#475569">Первая запись, подтверждённая репликами</text>
-  <text x="1010" y="354" font-size="11.5" font-weight="700" fill="#475569">WAIT N</text>
+  <rect x="40.5" y="334" width="891" height="30" rx="4.86" fill="#f1f5f9"/>
+  <text x="53.46" y="354" font-size="9.31" font-weight="700" fill="#475569">Вариант</text>
+  <text x="348.3" y="354" font-size="9.31" font-weight="700" fill="#475569">Новый мастер</text>
+  <text x="583.2" y="354" font-size="9.31" font-weight="700" fill="#475569">Первая запись, подтверждённая репликами</text>
+  <text x="818.1" y="354" font-size="9.31" font-weight="700" fill="#475569">WAIT N</text>
 
-  <text x="66" y="394" font-size="12" fill="#991b1b">redis-cloudpirates</text>
-  <text x="430" y="394" font-size="12" fill="#0f172a">3,4 с</text>
-  <text x="720" y="394" font-size="12" fill="#0f172a">12,8 с</text>
-  <text x="1010" y="394" font-size="12" fill="#0f172a">2</text>
+  <text x="53.46" y="394" font-size="9.72" fill="#991b1b">redis-cloudpirates</text>
+  <text x="348.3" y="394" font-size="9.72" fill="#0f172a">3,4 с</text>
+  <text x="583.2" y="394" font-size="9.72" fill="#0f172a">12,8 с</text>
+  <text x="818.1" y="394" font-size="9.72" fill="#0f172a">2</text>
 
-  <text x="66" y="420" font-size="12" fill="#991b1b">redis-groundhog2k</text>
-  <text x="430" y="420" font-size="12" fill="#0f172a">4,0 с</text>
-  <text x="720" y="420" font-size="12" fill="#0f172a">11,6 с</text>
-  <text x="1010" y="420" font-size="12" fill="#0f172a">2</text>
+  <text x="53.46" y="420" font-size="9.72" fill="#991b1b">redis-groundhog2k</text>
+  <text x="348.3" y="420" font-size="9.72" fill="#0f172a">4,0 с</text>
+  <text x="583.2" y="420" font-size="9.72" fill="#0f172a">11,6 с</text>
+  <text x="818.1" y="420" font-size="9.72" fill="#0f172a">2</text>
 
-  <text x="66" y="446" font-size="12" fill="#3730a3">valkey-official</text>
-  <text x="430" y="446" font-size="12" font-weight="700" fill="#166534">3,0 с · минимум</text>
-  <text x="720" y="446" font-size="12" fill="#0f172a">16,0 с</text>
-  <text x="1010" y="446" font-size="12" fill="#0f172a">2</text>
+  <text x="53.46" y="446" font-size="9.72" fill="#3730a3">valkey-official</text>
+  <text x="348.3" y="446" font-size="9.72" font-weight="700" fill="#166534">3,0 с · минимум</text>
+  <text x="583.2" y="446" font-size="9.72" fill="#0f172a">16,0 с</text>
+  <text x="818.1" y="446" font-size="9.72" fill="#0f172a">2</text>
 
-  <text x="66" y="472" font-size="12" fill="#3730a3">valkey-operator</text>
-  <text x="430" y="472" font-size="12" fill="#0f172a">8,1 с</text>
-  <text x="720" y="472" font-size="12" font-weight="700" fill="#166534">8,8 с · минимум</text>
-  <text x="1010" y="472" font-size="12" fill="#0f172a">1</text>
+  <text x="53.46" y="472" font-size="9.72" fill="#3730a3">valkey-operator</text>
+  <text x="348.3" y="472" font-size="9.72" fill="#0f172a">8,1 с</text>
+  <text x="583.2" y="472" font-size="9.72" font-weight="700" fill="#166534">8,8 с · минимум</text>
+  <text x="818.1" y="472" font-size="9.72" fill="#0f172a">1</text>
 
-  <text x="30" y="540" font-size="11.5" fill="#64748b">Первая подтверждённая запись — это не первый SET в мастере, а запись после WAIT N. Подробности — в docs/failover-master.md.</text>
+  <text x="24.3" y="540" font-size="9.31" fill="#64748b">Первая подтверждённая запись — это не первый SET в мастере, а запись после WAIT N. Подробности — в docs/failover-master.md.</text>
 </svg>
