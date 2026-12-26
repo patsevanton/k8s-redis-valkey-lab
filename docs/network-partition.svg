@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 558" width="972" height="558" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 972 702" width="972" height="702" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
   <defs>
     <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/>
@@ -8,78 +8,64 @@
     </marker>
   </defs>
 
-  <rect width="972" height="558" fill="#f8fafc"/>
+  <rect width="972" height="702" fill="#f8fafc"/>
 
   <text x="24.3" y="44" font-size="27" font-weight="700" fill="#0f172a">Потеря сети между зонами: Chaos Mesh NetworkChaos, DROP</text>
-  <text x="24.3" y="74" font-size="15" fill="#475569">Узлы, kubelet, API и диски живы; правила tc действуют только в network namespace подов варианта и подов-проб.</text>
+  <text x="24.3" y="74" font-size="15" fill="#475569">Узлы, kubelet, API и диски живы; правила tc действуют только в network namespace подов варианта.</text>
 
   <!-- Topology -->
-  <rect x="24.3" y="94" width="923.4" height="440" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
+  <rect x="24.3" y="94" width="923.4" height="584" rx="11.34" fill="#ffffff" stroke="#dbe3ee"/>
   <text x="40.5" y="130" font-size="17" font-weight="700" fill="#0f172a">Эксперимент на namespace redis-valkey-lab</text>
   <text x="931.5" y="128" font-size="12.5" fill="#64748b" text-anchor="end">namespace-scoped: clusterScoped: false · targetNamespace: redis-valkey-lab</text>
 
-  <!-- Zone A -->
-  <rect x="40.5" y="154" width="235" height="352" rx="8.1" fill="#fef2f2" stroke="#fca5a5"/>
-  <text x="158" y="184" font-size="14.5" font-weight="700" fill="#991b1b" text-anchor="middle">ru-central1-a (отрезанная зона)</text>
-  <rect x="52.5" y="196" width="211" height="92" rx="6.48" fill="#ffffff" stroke="#dc2626"/>
-  <text x="158" y="222" font-size="13.5" font-weight="700" fill="#991b1b" text-anchor="middle">поды варианта:</text>
-  <text x="158" y="244" font-size="13" fill="#991b1b" text-anchor="middle">данные, Sentinel</text>
-  <text x="158" y="264" font-size="11.5" fill="#64748b" text-anchor="middle">имена подов в selector.pods</text>
-  <text x="158" y="280" font-size="11.5" fill="#64748b" text-anchor="middle">и target.selector.pods</text>
-  <rect x="52.5" y="300" width="211" height="74" rx="6.48" fill="#ffffff" stroke="#d97706"/>
-  <text x="158" y="326" font-size="13.5" font-weight="700" fill="#92400e" text-anchor="middle">под-проба с redis-cli</text>
-  <text x="158" y="350" font-size="12" fill="#64748b" text-anchor="middle">writer и пробы живут</text>
-  <text x="158" y="366" font-size="12" fill="#64748b" text-anchor="middle">в каждой зоне</text>
-  <text x="158" y="414" font-size="12.5" fill="#475569" text-anchor="middle">запись идёт из пода-пробы,</text>
-  <text x="158" y="434" font-size="12.5" fill="#475569" text-anchor="middle">а не через kubectl port-forward:</text>
-  <text x="158" y="454" font-size="12.5" fill="#475569" text-anchor="middle">port-forward идёт мимо правил</text>
-  <text x="158" y="474" font-size="12.5" fill="#475569" text-anchor="middle">пода и не видел бы разрыва</text>
+  <!-- Zone A (top) -->
+  <rect x="368.5" y="156" width="235" height="124" rx="8.1" fill="#fef2f2" stroke="#fca5a5"/>
+  <text x="486" y="184" font-size="14.5" font-weight="700" fill="#991b1b" text-anchor="middle">ru-central1-a (отрезанная зона)</text>
+  <rect x="380.5" y="194" width="211" height="60" rx="6.48" fill="#ffffff" stroke="#dc2626"/>
+  <text x="486" y="216" font-size="13.5" font-weight="700" fill="#991b1b" text-anchor="middle">поды с данными</text>
+  <text x="486" y="236" font-size="13" fill="#991b1b" text-anchor="middle">и Sentinel</text>
 
-  <!-- Barrier A-D -->
-  <rect x="301.5" y="196" width="62" height="190" rx="8.1" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <text x="332.5" y="240" font-size="15" font-weight="700" fill="#991b1b" text-anchor="middle">DROP</text>
-  <text x="332.5" y="264" font-size="12.5" fill="#991b1b" text-anchor="middle">в обе</text>
-  <text x="332.5" y="284" font-size="12.5" fill="#991b1b" text-anchor="middle">стороны</text>
-  <line x1="332.5" y1="302" x2="332.5" y2="344" stroke="#dc2626" stroke-width="1.4"/>
-  <text x="332.5" y="370" font-size="11.5" fill="#b91c1c" text-anchor="middle">60 с</text>
+  <!-- Barriers A-D and A-F -->
+  <line x1="390" y1="280" x2="310" y2="430" stroke="#dc2626" stroke-width="2.5" stroke-dasharray="5 4"/>
+  <line x1="582" y1="280" x2="662" y2="430" stroke="#dc2626" stroke-width="2.5" stroke-dasharray="5 4"/>
 
-  <!-- Zone D -->
-  <rect x="389.5" y="154" width="235" height="352" rx="8.1" fill="#ffffff" stroke="#dbe3ee"/>
-  <text x="507" y="184" font-size="15.5" font-weight="700" fill="#0f172a" text-anchor="middle">ru-central1-d</text>
-  <rect x="401.5" y="196" width="211" height="92" rx="6.48" fill="#f8fafc" stroke="#94a3b8"/>
-  <text x="507" y="222" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">поды варианта:</text>
-  <text x="507" y="244" font-size="13" fill="#0f172a" text-anchor="middle">данные, Sentinel</text>
-  <text x="507" y="268" font-size="12" fill="#64748b" text-anchor="middle">не затронуты</text>
-  <text x="507" y="286" font-size="12" fill="#64748b" text-anchor="middle">правилами зоны A</text>
-  <rect x="401.5" y="300" width="211" height="74" rx="6.48" fill="#fffbeb" stroke="#f59e0b"/>
-  <text x="507" y="326" font-size="13.5" font-weight="700" fill="#92400e" text-anchor="middle">под-проба с redis-cli</text>
-  <text x="507" y="350" font-size="12" fill="#64748b" text-anchor="middle">пишет и читает</text>
-  <text x="507" y="366" font-size="12" fill="#64748b" text-anchor="middle">на своей стороне</text>
-  <text x="507" y="414" font-size="12.5" fill="#475569" text-anchor="middle">живая сторона: мастер</text>
-  <text x="507" y="434" font-size="12.5" fill="#475569" text-anchor="middle">и одна реплика — поэтому</text>
-  <text x="507" y="454" font-size="12.5" fill="#475569" text-anchor="middle">writer подтверждает запись</text>
-  <text x="507" y="474" font-size="12.5" fill="#475569" text-anchor="middle">через WAIT 1, а не WAIT 2</text>
+  <rect x="284" y="328" width="132" height="54" rx="8.1" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5"/>
+  <text x="350" y="352" font-size="12.5" font-weight="700" fill="#991b1b" text-anchor="middle">DROP · 60 с</text>
+  <text x="350" y="370" font-size="11" fill="#991b1b" text-anchor="middle">в обе стороны</text>
+
+  <rect x="556" y="328" width="132" height="54" rx="8.1" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5"/>
+  <text x="622" y="352" font-size="12.5" font-weight="700" fill="#991b1b" text-anchor="middle">DROP · 60 с</text>
+  <text x="622" y="370" font-size="11" fill="#991b1b" text-anchor="middle">в обе стороны</text>
+
+  <!-- Zone D (bottom left) -->
+  <rect x="82.5" y="430" width="235" height="224" rx="8.1" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="200" y="458" font-size="15.5" font-weight="700" fill="#0f172a" text-anchor="middle">ru-central1-d</text>
+  <rect x="94.5" y="468" width="211" height="88" rx="6.48" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="200" y="490" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">поды с данными</text>
+  <text x="200" y="510" font-size="13" fill="#0f172a" text-anchor="middle">и Sentinel</text>
+  <text x="200" y="529" font-size="12" fill="#64748b" text-anchor="middle">не затронуты</text>
+  <text x="200" y="544" font-size="12" fill="#64748b" text-anchor="middle">правилами зоны A</text>
+  <text x="200" y="580" font-size="12.5" fill="#475569" text-anchor="middle">живая сторона: мастер</text>
+  <text x="200" y="595" font-size="12.5" fill="#475569" text-anchor="middle">и одна реплика — поэтому</text>
+  <text x="200" y="610" font-size="12.5" fill="#475569" text-anchor="middle">writer подтверждает запись</text>
+  <text x="200" y="625" font-size="12.5" fill="#475569" text-anchor="middle">через WAIT 1, а не WAIT 2</text>
 
   <!-- D-F link -->
-  <text x="660.5" y="240" font-size="11.5" fill="#15803d" text-anchor="middle">трафик</text>
-  <text x="660.5" y="258" font-size="11.5" fill="#15803d" text-anchor="middle">идёт</text>
-  <line x1="632" y1="276" x2="688" y2="276" stroke="#16a34a" stroke-width="2" marker-end="url(#arrow-green)"/>
+  <text x="486" y="512" font-size="12.5" fill="#15803d" text-anchor="middle">трафик идёт</text>
+  <text x="486" y="528" font-size="11.5" fill="#15803d" text-anchor="middle">без правил</text>
+  <line x1="335" y1="544" x2="635" y2="544" stroke="#16a34a" stroke-width="2.5" marker-end="url(#arrow-green)"/>
 
-  <!-- Zone F -->
-  <rect x="696.5" y="154" width="235" height="352" rx="8.1" fill="#ffffff" stroke="#dbe3ee"/>
-  <text x="814" y="184" font-size="15.5" font-weight="700" fill="#0f172a" text-anchor="middle">ru-central1-f</text>
-  <rect x="708.5" y="196" width="211" height="92" rx="6.48" fill="#f8fafc" stroke="#94a3b8"/>
-  <text x="814" y="222" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">поды варианта:</text>
-  <text x="814" y="244" font-size="13" fill="#0f172a" text-anchor="middle">данные, Sentinel</text>
-  <text x="814" y="268" font-size="12" fill="#64748b" text-anchor="middle">не затронуты</text>
-  <text x="814" y="286" font-size="12" fill="#64748b" text-anchor="middle">правилами зоны A</text>
-  <rect x="708.5" y="300" width="211" height="74" rx="6.48" fill="#fffbeb" stroke="#f59e0b"/>
-  <text x="814" y="326" font-size="13.5" font-weight="700" fill="#92400e" text-anchor="middle">под-проба с redis-cli</text>
-  <text x="814" y="350" font-size="12" fill="#64748b" text-anchor="middle">пишет и читает</text>
-  <text x="814" y="366" font-size="12" fill="#64748b" text-anchor="middle">на своей стороне</text>
-  <text x="814" y="406" font-size="12.5" fill="#475569" text-anchor="middle">по умолчанию режется</text>
-  <text x="814" y="424" font-size="12.5" fill="#475569" text-anchor="middle">зона текущего мастера</text>
-  <text x="814" y="442" font-size="12.5" fill="#475569" text-anchor="middle">или зона с большинством</text>
-  <text x="814" y="460" font-size="12.5" fill="#475569" text-anchor="middle">мастеров шардов;</text>
-  <text x="814" y="478" font-size="12.5" fill="#475569" text-anchor="middle">E2E_NETWORK_ZONE — явно</text>
+  <!-- Zone F (bottom right) -->
+  <rect x="654.5" y="430" width="235" height="224" rx="8.1" fill="#ffffff" stroke="#dbe3ee"/>
+  <text x="772" y="458" font-size="15.5" font-weight="700" fill="#0f172a" text-anchor="middle">ru-central1-f</text>
+  <rect x="666.5" y="468" width="211" height="88" rx="6.48" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="772" y="490" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">поды с данными</text>
+  <text x="772" y="510" font-size="13" fill="#0f172a" text-anchor="middle">и Sentinel</text>
+  <text x="772" y="529" font-size="12" fill="#64748b" text-anchor="middle">не затронуты</text>
+  <text x="772" y="544" font-size="12" fill="#64748b" text-anchor="middle">правилами зоны A</text>
+  <text x="772" y="580" font-size="12.5" fill="#475569" text-anchor="middle">по умолчанию режется</text>
+  <text x="772" y="595" font-size="12.5" fill="#475569" text-anchor="middle">зона текущего мастера</text>
+  <text x="772" y="610" font-size="12.5" fill="#475569" text-anchor="middle">или зона с большинством</text>
+  <text x="772" y="625" font-size="12.5" fill="#475569" text-anchor="middle">мастеров шардов;</text>
+  <text x="772" y="640" font-size="12.5" fill="#475569" text-anchor="middle">E2E_NETWORK_ZONE — явно</text>
 </svg>
