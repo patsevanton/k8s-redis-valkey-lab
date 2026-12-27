@@ -17,7 +17,7 @@ spec:
   shards: 3
   replicasPerShard: 1
   workloadType: StatefulSet
-  image: docker.io/valkey/valkey:9.2.2
+  image: docker.io/valkey/valkey:9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
 
   persistence:
     # 40 ГиБ — два блока размещения network-ssd, как у Helm-вариантов.

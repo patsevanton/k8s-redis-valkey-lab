@@ -111,6 +111,11 @@ class Report:
         self._dns_cells.append(cell)
         return len(self._dns_cells) - 1
 
+    def mark_dns_cell(self, cell: int, *, valid: bool) -> None:
+        """Обновить действительность ячейки после проверки тракта DNS."""
+
+        self._dns_cells[cell]["valid"] = valid
+
     def record_dns(
         self,
         cell: int,

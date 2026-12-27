@@ -38,6 +38,7 @@ import pytest
 from lab.cluster import Kube
 from lab.dns import (
     KUBE_SYSTEM,
+    NODELOCAL_DNS_IP,
     CommandProbe,
     CoreDns,
     DirectDnsTarget,
@@ -45,14 +46,18 @@ from lab.dns import (
     EndpointsWatch,
     NodeLocalDns,
     NodeWatch,
+    PodDnsConfig,
     ProbeAttempt,
     ProbeCall,
     ProbeSample,
     ProbeStage,
     QuorumWatch,
+    WorkloadDnsConfig,
     first_change,
     last_answer_and_first_timeout,
     outage_window,
+    resolv_conf_nameservers,
+    resolv_conf_options,
     select_stop_node,
 )
 from lab.models import LabError
@@ -468,8 +473,281 @@ def _resolv_conf(variant: Variant, targets: Mapping[str, SentinelTarget], pods: 
         except Exception as exc:  # noqa: BLE001 — снимок не должен ронять замер
             result[pod] = {"ok": False, "error": _error_text(exc)}
         else:
-            result[pod] = {"ok": True, "content": content}
+            result[pod] = {
+                "ok": True,
+                "content": content,
+                "nameservers": list(resolv_conf_nameservers(content)),
+                "options": resolv_conf_options(content),
+            }
     return result
+
+
+def _can_i(kube: Kube, *args: str) -> bool:
+    """`kubectl auth can-i ...`: «no» приходит ненулевым кодом, это не ошибка."""
+
+    try:
+        output = kube.run(
+            kube.base("kube-system") + ["auth", "can-i", *args],
+            timeout=30,
+        )
+    except LabError:
+        return False
+    return output.strip().lower().startswith("yes")
+
+
+def _cilium_inventory(kube: Kube) -> dict:
+    """Версия и конфигурация Cilium в Managed K8s (только чтение)."""
+
+    result: dict = {}
+    try:
+        daemonset = kube.get_object("daemonset", "cilium", namespace=KUBE_SYSTEM)
+        containers = (
+            (daemonset.get("spec") or {}).get("template", {}).get("spec", {}).get("containers")
+            or []
+        )
+        result["cilium_images"] = {
+            str(item.get("name")): item.get("image") for item in containers
+        }
+    except Exception as exc:  # noqa: BLE001
+        result["cilium_images_error"] = _error_text(exc)
+    for kind, name in (("deployment", "cilium-operator"), ("deployment", "hubble-relay")):
+        try:
+            item = kube.get_object(kind, name, namespace=KUBE_SYSTEM)
+            containers = (
+                (item.get("spec") or {}).get("template", {}).get("spec", {}).get("containers")
+                or []
+            )
+            result[f"{name}_images"] = {
+                str(container.get("name")): container.get("image") for container in containers
+            }
+        except Exception as exc:  # noqa: BLE001 — релея может не быть
+            result[f"{name}_error"] = _error_text(exc)
+    try:
+        configmap = kube.get_object("configmap", "cilium-config", namespace=KUBE_SYSTEM)
+        data = configmap.get("data") or {}
+        result["cilium_config"] = {
+            key: data.get(key)
+            for key in (
+                "kube-proxy-replacement",
+                "routing-mode",
+                "tunnel-protocol",
+                "enable-bpf-masquerade",
+            )
+            if key in data
+        }
+        result["cilium_config_labels"] = dict(
+            (configmap.get("metadata") or {}).get("labels") or {}
+        )
+    except Exception as exc:  # noqa: BLE001
+        result["cilium_config_error"] = _error_text(exc)
+    result["kube_proxy_daemonset"] = kube.object_exists(
+        "daemonset", "kube-proxy", namespace=KUBE_SYSTEM
+    )
+    result["ciliumnodeconfig_crd"] = kube.object_exists(
+        "crd", "ciliumnodeconfigs.cilium.io", namespace=""
+    )
+    result["ciliumlocalredirectpolicy_crd"] = kube.object_exists(
+        "crd", "ciliumlocalredirectpolicies.cilium.io", namespace=""
+    )
+    result["can_i"] = {
+        "patch_cilium_config": _can_i(kube, "patch", "configmap/cilium-config"),
+        "create_ciliumnodeconfig": _can_i(
+            kube, "create", "ciliumnodeconfigs.cilium.io"
+        ),
+        "create_ciliumlocalredirectpolicy": _can_i(
+            kube, "create", "ciliumlocalredirectpolicies.cilium.io"
+        ),
+    }
+    try:
+        policies = kube.list_objects(
+            "ciliumlocalredirectpolicies", namespace=KUBE_SYSTEM
+        )
+        result["ciliumlocalredirectpolicies"] = [
+            {
+                "name": (item.get("metadata") or {}).get("name"),
+                "spec": item.get("spec"),
+            }
+            for item in policies
+        ]
+    except Exception as exc:  # noqa: BLE001 — CRD может отсутствовать
+        result["ciliumlocalredirectpolicies_error"] = _error_text(exc)
+    attempts: list[dict] = []
+    for binary in ("cilium-dbg", "cilium"):
+        args = kube.base(KUBE_SYSTEM) + [
+            "exec",
+            "ds/cilium",
+            "-c",
+            "cilium-agent",
+            "--",
+            binary,
+            "config",
+            "get",
+            "kube-proxy-replacement",
+        ]
+        try:
+            output = kube.run(args, timeout=30)
+        except Exception as exc:  # noqa: BLE001
+            attempts.append({"binary": binary, "ok": False, "error": _error_text(exc)})
+            continue
+        result["cilium_dbg_kube_proxy_replacement"] = {
+            "binary": binary,
+            "ok": True,
+            "output": output.strip(),
+            "attempts": attempts,
+        }
+        attempts = []
+        try:
+            status = kube.run(
+                kube.base(KUBE_SYSTEM)
+                + [
+                    "exec",
+                    "ds/cilium",
+                    "-c",
+                    "cilium-agent",
+                    "--",
+                    binary,
+                    "status",
+                    "--verbose",
+                ],
+                timeout=60,
+            )
+            result["cilium_status_lines"] = [
+                line
+                for line in status.splitlines()
+                if any(
+                    key in line
+                    for key in (
+                        "KubeProxyReplacement",
+                        "Cilium:",
+                        "Routing:",
+                        "Tunnel:",
+                        "NodeMonitor",
+                    )
+                )
+            ]
+        except Exception as exc:  # noqa: BLE001
+            result["cilium_status_error"] = _error_text(exc)
+        break
+    if attempts:
+        result["cilium_dbg_error"] = attempts
+    return result
+
+
+def _probe_dns_path(
+    variant: Variant,
+    target: SentinelTarget,
+    coredns: CoreDns,
+    node_local: NodeLocalDns,
+    *,
+    node_local_dns: bool,
+) -> dict:
+    """Активный DNS-запрос из пробного пода и прирост счётчиков кэша.
+
+    В ячейке `redis-cloudpirates` Sentinel отдаёт IP мастера, поэтому проба
+    окна не делает DNS-запросов. Чтобы подтвердить тракт, из того же пода и
+    контейнера один раз выполняется `getent hosts`, а до и после снимаются
+    счётчики NodeLocal и CoreDNS.
+    """
+
+    coredns_before = coredns.metrics_by_pod()
+    nodelocal_before = node_local.metrics_by_pod() if node_local_dns else {}
+    command = ["getent", "hosts", "kubernetes.default.svc.cluster.local"]
+    result: dict = {
+        "pod": target.pod,
+        "container": target.container,
+        "command": " ".join(command),
+        "ok": False,
+    }
+    try:
+        output = variant.kube.exec(
+            target.pod,
+            command,
+            container=target.container,
+            timeout=PROBE_TIMEOUT_S,
+        )
+    except Exception as exc:  # noqa: BLE001 — снимок не должен ронять замер
+        result["error"] = _error_text(exc)
+    else:
+        result["ok"] = True
+        result["output"] = output.strip()
+    coredns_after = coredns.metrics_by_pod()
+    nodelocal_after = node_local.metrics_by_pod() if node_local_dns else {}
+    result["coredns_cache_requests"] = _metric_delta(
+        coredns_before, coredns_after, "coredns_cache_requests_total"
+    )
+    result["node_local_requests"] = (
+        _metric_delta(nodelocal_before, nodelocal_after, "requests_total")
+        if node_local_dns
+        else None
+    )
+    return result
+
+
+def _dns_path(
+    resolv_conf: Mapping[str, Mapping[str, dict]],
+    dns_probe: Mapping[str, Mapping],
+    *,
+    node_local_dns: bool,
+) -> dict:
+    """Подтвердить перехват DNS: resolv.conf подов и счётчики кэша.
+
+    Ячейка с NodeLocal действительна, только если у всех пробных подов
+    `nameserver 169.254.20.10`, активный запрос прошёл через NodeLocal и
+    CoreDNS. Без NodeLocal nameserver-а NodeLocal в resolv.conf быть не должно,
+    а запрос обязан дойти до CoreDNS.
+    """
+
+    pods: dict[str, dict[str, dict]] = {}
+    all_resolv_ok = bool(resolv_conf)
+    for variant_name, entries in resolv_conf.items():
+        variant_pods: dict[str, dict] = {}
+        for pod, entry in (entries or {}).items():
+            nameservers = list(entry.get("nameservers") or [])
+            ok = bool(entry.get("ok")) and bool(nameservers)
+            if node_local_dns:
+                matches = nameservers == [NODELOCAL_DNS_IP]
+            else:
+                matches = ok and NODELOCAL_DNS_IP not in nameservers
+            if not ok or not matches:
+                all_resolv_ok = False
+            variant_pods[pod] = {
+                "ok": ok,
+                "nameservers": nameservers,
+                "uses_node_local": NODELOCAL_DNS_IP in nameservers,
+                "matches": matches,
+            }
+        pods[variant_name] = variant_pods
+        if not variant_pods:
+            all_resolv_ok = False
+
+    probe_results: dict[str, dict] = {}
+    probes_ok = bool(dns_probe)
+    for variant_name, probe in dns_probe.items():
+        coredns_requests = probe.get("coredns_cache_requests")
+        nodelocal_requests = probe.get("node_local_requests")
+        coredns_ok = coredns_requests is not None and coredns_requests > 0
+        nodelocal_ok = (
+            nodelocal_requests is not None and nodelocal_requests > 0
+            if node_local_dns
+            else True
+        )
+        ok = bool(probe.get("ok")) and coredns_ok and nodelocal_ok
+        if not ok:
+            probes_ok = False
+        probe_results[variant_name] = {
+            **probe,
+            "coredns_ok": coredns_ok,
+            "node_local_ok": nodelocal_ok,
+            "ok": ok,
+        }
+    return {
+        "path": "nodelocal" if node_local_dns else "coredns",
+        "probe_pods": pods,
+        "probes": probe_results,
+        "resolv_matches": all_resolv_ok,
+        "probes_match": probes_ok,
+        "path_valid": all_resolv_ok and probes_ok,
+    }
 
 
 def _cilium_snapshot(kube: Kube, needles: list[str]) -> dict:
@@ -735,7 +1013,13 @@ def _run_cell(
     # перечитывает `resolv.conf` при старте. В ячейке «без NodeLocal» при
     # исходном «без NodeLocal» менять нечего, и лишний рестарт всех подов
     # только добавляет риск раскола Sentinel.
-    restart_needed = node_local_before != node_local_dns
+    restart_needed = False
+    dns_controllers: dict[str, PodDnsConfig] = {}
+    dns_backups: dict[str, list[WorkloadDnsConfig]] = {}
+    dns_changed = False
+    dns_probe: dict[str, dict] = {}
+    dns_path: dict = {}
+    cilium_inventory: dict = {}
     # Автоскейлер DNS считает реплики по числу узлов и на время ячейки
     # отключается: иначе он возвращает свои две реплики поверх трёх, которые
     # ставит матрица, и часть ячеек меряет не то состояние.
@@ -779,6 +1063,28 @@ def _run_cell(
         cell_result["repeat"] = repeat
     try:
         cleanup["before"] = cleanup_stale_pods(kube)
+        cluster = node_local._cluster_domain()
+        for variant in variants:
+            controller = PodDnsConfig(
+                kube,
+                namespace=variant.namespace,
+                selector=variant.spec.pod_selector,
+                cluster=cluster,
+            )
+            dns_controllers[variant.name] = controller
+            dns_backups[variant.name] = controller.capture()
+        for variant in variants:
+            controller = dns_controllers[variant.name]
+            backups = dns_backups[variant.name]
+            # С NodeLocal поды принудительно смотрят на 169.254.20.10: в
+            # Cilium strict сервис kube-dns DNAT-ится мимо NodeLocal. Без
+            # NodeLocal возвращается исходный dnsPolicy/dnsConfig шаблона.
+            if node_local_dns:
+                if controller.force(backups):
+                    dns_changed = True
+            elif controller.restore(backups):
+                dns_changed = True
+        restart_needed = node_local_before != node_local_dns or dns_changed
         if autoscaler_replicas:
             coredns.set_autoscaler_replicas(0)
             coredns.wait_autoscaler_stopped()
@@ -832,8 +1138,24 @@ def _run_cell(
                 "states": _sentinel_snapshot(variant, targets, pods),
             }
 
+        for variant in variants:
+            pods = probe_pods.get(variant.name) or []
+            if not pods:
+                continue
+            targets = variant_targets[variant.name]
+            dns_probe[variant.name] = _probe_dns_path(
+                variant,
+                targets[pods[0]],
+                coredns,
+                node_local,
+                node_local_dns=node_local_dns,
+            )
+        dns_path = _dns_path(resolv_conf, dns_probe, node_local_dns=node_local_dns)
+        valid = valid and bool(dns_path.get("path_valid"))
+
         cilium_needles = ["10.96.0.2", *[pod.ip for pod in coredns.pods() if pod.ip]]
         cilium_before = _cilium_snapshot(kube, cilium_needles)
+        cilium_inventory = _cilium_inventory(kube)
         placement = _placement_snapshot(kube, coredns, variants, probe_pods)
         if outage == "zone" and stopped_node:
             entries = placement.get("core_dns") or []
@@ -1123,6 +1445,14 @@ def _run_cell(
         cell_result.update(
             {
                 "valid": valid,
+                "dns_changed": dns_changed,
+                "dns_config_before": {
+                    name: [backup.to_dict() for backup in backups]
+                    for name, backups in dns_backups.items()
+                },
+                "dns_probe": dns_probe,
+                "dns_path": dns_path,
+                "cilium_inventory": cilium_inventory,
                 "core_dns_replicas": state.replicas,
                 "core_dns_zones": list(state.zones),
                 "node_local_dns_before": node_local_before,
@@ -1202,9 +1532,22 @@ def _run_cell(
         )
         if autoscaler_replicas:
             coredns.set_autoscaler_replicas(autoscaler_replicas)
-        if restart_needed:
+        restored_dns = False
+        for variant in variants:
+            controller = dns_controllers.get(variant.name)
+            backups = dns_backups.get(variant.name)
+            if controller is not None and backups and controller.restore(backups):
+                restored_dns = True
+        try:
+            if restart_needed or restored_dns:
+                for variant in variants:
+                    _restart_data_pods(variant)
+        finally:
             for variant in variants:
-                _restart_data_pods(variant)
+                controller = dns_controllers.get(variant.name)
+                backups = dns_backups.get(variant.name)
+                if controller is not None and backups:
+                    controller.restore_update_strategy(backups)
     cell_result["cleanup"] = cleanup
     return cell_result
 

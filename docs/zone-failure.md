@@ -6,6 +6,12 @@
 
 Все четыре варианта поставлены по командам из README, без ручных правок.
 
+**Отличия значений Sentinel-чартов.** Сравниваются дефолты чартов с явными правками стенда, а не выровненные между чартами настройки:
+
+- `dnsConfig` (`ndots: 2`, `timeout: 1`, `attempts: 2`) задан только в `helm/redis-cloudpirates/values.yaml`. У `helm/valkey-official/values.yaml` его нет — остаются опции резолвера кластера по умолчанию. У groundhog2k 2.5.6 такого значения нет, в FQDN-прогоне его задают патчем StatefulSet.
+- `downAfterMilliseconds: 5000` и `failoverTimeout: 60000` заданы явно в обоих Redis-чартах (`sentinel` у CloudPirates, `haMode` у groundhog2k), а в `helm/valkey-official/values.yaml` не переопределены — действуют значения чарта по умолчанию.
+- `redis_exporter`: у CloudPirates тег `v1.100.0-alpine@sha256:a6fbd5a676ba44e02261aec7796a8e3a8ac53868204133cbaf6d475bac73be77`, у остальных трёх — `v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9`. Это одна версия exporter в разных сборках; на движок Redis/Valkey она не влияет.
+
 **Раскладка и память.** 18 подов разложились 6/6/6 по зонам, все `Running`, рестартов при установке нет.
 
 **Функциональность.** `SET`/`GET`/`TTL`/`HSET`/`XADD` работают на всех четырёх вариантах, реплики читают запись мастера (`role:slave`, `master_link_status:up`), `MODULE LIST` отдаёт `vectorset` у Redis и `lua` у Valkey, `SENTINEL ckquorum` — 3 из 3 у всех Sentinel-вариантов, у valkey-operator `cluster_state:ok` и 16384 слота, у данных и Sentinel PDB с `maxUnavailable: 1`, у самого оператора — `minAvailable: 1`, а настоящий `kubectl drain` (сценарий `test_drain`) разбирает узел в пределах бюджета — результат в разделе «Плановое обслуживание: drain узла».

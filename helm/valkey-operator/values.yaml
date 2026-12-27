@@ -23,7 +23,7 @@ podDisruptionBudget:
 manager:
   # Образы по умолчанию для ValkeyCluster без spec.image.
   defaultImages:
-    valkey: docker.io/valkey/valkey:9.2.2
+    valkey: docker.io/valkey/valkey:9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
     exporter: docker.io/oliver006/redis_exporter:v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9
 
 resources:
