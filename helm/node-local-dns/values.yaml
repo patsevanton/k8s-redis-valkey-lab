@@ -1,4 +1,4 @@
-# NodeLocal DNSCache 2.1.0 с CiliumLocalRedirectPolicy.
+# Helm-чарт lablabs/node-local-dns 2.1.0 (NodeLocal DNSCache 1.23.0) с CiliumLocalRedirectPolicy.
 #
 # LRP перехватывает трафик подов к ClusterIP сервиса kube-dns и направляет
 # его в под NodeLocal на том же узле, поэтому `/etc/resolv.conf` подов
@@ -12,8 +12,12 @@ image:
     upstreamSvc: kube-dns-upstream
 
 # В дефолте чарта readinessProbe: null; шаблон рендерит его через toYaml, и
-# строгая схема DaemonSet такой null не принимает. Пустой объект валиден.
-readinessProbe: {}
+# строгая схема DaemonSet такой null не принимает.
+readinessProbe:
+  httpGet:
+    path: /health
+    port: 8080
+  timeoutSeconds: 5
 
 config:
   # Тот же адрес, что у ClusterIP сервиса kube-dns: LRP с redirectType
@@ -48,7 +52,7 @@ config:
             size: 9984
             ttl: 30
           prefetch: {}
-          server_stale: false
+          serve_stale: false
         forward:
           parameters: __PILLAR__UPSTREAM__SERVERS__
           force_tcp: false
@@ -74,7 +78,7 @@ config:
             size: 9984
             ttl: 30
           prefetch: {}
-          server_stale: false
+          serve_stale: false
         forward:
           parameters: __PILLAR__CLUSTER__DNS__
           force_tcp: false

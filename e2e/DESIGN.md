@@ -160,7 +160,7 @@ class Variant(Protocol):
 |---|---|
 | `outage` | `dns` — погасить поды CoreDNS на `E2E_DNS_OUTAGE_S` (по умолчанию 180 с), узлы и данные живы; `zone` — остановить узел с репликой CoreDNS через `yc compute instance stop` |
 
-NodeLocal DNSCache 2.1.0 установлен в `kube-system` постоянно Helm-чартом `helm/node-local-dns/values.yaml` с `config.cilium`; матрица его не ставит и не выключает. CiliumLocalRedirectPolicy `node-local-dns` перехватывает трафик подов к ClusterIP `kube-dns` (`10.96.0.2:53`) и направляет его в под NodeLocal на том же узле, поэтому `resolv.conf` подов остаётся штатным (`nameserver 10.96.0.2`). Имена `cluster.local` NodeLocal пересылает в сервис `kube-dns-upstream` с подами CoreDNS, остальные — на upstream-серверы узла.
+NodeLocal DNSCache 1.23.0 установлен в `kube-system` постоянно Helm-чартом `lablabs/node-local-dns` 2.1.0 (`helm/node-local-dns/values.yaml`) с `config.cilium`; матрица его не ставит и не выключает. CiliumLocalRedirectPolicy `node-local-dns` перехватывает трафик подов к ClusterIP `kube-dns` (`10.96.0.2:53`) и направляет его в под NodeLocal на том же узле, поэтому `resolv.conf` подов остаётся штатным (`nameserver 10.96.0.2`). Имена `cluster.local` NodeLocal пересылает в сервис `kube-dns-upstream` с подами CoreDNS, остальные — на upstream-серверы узла.
 
 Число реплик CoreDNS задаёт `E2E_DNS_COREDNS_REPLICAS` (по умолчанию 3); patch `topologySpreadConstraints`/`nodeSelector` не делается.
 

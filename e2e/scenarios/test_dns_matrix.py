@@ -975,6 +975,29 @@ def _run_cell(
         names = ", ".join(DNS_MATRIX_VARIANTS)
         raise LabError(f"в namespace нет подов вариантов {names}: мерить нечего")
 
+    if not node_local.installed():
+        state = coredns.state()
+        report.add_dns_cell(
+            core_dns_replicas=state.replicas,
+            core_dns_zones=list(state.zones),
+            killed_zone="",
+            killed_node=None,
+            outage=outage,
+            repeat=repeat,
+            valid=False,
+        )
+        cell_result: dict = {
+            "outage": outage,
+            "valid": False,
+            "error": "поды NodeLocal DNSCache не найдены в kube-system",
+            "core_dns_replicas": state.replicas,
+            "core_dns_zones": list(state.zones),
+            "node_local_installed": False,
+        }
+        if repeat is not None:
+            cell_result["repeat"] = repeat
+        return cell_result
+
     original_replicas = coredns.replicas()
     dns_probe: dict[str, dict] = {}
     dns_path: dict = {}
@@ -1211,7 +1234,8 @@ def _run_cell(
             start_node(stopped_node)
             _wait_node_up(kube, stopped_node)
             cleanup["after_return"] = cleanup_after_node_return(kube, stopped_node)
-            node_local.wait_ready(timeout_s=NODE_TIMEOUT_S)
+            if node_local.installed():
+                node_local.wait_ready(timeout_s=NODE_TIMEOUT_S)
 
         endpoints.stop()
         endpoint_removed_s = endpoints.removal_after(triggered, target_ips)

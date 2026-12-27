@@ -4,7 +4,7 @@
 
 ## Текущая установка: Helm-чарт с CiliumLocalRedirectPolicy
 
-В стенде NodeLocal DNSCache 2.1.0 ставится в `kube-system` постоянно Helm-чартом [lablabs/node-local-dns](https://github.com/lablabs/k8s-nodelocaldns-helm) с values [helm/node-local-dns/values.yaml](../helm/node-local-dns/values.yaml). Команда установки — в [docs/stand.md](stand.md#nodelocal-dnscache). В Cilium-режиме чарт:
+В стенде NodeLocal DNSCache 1.23.0 ставится в `kube-system` постоянно Helm-чартом [lablabs/node-local-dns 2.1.0](https://github.com/lablabs/k8s-nodelocaldns-helm) (исторические замеры ниже шли на 1.26.4) с values [helm/node-local-dns/values.yaml](../helm/node-local-dns/values.yaml). Команда установки — в [docs/stand.md](stand.md#nodelocal-dnscache). В Cilium-режиме чарт:
 
 - включает `config.cilium` и `config.localDnsIp: 10.96.0.2` — тот же адрес, что у ClusterIP сервиса `kube-dns`;
 - создаёт `CiliumLocalRedirectPolicy` `node-local-dns`: она перехватывает трафик подов к `10.96.0.2:53` (UDP и TCP) и направляет его в под NodeLocal на том же узле по меткам `app.kubernetes.io/name=node-local-dns` и `app.kubernetes.io/instance=node-local-dns`;

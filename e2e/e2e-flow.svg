@@ -71,7 +71,7 @@
   <text x="358.25" y="392" font-size="13" fill="#78350f">CoreDNS scale 0 на 180 с и</text>
   <text x="358.25" y="412" font-size="13" fill="#78350f">остановка узла с репликой</text>
   <text x="358.25" y="432" font-size="13" fill="#78350f">CoreDNS; постоянный NodeLocal</text>
-  <text x="358.25" y="452" font-size="13" fill="#78350f">DNSCache 2.1.0 через LRP,</text>
+  <text x="358.25" y="452" font-size="13" fill="#78350f">DNSCache 1.23.0 (чарт 2.1.0),</text>
   <text x="358.25" y="472" font-size="13" fill="#78350f">повторы zone (E2E_DNS_REPEATS)</text>
   <text x="358.25" y="496" font-size="12" fill="#92400e">E2E_DNS_MATRIX=1 и</text>
   <text x="358.25" y="511" font-size="12" fill="#92400e">E2E_ALLOW_DESTRUCTIVE=1</text>
