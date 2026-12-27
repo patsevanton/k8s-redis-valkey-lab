@@ -1,6 +1,8 @@
 # Chaos Mesh 2.8.10 для сетевых экспериментов на стенде (issue #152).
 #
-# Установка:
+# Установка (namespace стенда должен существовать до helm upgrade: чарт
+# создаёт в нём RoleBinding для target namespace):
+#   kubectl create namespace redis-valkey-lab --dry-run=client -o yaml | kubectl apply -f -
 #   helm repo add chaos-mesh https://charts.chaos-mesh.org
 #   helm repo update chaos-mesh
 #   helm upgrade --install chaos-mesh chaos-mesh/chaos-mesh \

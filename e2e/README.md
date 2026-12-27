@@ -281,8 +281,9 @@ Drain перечисляет поды всех namespace (`kubectl get pods -A`)
   чарт создаёт `CiliumLocalRedirectPolicy` `node-local-dns`: трафик подов к
   ClusterIP `kube-dns` (`10.96.0.2:53`) перехватывается и направляется в под
   NodeLocal на том же узле, поэтому `resolv.conf` подов остаётся штатным
-  (`nameserver 10.96.0.2`). Имена `cluster.local` NodeLocal пересылает в
-  созданный чартом сервис `kube-dns-upstream` с подами CoreDNS, остальные — на
+  (`nameserver 10.96.0.2`). Имена `cluster.local` и обратные зоны
+  `in-addr.arpa`, `ip6.arpa` NodeLocal пересылает в созданный чартом сервис
+  `kube-dns-upstream` с подами CoreDNS, остальные — на
   upstream-серверы узла. Перед ячейкой ждётся готовность подов NodeLocal на
   всех узлах кластера: число подов берётся из `status.desiredNumberScheduled`
   DaemonSet `node-local-dns` (запасной вариант — число узлов), а набор узлов

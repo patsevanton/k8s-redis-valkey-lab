@@ -15,7 +15,7 @@ kubectl get nodes -o wide
 
 ## NodeLocal DNSCache
 
-В стенде постоянно установлен NodeLocal DNSCache 1.23.0 из Helm-чарта [lablabs/node-local-dns 2.1.0](https://github.com/lablabs/k8s-nodelocaldns-helm) с `config.cilium`: [CiliumLocalRedirectPolicy](https://docs.cilium.io/en/stable/network/kubernetes/local-redirect-policy/) `node-local-dns` перехватывает трафик подов к ClusterIP сервиса `kube-dns` (`10.96.0.2`) и направляет его в под NodeLocal на том же узле, а `resolv.conf` подов остаётся штатным. Чарт создаёт в `kube-system` DaemonSet, ConfigMap, ServiceAccount, LRP и сервис `kube-dns-upstream` для пересылки имён `cluster.local` в CoreDNS. Values — [helm/node-local-dns/values.yaml](../helm/node-local-dns/values.yaml).
+В стенде постоянно установлен NodeLocal DNSCache 1.23.0 из Helm-чарта [lablabs/node-local-dns 2.1.0](https://github.com/lablabs/k8s-nodelocaldns-helm) с `config.cilium`: [CiliumLocalRedirectPolicy](https://docs.cilium.io/en/stable/network/kubernetes/local-redirect-policy/) `node-local-dns` перехватывает трафик подов к ClusterIP сервиса `kube-dns` (`10.96.0.2`) и направляет его в под NodeLocal на том же узле, а `resolv.conf` подов остаётся штатным. Чарт создаёт в `kube-system` DaemonSet, ConfigMap, ServiceAccount, LRP и сервис `kube-dns-upstream` для пересылки имён `cluster.local` и обратных зон `in-addr.arpa`, `ip6.arpa` в CoreDNS. Values — [helm/node-local-dns/values.yaml](../helm/node-local-dns/values.yaml).
 
 ```bash
 helm repo add lablabs https://lablabs.github.io/k8s-nodelocaldns-helm/

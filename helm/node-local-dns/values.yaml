@@ -85,3 +85,56 @@ config:
         prometheus: true
         health:
           port: 8080
+    # Обратные зоны тоже уходят в CoreDNS, а не на upstream узла: CoreDNS
+    # отвечает PTR для подов (`pods insecure`) и сервисов и передаёт внешние
+    # адреса дальше по `fallthrough`. Без этого `getent hosts <ip>` из пода не
+    # находит имя пода: init groundhog2k проверяет так адрес мастера и иначе
+    # не поднимает реплики.
+    in-addr.arpa:53:
+      plugins:
+        errors: true
+        reload: true
+        debug: false
+        log:
+          format: combined
+          classes: all
+        cache:
+          parameters: 30
+          denial:
+            size: 9984
+            ttl: 5
+          success:
+            size: 9984
+            ttl: 30
+          prefetch: {}
+          serve_stale: false
+        forward:
+          parameters: __PILLAR__CLUSTER__DNS__
+          force_tcp: false
+        prometheus: true
+        health:
+          port: 8080
+    ip6.arpa:53:
+      plugins:
+        errors: true
+        reload: true
+        debug: false
+        log:
+          format: combined
+          classes: all
+        cache:
+          parameters: 30
+          denial:
+            size: 9984
+            ttl: 5
+          success:
+            size: 9984
+            ttl: 30
+          prefetch: {}
+          serve_stale: false
+        forward:
+          parameters: __PILLAR__CLUSTER__DNS__
+          force_tcp: false
+        prometheus: true
+        health:
+          port: 8080

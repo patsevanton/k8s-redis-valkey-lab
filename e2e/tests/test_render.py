@@ -119,6 +119,14 @@ def test_nodelocal_dns_renders_cilium_lrp_and_upstream(renders: dict[str, str]) 
     assert "bind 0.0.0.0" in corefile
     assert "forward . __PILLAR__CLUSTER__DNS__" in corefile
     assert "forward . __PILLAR__UPSTREAM__SERVERS__" in corefile
+    # Обратные зоны для PTR подов и сервисов идут в CoreDNS, а не на upstream
+    # узла: иначе `getent hosts <ip>` не находит имя пода.
+    for zone in ("in-addr.arpa", "ip6.arpa"):
+        assert re.search(
+            rf"{re.escape(zone)}:53 \{{.*?forward \. __PILLAR__CLUSTER__DNS__",
+            corefile,
+            re.DOTALL,
+        ), f"{zone} должна пересылаться в CoreDNS"
     # Шаблон чарта печатает `ttl` с окружающими пробелами, поэтому в
     # Corefile между числами оказывается больше одного пробела.
     assert re.search(r"success\s+9984\s+30\b", corefile)
