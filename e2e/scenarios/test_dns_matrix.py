@@ -142,7 +142,12 @@ def _restart_data_pods(variant: Variant) -> None:
         pod.name for pod in variant.sentinel_pods()
     }
     for name in sorted(names):
-        variant.restart_pod(name)
+        # Ждём, пока старый под исчезнет из API, а затем готовности варианта:
+        # `restart_pod` удаляет под без ожидания, и старый Terminating-под
+        # ещё числится Ready, из-за чего `wait_ready` возвращается сразу,
+        # а следующие шаги видят поды без новых `resolv.conf` или пустой
+        # список подов Sentinel.
+        variant.kube.delete_pod(name, wait=True, grace=0)
         # Ждём вариант после каждого пода: одновременный рестарт всех Sentinel
         # оставляет их с разными мастерами, и `master_agreement` не сходится
         # за 300 с.
@@ -1521,7 +1526,6 @@ def _run_cell(
             _wait_node_up(kube, stopped_node)
         if stopped_node and "after_return" not in cleanup:
             cleanup["after_return"] = cleanup_after_node_return(kube, stopped_node)
-        node_local.set_enabled(node_local_before)
         coredns.set_replicas(original_replicas)
         # После возврата остановленного узла его Cilium agent и поды
         # поднимаются дольше 120 с; ждём CoreDNS с тем же запасом, что и
@@ -1538,6 +1542,11 @@ def _run_cell(
             backups = dns_backups.get(variant.name)
             if controller is not None and backups and controller.restore(backups):
                 restored_dns = True
+        # Сначала пересоздаём поды с восстановленным `dnsPolicy`, и только
+        # потом гасим NodeLocal DNSCache: старые поды ещё смотрят на
+        # `169.254.20.10`, и без NodeLocal их Sentinel зависает на
+        # разрешении имён, `wait_ready` не сходится по кворуму, а
+        # оставшиеся поды сохраняют старый `resolv.conf` в следующей ячейке.
         try:
             if restart_needed or restored_dns:
                 for variant in variants:
@@ -1548,6 +1557,7 @@ def _run_cell(
                 backups = dns_backups.get(variant.name)
                 if controller is not None and backups:
                     controller.restore_update_strategy(backups)
+            node_local.set_enabled(node_local_before)
     cell_result["cleanup"] = cleanup
     return cell_result
 
