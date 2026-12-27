@@ -36,6 +36,7 @@ from lab.report import Report
 from scenarios.test_dns_matrix import (
     DNS_MATRIX_VARIANTS,
     _ask,
+    _cilium_inventory,
     _dns_path,
     _matrix_variants,
     _metric_delta,
@@ -510,6 +511,128 @@ class FakeNodeLocalMetricsKube:
     ) -> str:
         assert port == 9253 and namespace == "kube-system"
         return self.metrics[pod]
+
+
+class FakeNodeLocalWaitKube:
+    def __init__(
+        self,
+        *,
+        nodes: int = 6,
+        desired: int | None = None,
+        pod_nodes: list[str] | None = None,
+    ) -> None:
+        self.nodes = nodes
+        self.desired = desired
+        self.pod_nodes = pod_nodes
+        self.calls: list[tuple[str, int | None, str | None]] = []
+
+    def node_zones(self) -> dict[str, str]:
+        return {f"node-{i}": f"zone-{i % 3}" for i in range(self.nodes)}
+
+    def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
+        assert kind == "daemonset" and name == "node-local-dns" and namespace == "kube-system"
+        if self.desired is None:
+            raise LabError("daemonset not found")
+        return {"status": {"desiredNumberScheduled": self.desired}}
+
+    def wait_pods_ready(self, selector: str, *, timeout_s: float, expected=None, namespace=None):
+        self.calls.append((selector, expected, namespace))
+        nodes = self.pod_nodes or [f"node-{i}" for i in range(self.nodes)]
+        return [
+            Pod(
+                name=f"node-local-dns-{node}",
+                ip=f"10.0.0.{i}",
+                node=node,
+                phase="Running",
+                ready=True,
+            )
+            for i, node in enumerate(nodes)
+        ]
+
+
+def test_nodelocal_wait_ready_expects_pod_on_every_node() -> None:
+    """LRP направляет запрос в под на узле, поэтому под нужен на каждом узле."""
+
+    from lab.dns import NODELOCAL_SELECTOR
+
+    kube = FakeNodeLocalWaitKube(nodes=6)
+    NodeLocalDns(kube).wait_ready(timeout_s=1)
+    assert kube.calls == [(NODELOCAL_SELECTOR, 6, "kube-system")]
+
+    kube = FakeNodeLocalWaitKube(nodes=6, desired=5)
+    NodeLocalDns(kube).wait_ready(timeout_s=1)
+    assert kube.calls == [(NODELOCAL_SELECTOR, 5, "kube-system")]
+
+
+def test_nodelocal_wait_ready_rejects_missing_or_duplicate_node() -> None:
+    missing = FakeNodeLocalWaitKube(nodes=3, pod_nodes=["node-0", "node-0"])
+    with pytest.raises(LabError, match=r"нет подов на \['node-1', 'node-2'\]"):
+        NodeLocalDns(missing).wait_ready(timeout_s=1)
+
+    duplicate = FakeNodeLocalWaitKube(nodes=3, pod_nodes=["node-0", "node-1", "node-2", "node-2"])
+    with pytest.raises(LabError, match=r"дубли на \['node-2'\]"):
+        NodeLocalDns(duplicate).wait_ready(timeout_s=1)
+
+
+class FakeNodeLocalServiceKube:
+    def __init__(self, service: dict | None) -> None:
+        self.service = service
+
+    def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
+        assert kind == "service" and name == "kube-dns-upstream" and namespace == "kube-system"
+        if self.service is None:
+            raise LabError("service not found")
+        return self.service
+
+
+def test_nodelocal_upstream_cluster_ip_is_optional() -> None:
+    with_ip = FakeNodeLocalServiceKube({"spec": {"clusterIP": "10.96.27.255"}})
+    assert NodeLocalDns(with_ip).upstream_cluster_ip() == "10.96.27.255"
+    missing = FakeNodeLocalServiceKube(None)
+    assert NodeLocalDns(missing).upstream_cluster_ip() is None
+
+
+class FakeCiliumInventoryKube:
+    def base(self, namespace: str | None = None) -> list[str]:
+        return ["kubectl", "-n", namespace or ""]
+
+    def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
+        if kind == "configmap" and name == "cilium-config":
+            return {
+                "data": {
+                    "kube-proxy-replacement": "strict",
+                    "routing-mode": "tunnel",
+                    "tunnel-protocol": "vxlan",
+                    "enable-bpf-masquerade": "false",
+                    "enable-local-redirect-policy": "true",
+                },
+                "metadata": {"labels": {"addonmanager.kubernetes.io/mode": "Reconcile"}},
+            }
+        if kind == "daemonset" and name == "cilium":
+            return {"spec": {"template": {"spec": {"containers": []}}}}
+        raise LabError(f"нет {kind}/{name}")
+
+    def run(self, args, *, timeout=None) -> str:
+        if "exec" in args:
+            if "status" in args:
+                return ""
+            return "strict"
+        return "yes"
+
+    def list_objects(self, kind: str, *, namespace: str | None = None) -> list[dict]:
+        return []
+
+    def object_exists(self, kind: str, name: str, *, namespace: str | None = None) -> bool:
+        return False
+
+
+def test_cilium_inventory_records_lrp_flag() -> None:
+    """Флаг enable-local-redirect-policy виден в артефакте, если LRP не работает."""
+
+    inventory = _cilium_inventory(FakeCiliumInventoryKube())
+
+    assert inventory["cilium_config"]["enable-local-redirect-policy"] == "true"
+    assert inventory["cilium_config_labels"]["addonmanager.kubernetes.io/mode"] == "Reconcile"
 
 
 def test_nodelocal_metrics_and_ttl_are_parsed() -> None:

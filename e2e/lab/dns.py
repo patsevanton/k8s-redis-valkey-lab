@@ -30,12 +30,17 @@ COREDNS_SELECTOR = "k8s-app=kube-dns"
 NODELOCAL_SELECTOR = (
     "app.kubernetes.io/name=node-local-dns,app.kubernetes.io/instance=node-local-dns"
 )
+NODELOCAL_DAEMONSET = "node-local-dns"
 # Аддон Managed K8s, который сам считает реплики CoreDNS по числу узлов:
 # без его остановки `scale --replicas=0` откатывается за несколько секунд.
 AUTOSCALER_DEPLOYMENT = "kube-dns-autoscaler"
 # Адрес ClusterIP сервиса kube-dns: LRP чарта перехватывает трафик к нему
 # и направляет в NodeLocal DNSCache на узле, не меняя resolv.conf подов.
 KUBE_DNS_CLUSTER_IP = "10.96.0.2"
+# Сервис, созданный Helm-чартом NodeLocal в Cilium-режиме. NodeLocal
+# пересылает в него имена cluster.local, чтобы не попасть снова в LRP
+# kube-dns; его ClusterIP тоже нужен в фильтре снимка сервисов Cilium.
+KUBE_DNS_UPSTREAM_SERVICE = "kube-dns-upstream"
 NODELOCAL_METRICS_PORT = 9253
 COREDNS_METRICS_PORT = 9153
 
@@ -241,10 +246,64 @@ class NodeLocalDns:
     def installed(self) -> bool:
         return bool(self.pods())
 
+    def desired_pods(self) -> int | None:
+        """Сколько подов ожидает DaemonSet NodeLocal по status.desiredNumberScheduled."""
+
+        try:
+            daemonset = self.kube.get_object(
+                "daemonset", NODELOCAL_DAEMONSET, namespace=KUBE_SYSTEM
+            )
+        except (LabError, AttributeError):
+            return None
+        desired = (daemonset.get("status") or {}).get("desiredNumberScheduled")
+        try:
+            value = int(desired)
+        except (TypeError, ValueError):
+            return None
+        return value if value > 0 else None
+
     def wait_ready(self, *, timeout_s: float = 180) -> None:
-        self.kube.wait_pods_ready(
-            NODELOCAL_SELECTOR, timeout_s=timeout_s, namespace=KUBE_SYSTEM
+        """Дождаться Ready-пода NodeLocal на каждом узле кластера.
+
+        LRP направляет запрос в под NodeLocal на том же узле, поэтому
+        недостаточно дождаться Ready уже созданных подов DaemonSet: под мог
+        ещё не появиться на одном из узлов. Ожидаемое число подов берётся из
+        `status.desiredNumberScheduled` DaemonSet (запасной вариант — число
+        узлов), затем набор узлов подов сверяется с набором узлов кластера:
+        так ловится и пропущенный узел, и дубль пода на одном узле.
+        """
+
+        nodes = set(self.kube.node_zones())
+        expected = self.desired_pods() or len(nodes) or None
+        pods = self.kube.wait_pods_ready(
+            NODELOCAL_SELECTOR,
+            timeout_s=timeout_s,
+            expected=expected,
+            namespace=KUBE_SYSTEM,
         )
+        pod_nodes = [pod.node for pod in pods if pod.node]
+        missing = sorted(nodes - set(pod_nodes))
+        extra = sorted(set(pod_nodes) - nodes)
+        duplicates = sorted({node for node in pod_nodes if pod_nodes.count(node) > 1})
+        if missing or extra or duplicates:
+            raise LabError(
+                "NodeLocal DNSCache не на каждом узле: "
+                f"нет подов на {missing or '[]'}, "
+                f"лишние узлы {extra or '[]'}, "
+                f"дубли на {duplicates or '[]'}"
+            )
+
+    def upstream_cluster_ip(self) -> str | None:
+        """ClusterIP сервиса kube-dns-upstream или None, если сервиса нет."""
+
+        try:
+            service = self.kube.get_object(
+                "service", KUBE_DNS_UPSTREAM_SERVICE, namespace=KUBE_SYSTEM
+            )
+        except (LabError, AttributeError):
+            return None
+        ip = str((service.get("spec") or {}).get("clusterIP") or "").strip()
+        return ip or None
 
     def corefile_ttl(self) -> dict[str, int | None]:
         """TTL кэша из Corefile NodeLocal DNSCache (success и denial)."""
