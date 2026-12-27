@@ -115,6 +115,7 @@ Performance в параллельный прогон не входит: заме
 | `E2E_DRAIN_HEALTH_SETTLE_S` | `60` | сколько держать проверку здоровья, пока узел в `cordon` |
 | `E2E_ALLOW_DESTRUCTIVE` | не задана | `1` разрешает `drain`, сетевой `partition`/`degradation` и DNS-матрицу; без неё сценарии пропускаются |
 | `E2E_DNS_MATRIX` | не задана | `1` разрешает `test_dns_matrix` (долгий прогон, отдельно от ночного) |
+| `E2E_DNS_MATRIX_VARIANTS` | `redis-cloudpirates` | варианты DNS-матрицы через запятую; отдельный прогон #240 — `redis-groundhog2k` |
 | `E2E_DNS_COREDNS_REPLICAS` | `3` | сколько реплик CoreDNS ставить на время ячейки |
 | `E2E_DNS_OUTAGE_S` | `180` | сколько секунд держать CoreDNS выключенным в ячейке `dns` |
 | `E2E_DNS_PROBE_TIMEOUT_S` | `5` | таймаут одного `kubectl exec` пробы: `exec` идёт через API-сервер и занимает около секунды |
@@ -261,8 +262,10 @@ Drain перечисляет поды всех namespace (`kubectl get pods -A`)
 Меряется `redis-cloudpirates`: сколько длится окно, когда его Sentinel не может
 разрешить имя мастера. Две ячейки — отказ только CoreDNS (`dns`) и отказ узла с
 репликой CoreDNS (`zone`), каждая с NodeLocal DNSCache и без него (ячейка с
-NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_MANIFEST`). Остальные
-варианты в матрице не измеряются.
+NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_MANIFEST`). Для
+отдельного прогона (issue #240, FQDN-режим `redis-groundhog2k`) вариант
+переопределяется `E2E_DNS_MATRIX_VARIANTS`; остальные варианты в матрице по
+умолчанию не измеряются.
 
 Что важно знать при запуске:
 
