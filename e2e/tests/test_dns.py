@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import copy
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,23 +18,29 @@ import pytest
 
 from lab.dns import (
     AUTOSCALER_DEPLOYMENT,
+    NODELOCAL_DNS_IP,
     CoreDns,
     DirectDnsSample,
     EndpointSample,
     EndpointsWatch,
     NodeLocalDns,
+    PodDnsConfig,
     ProbeSample,
     ProbeStage,
     direct_probe_script,
     dns_query_packet,
     last_answer_and_first_timeout,
     parse_direct_probe_line,
+    resolv_conf_nameservers,
+    resolv_conf_options,
     select_stop_node,
 )
 from lab.models import LabError, Pod
+from lab.report import Report
 from scenarios.test_dns_matrix import (
     DNS_MATRIX_VARIANTS,
     _ask,
+    _dns_path,
     _matrix_variants,
     _metric_delta,
     _probe_pods,
@@ -741,3 +749,210 @@ def test_nodelocal_corefile_ttl() -> None:
         "ttl_s": 30,
         "denial_ttl_s": None,
     }
+
+
+def test_resolv_conf_parses_nameservers_and_options() -> None:
+    content = (
+        "search redis-valkey-lab.svc.cluster.local svc.cluster.local cluster.local\n"
+        "nameserver 169.254.20.10\n"
+        "nameserver 10.96.0.2\n"
+        "options ndots:2 timeout:1 attempts:2 edns0\n"
+    )
+
+    assert resolv_conf_nameservers(content) == ("169.254.20.10", "10.96.0.2")
+    assert resolv_conf_options(content) == {
+        "ndots": "2",
+        "timeout": "1",
+        "attempts": "2",
+        "edns0": None,
+    }
+
+
+def _merge_dict(target: dict, patch: dict) -> None:
+    for key, value in patch.items():
+        if value is None:
+            target.pop(key, None)
+        elif isinstance(value, dict):
+            child = target.get(key)
+            if not isinstance(child, dict):
+                child = {}
+                target[key] = child
+            _merge_dict(child, value)
+        else:
+            target[key] = value
+
+
+class FakePodDnsKube:
+    """StatefulSet варианта и merge-patch через `kubectl patch`."""
+
+    def __init__(self, template_spec: dict | None = None) -> None:
+        self.statefulset = {
+            "metadata": {"name": "redis-cloudpirates", "namespace": "redis-valkey-lab"},
+            "spec": {
+                "updateStrategy": {"type": "RollingUpdate"},
+                "template": {
+                    "metadata": {
+                        "labels": {"app.kubernetes.io/instance": "redis-cloudpirates"}
+                    },
+                    "spec": copy.deepcopy(template_spec or {}),
+                },
+            },
+        }
+        self.patches: list[dict] = []
+
+    def base(self, namespace: str | None = None) -> list[str]:
+        return ["kubectl", "-n", namespace or ""]
+
+    def list_objects(self, kind: str, *, namespace: str | None = None) -> list[dict]:
+        assert kind == "statefulset"
+        return [copy.deepcopy(self.statefulset)]
+
+    def get_object(self, kind: str, name: str, *, namespace: str | None = None) -> dict:
+        assert kind == "statefulset"
+        return copy.deepcopy(self.statefulset)
+
+    def run(self, args, *, timeout=None) -> str:
+        assert args[3:5] == ["patch", "statefulset"]
+        payload = json.loads(args[-1])
+        self.patches.append(payload)
+        _merge_dict(self.statefulset, payload)
+        return ""
+
+
+def test_pod_dns_config_forces_nodelocal_and_restores() -> None:
+    """ClusterFirst + nameservers не перехватывает DNS: нужен dnsPolicy None."""
+
+    kube = FakePodDnsKube(
+        {
+            "dnsPolicy": "ClusterFirst",
+            "dnsConfig": {"options": [{"name": "ndots", "value": "2"}]},
+        }
+    )
+    controller = PodDnsConfig(
+        kube,
+        namespace="redis-valkey-lab",
+        selector="app.kubernetes.io/instance=redis-cloudpirates",
+        cluster="cluster.local",
+    )
+    backups = controller.capture()
+
+    assert controller.force(backups) is True
+    spec = kube.statefulset["spec"]
+    assert spec["updateStrategy"]["type"] == "OnDelete"
+    pod_spec = spec["template"]["spec"]
+    assert pod_spec["dnsPolicy"] == "None"
+    assert pod_spec["dnsConfig"]["nameservers"] == [NODELOCAL_DNS_IP]
+    assert pod_spec["dnsConfig"]["searches"] == [
+        "redis-valkey-lab.svc.cluster.local",
+        "svc.cluster.local",
+        "cluster.local",
+    ]
+    assert pod_spec["dnsConfig"]["options"] == [{"name": "ndots", "value": "2"}]
+
+    assert controller.force(backups) is False
+    assert controller.restore(backups) is True
+    pod_spec = kube.statefulset["spec"]["template"]["spec"]
+    assert pod_spec["dnsPolicy"] == "ClusterFirst"
+    assert "nameservers" not in pod_spec["dnsConfig"]
+    assert "searches" not in pod_spec["dnsConfig"]
+    assert pod_spec["dnsConfig"]["options"] == [{"name": "ndots", "value": "2"}]
+    assert controller.restore(backups) is False
+
+    controller.restore_update_strategy(backups)
+    assert kube.statefulset["spec"]["updateStrategy"]["type"] == "RollingUpdate"
+
+
+def test_pod_dns_config_capture_fails_without_statefulset() -> None:
+    kube = FakePodDnsKube()
+    controller = PodDnsConfig(kube, namespace="other", selector="app=other")
+
+    with pytest.raises(LabError, match="нет StatefulSet"):
+        controller.capture()
+
+
+def test_dns_path_requires_nodelocal_nameserver_and_counters() -> None:
+    valid_resolv = {
+        "redis-cloudpirates": {
+            "pod-1": {"ok": True, "nameservers": [NODELOCAL_DNS_IP]},
+        }
+    }
+    valid_probe = {
+        "redis-cloudpirates": {
+            "ok": True,
+            "coredns_cache_requests": 2,
+            "node_local_requests": 1,
+        }
+    }
+    result = _dns_path(valid_resolv, valid_probe, node_local_dns=True)
+    assert result["path_valid"] is True
+    assert result["resolv_matches"] is True
+    assert result["probes_match"] is True
+
+    wrong_resolv = {
+        "redis-cloudpirates": {
+            "pod-1": {"ok": True, "nameservers": ["10.96.0.2"]},
+        }
+    }
+    assert (
+        _dns_path(wrong_resolv, valid_probe, node_local_dns=True)["path_valid"]
+        is False
+    )
+    zero_nodelocal = {
+        "redis-cloudpirates": {
+            "ok": True,
+            "coredns_cache_requests": 2,
+            "node_local_requests": 0,
+        }
+    }
+    assert (
+        _dns_path(valid_resolv, zero_nodelocal, node_local_dns=True)["path_valid"]
+        is False
+    )
+
+
+def test_dns_path_plain_forbids_nodelocal_and_requires_coredns() -> None:
+    resolv = {
+        "redis-cloudpirates": {
+            "pod-1": {"ok": True, "nameservers": ["10.96.0.2"]},
+        }
+    }
+    probe = {
+        "redis-cloudpirates": {
+            "ok": True,
+            "coredns_cache_requests": 1,
+            "node_local_requests": None,
+        }
+    }
+    assert _dns_path(resolv, probe, node_local_dns=False)["path_valid"] is True
+
+    wrong = {
+        "redis-cloudpirates": {
+            "pod-1": {"ok": True, "nameservers": [NODELOCAL_DNS_IP]},
+        }
+    }
+    assert _dns_path(wrong, probe, node_local_dns=False)["path_valid"] is False
+    no_coredns = {
+        "redis-cloudpirates": {
+            "ok": True,
+            "coredns_cache_requests": 0,
+            "node_local_requests": None,
+        }
+    }
+    assert _dns_path(resolv, no_coredns, node_local_dns=False)["path_valid"] is False
+
+
+def test_report_mark_dns_cell_updates_validity() -> None:
+    report = Report({"id": "test"})
+    cell = report.add_dns_cell(
+        core_dns_replicas=3,
+        core_dns_zones=["zone-1"],
+        node_local_dns=True,
+        killed_zone="",
+        outage="dns",
+        valid=True,
+    )
+
+    report.mark_dns_cell(cell, valid=False)
+
+    data = report.to_dict()
+    assert data["dns_matrix"][0]["valid"] is False

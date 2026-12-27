@@ -9,7 +9,9 @@ DNS-матрица меряет не вариант, а платформу: ск
 
 from __future__ import annotations
 
+import copy
 import ipaddress
+import json
 import os
 import re
 import shlex
@@ -292,20 +294,7 @@ class NodeLocalDns:
         return path
 
     def _cluster_domain(self) -> str:
-        """Домен кластера из Corefile CoreDNS; по умолчанию cluster.local.
-
-        `__PILLAR__CLUSTER__DNS__` и `__PILLAR__UPSTREAM__SERVERS__` подставляет
-        сам node-cache при старте, а `__PILLAR__DNS__DOMAIN__` — нет: с
-        необработанным плейсхолдером Corefile невалиден и под не поднимается.
-        """
-
-        try:
-            configmap = self.kube.get_object("configmap", "coredns", namespace=KUBE_SYSTEM)
-        except LabError:
-            return "cluster.local"
-        corefile = str((configmap.get("data") or {}).get("Corefile", ""))
-        match = re.search(r"^\s*kubernetes\s+([^\s{]+)", corefile, re.MULTILINE)
-        return match.group(1) if match else "cluster.local"
+        return cluster_domain(self.kube)
 
     def _render(self, path: Path) -> str:
         service = self.kube.get_object("service", "kube-dns", namespace=KUBE_SYSTEM)
@@ -362,6 +351,261 @@ class NodeLocalDns:
             if time.monotonic() > deadline:
                 raise LabError(f"поды NodeLocal DNSCache не удалились за {timeout_s:.0f} с")
             time.sleep(1)
+
+
+def cluster_domain(kube: Kube) -> str:
+    """Домен кластера из Corefile CoreDNS; по умолчанию cluster.local.
+
+    `__PILLAR__CLUSTER__DNS__` и `__PILLAR__UPSTREAM__SERVERS__` подставляет
+    сам node-cache при старте, а `__PILLAR__DNS__DOMAIN__` — нет: с
+    необработанным плейсхолдером Corefile невалиден и под не поднимается.
+    """
+
+    try:
+        configmap = kube.get_object("configmap", "coredns", namespace=KUBE_SYSTEM)
+    except LabError:
+        return "cluster.local"
+    corefile = str((configmap.get("data") or {}).get("Corefile", ""))
+    match = re.search(r"^\s*kubernetes\s+([^\s{]+)", corefile, re.MULTILINE)
+    return match.group(1) if match else "cluster.local"
+
+
+def resolv_conf_nameservers(text: str) -> tuple[str, ...]:
+    """Nameserver-ы из `/etc/resolv.conf` в порядке файла."""
+
+    result: list[str] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "nameserver":
+            result.append(parts[1])
+    return tuple(result)
+
+
+def resolv_conf_options(text: str) -> dict[str, str | None]:
+    """Опции резолвера из строк `options ...` (последняя по имени побеждает)."""
+
+    result: dict[str, str | None] = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "options":
+            for option in parts[1:]:
+                key, sep, value = option.partition(":")
+                result[key] = value if sep else None
+    return result
+
+
+@dataclass(frozen=True)
+class WorkloadDnsConfig:
+    """Сохранённые dnsPolicy, dnsConfig и стратегия StatefulSet до правки."""
+
+    name: str
+    namespace: str
+    dns_config: dict | None
+    dns_policy: str | None
+    update_strategy: str
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "namespace": self.namespace,
+            "dns_config": self.dns_config,
+            "dns_policy": self.dns_policy,
+            "update_strategy": self.update_strategy,
+        }
+
+
+class PodDnsConfig:
+    """Принудительный nameserver NodeLocal DNSCache в `dnsConfig` подов варианта.
+
+    В Cilium с `kube-proxy-replacement: strict` сервис `kube-dns` DNAT-ится
+    BPF-картой прямо в поды CoreDNS, поэтому NodeLocal DNSCache на адресе
+    `169.254.20.10` в обычном тракте подов не участвует. Чтобы проверить
+    именно его, подам варианта на время ячейки задаётся `dnsPolicy: None` и
+    `dnsConfig.nameservers: [169.254.20.10]`: при `ClusterFirst` kubelet
+    добавляет nameservers из dnsConfig в конец списка после `kube-dns`, и
+    запросы всё равно уходят в CoreDNS. Поисковые домены кластера и `options`
+    сохраняются, исходный шаблон возвращается в `finally`.
+
+    Шаблон StatefulSet меняется с временным `updateStrategy: OnDelete`:
+    иначе контроллер начнёт собственный rolling update, и сценарий потеряет
+    контроль над порядком перезапуска подов Sentinel.
+    """
+
+    def __init__(
+        self,
+        kube: Kube,
+        *,
+        namespace: str,
+        selector: str,
+        cluster: str = "cluster.local",
+    ) -> None:
+        self.kube = kube
+        self.namespace = namespace
+        self.selector = selector
+        self.cluster = cluster
+
+    @staticmethod
+    def _matches(selector: str, labels: Mapping[str, str]) -> bool:
+        for part in selector.split(","):
+            raw = part.strip()
+            if not raw:
+                continue
+            if "=" not in raw:
+                return False
+            key, value = raw.split("=", 1)
+            if str(labels.get(key.strip(), "")) != value.strip():
+                return False
+        return True
+
+    def capture(self) -> list[WorkloadDnsConfig]:
+        """Запомнить dnsConfig и стратегию подходящих StatefulSet."""
+
+        result: list[WorkloadDnsConfig] = []
+        for item in self.kube.list_objects("statefulset", namespace=self.namespace):
+            metadata = item.get("metadata") or {}
+            spec = item.get("spec") or {}
+            template = (spec.get("template") or {}).get("metadata") or {}
+            labels = template.get("labels") or {}
+            if not self._matches(self.selector, labels):
+                continue
+            name = str(metadata.get("name") or "")
+            if not name:
+                continue
+            pod_spec = (spec.get("template") or {}).get("spec") or {}
+            dns_config = pod_spec.get("dnsConfig")
+            dns_policy = pod_spec.get("dnsPolicy")
+            strategy = (spec.get("updateStrategy") or {}).get("type") or "RollingUpdate"
+            result.append(
+                WorkloadDnsConfig(
+                    name=name,
+                    namespace=str(metadata.get("namespace") or self.namespace),
+                    dns_config=copy.deepcopy(dns_config) if isinstance(dns_config, dict) else None,
+                    dns_policy=str(dns_policy) if dns_policy else None,
+                    update_strategy=str(strategy),
+                )
+            )
+        if not result:
+            raise LabError(
+                f"в namespace {self.namespace} нет StatefulSet с метками "
+                f"{self.selector!r}: нечем задать dnsConfig"
+            )
+        return result
+
+    def _current(
+        self, backup: WorkloadDnsConfig
+    ) -> tuple[dict | None, str | None, str]:
+        item = self.kube.get_object("statefulset", backup.name, namespace=backup.namespace)
+        spec = item.get("spec") or {}
+        pod_spec = (spec.get("template") or {}).get("spec") or {}
+        dns_config = pod_spec.get("dnsConfig")
+        dns_policy = pod_spec.get("dnsPolicy")
+        strategy = (spec.get("updateStrategy") or {}).get("type") or "RollingUpdate"
+        return (
+            dns_config if isinstance(dns_config, dict) else None,
+            str(dns_policy) if dns_policy else None,
+            str(strategy),
+        )
+
+    def _patch(self, name: str, payload: Mapping) -> None:
+        self.kube.run(
+            self.kube.base(self.namespace)
+            + [
+                "patch",
+                "statefulset",
+                name,
+                "--type=merge",
+                "-p",
+                json.dumps(payload, ensure_ascii=False),
+            ]
+        )
+
+    def force(self, backups: Sequence[WorkloadDnsConfig]) -> bool:
+        """Включить `dnsPolicy: None` и `nameservers: [169.254.20.10]`.
+
+        `options` из исходного dnsConfig сохраняются, поисковые домены
+        кластера добавляются к исходным `searches`: без них короткие имена
+        сервисов в поде больше не разрешатся.
+        """
+
+        changed = False
+        default_searches = [
+            f"{self.namespace}.svc.{self.cluster}",
+            f"svc.{self.cluster}",
+            self.cluster,
+        ]
+        for backup in backups:
+            original = copy.deepcopy(backup.dns_config) if backup.dns_config else {}
+            desired = dict(original)
+            searches: list[str] = []
+            for item in (*default_searches, *(original.get("searches") or [])):
+                if item not in searches:
+                    searches.append(item)
+            desired["nameservers"] = [NODELOCAL_DNS_IP]
+            desired["searches"] = searches
+            current_dns, current_policy, current_strategy = self._current(backup)
+            if current_dns == desired and current_policy == "None":
+                continue
+            payload: dict = {
+                "spec": {
+                    "template": {
+                        "spec": {
+                            "dnsPolicy": "None",
+                            "dnsConfig": desired,
+                        }
+                    },
+                }
+            }
+            if current_strategy != "OnDelete":
+                payload["spec"]["updateStrategy"] = {"type": "OnDelete"}
+            self._patch(backup.name, payload)
+            changed = True
+        return changed
+
+    def restore(self, backups: Sequence[WorkloadDnsConfig]) -> bool:
+        """Вернуть dnsPolicy и dnsConfig шаблона к сохранённому состоянию."""
+
+        changed = False
+        for backup in backups:
+            current_dns, current_policy, current_strategy = self._current(backup)
+            if current_dns == backup.dns_config and current_policy == backup.dns_policy:
+                continue
+            # null в merge-patch удаляет поле: так возвращается и исходное
+            # отсутствие dnsPolicy/dnsConfig и полей nameservers/searches,
+            # которые force добавил в существующий dnsConfig.
+            if backup.dns_config is None:
+                restore_dns: dict | None = None
+            else:
+                restore_dns = copy.deepcopy(backup.dns_config)
+                restore_dns.setdefault("nameservers", None)
+                restore_dns.setdefault("searches", None)
+            desired_spec: dict = {
+                "dnsConfig": restore_dns,
+                "dnsPolicy": backup.dns_policy,
+            }
+            payload: dict = {
+                "spec": {
+                    "template": {
+                        "spec": desired_spec,
+                    },
+                }
+            }
+            if current_strategy != "OnDelete":
+                payload["spec"]["updateStrategy"] = {"type": "OnDelete"}
+            self._patch(backup.name, payload)
+            changed = True
+        return changed
+
+    def restore_update_strategy(self, backups: Sequence[WorkloadDnsConfig]) -> None:
+        """Вернуть прежнюю стратегию обновления StatefulSet."""
+
+        for backup in backups:
+            _, _, current_strategy = self._current(backup)
+            if current_strategy == backup.update_strategy:
+                continue
+            self._patch(
+                backup.name,
+                {"spec": {"updateStrategy": {"type": backup.update_strategy}}},
+            )
 
 
 def select_stop_node(

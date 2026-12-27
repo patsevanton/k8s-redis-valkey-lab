@@ -37,6 +37,8 @@ sentinel:
   replicas: 3
   quorum: 2
   # Sentinel всегда требует собственный пароль, даже при выключенном auth.
+  # Заглушка для стенда, не production-секрет — как и открытый default в
+  # operators/valkey/valkey-cluster.yaml.
   password: "lab-sentinel-change-me"
 
   resources:

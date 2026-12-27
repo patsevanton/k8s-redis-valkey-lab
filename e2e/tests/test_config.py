@@ -43,18 +43,43 @@ def _walk(value: Any, key: str) -> list[Any]:
     return found
 
 
+def _image_refs(value: Any) -> list[str]:
+    """Строки образов из values: `tag` у image-блоков и `defaultImages`."""
+
+    refs: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "tag" and isinstance(item, str):
+                refs.append(item)
+            elif key == "defaultImages" and isinstance(item, dict):
+                refs.extend(ref for ref in item.values() if isinstance(ref, str))
+            else:
+                refs.extend(_image_refs(item))
+    elif isinstance(value, list):
+        for item in value:
+            refs.extend(_image_refs(item))
+    return refs
+
+
 @pytest.mark.parametrize("name", [*HELM_VARIANTS, *OPERATOR_VARIANTS])
 def test_images_are_pinned(name: str) -> None:
-    text, _ = _values(name)
+    text, values = _values(name)
     assert ":latest" not in text
     assert "latest" not in SPECS[name].release
+    refs = _image_refs(values)
+    assert refs, f"{name}: в values не найдено ни одного образа"
+    for ref in refs:
+        assert "@sha256:" in ref, f"{name}: образ без digest: {ref}"
 
 
 @pytest.mark.parametrize("name", list(OPERATOR_VARIANTS))
 def test_operator_cr_images_are_pinned(name: str) -> None:
     cr_file = SPECS[name].cr_file
     assert cr_file is not None
-    assert ":latest" not in cr_file.read_text(encoding="utf-8")
+    text = cr_file.read_text(encoding="utf-8")
+    assert ":latest" not in text
+    image = _load(cr_file)["spec"]["image"]
+    assert "@sha256:" in image, f"{name}: образ CR без digest: {image}"
 
 
 @pytest.mark.parametrize("name", list(HELM_VARIANTS))

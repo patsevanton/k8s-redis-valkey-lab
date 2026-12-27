@@ -298,11 +298,37 @@ NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_M
   `/etc/hosts`, и `getent` не идёт в CoreDNS, поэтому с ним окно выходило
   нулевым даже при погашенном CoreDNS.
 - На стенде с Cilium в режиме `kube-proxy-replacement: strict` сервисный
-  `kube-dns` DNAT-ится BPF-картой Cilium прямо в поды CoreDNS, поэтому
-  NodeLocal DNSCache (`169.254.20.10`) не видит DNS-запросы подов: ячейки с
-  ним и без него меряют один путь. Что трафик прошёл через NodeLocal, нужно
-  проверять по приросту `coredns_cache_requests_total` его подов; наличие
-  подов проверяет только `valid`, не перехват.
+  `kube-dns` DNAT-ится BPF-картой Cilium прямо в поды CoreDNS, поэтому в
+  обычном `ClusterFirst` NodeLocal DNSCache (`169.254.20.10`) DNS-запросы
+  подов не получает: `resolv.conf` подов — `10.96.0.2`. Чтобы ячейка с
+  NodeLocal проверяла именно его, на время ячейки шаблон StatefulSet варианта
+  патчится: `dnsPolicy: None`, `dnsConfig.nameservers: ["169.254.20.10"]`,
+  исходные `options` и кластерные `searches` сохраняются, `updateStrategy`
+  временно `OnDelete`. В `finally` шаблон и стратегия возвращаются, поды
+  пересоздаются с исходным `dnsConfig`, и только после этого NodeLocal
+  выключается. `CiliumLocalRedirectPolicy` не ставится.
+- Ячейка действительна (`valid`), только если реплики CoreDNS и состояние
+  NodeLocal совпадают с заданными и `dns_path.path_valid`: у всех пробных
+  подов `resolv.conf` с ожидаемым nameserver (`169.254.20.10` с NodeLocal,
+  без него — не NodeLocal), активный `getent hosts
+  kubernetes.default.svc.cluster.local` прошёл, прирост счётчиков NodeLocal
+  (в ячейке с ним) и CoreDNS положителен. В артефакт пишутся `dns_probe`
+  (запрос и прирост счётчиков), `dns_path` (`probe_pods`, `probes`,
+  `resolv_matches`, `probes_match`, `path_valid`), `dns_changed`,
+  `dns_config_before`, снимки `cilium_before`/`cilium_after`
+  (`cilium-dbg service list`, backend-адреса `kube-dns`) и счётчики
+  `node_local_requests`/`node_local_hits`/`node_local_misses` (misses —
+  сумма cache и proxy misses).
+- Инвентаризация Cilium (`cilium_inventory`) только читает кластер: образы
+  `cilium-agent`, `cilium-operator` и `hubble-relay`, поля `cilium-config`
+  (`kube-proxy-replacement`, `routing-mode`, `tunnel-protocol`,
+  `enable-bpf-masquerade`) и его метки, наличие DaemonSet `kube-proxy`, CRD
+  `ciliumnodeconfigs.cilium.io` и `ciliumlocalredirectpolicies.cilium.io`,
+  существующие LRP, вывод `cilium-dbg config get kube-proxy-replacement` и
+  `cilium-dbg status --verbose`, а также `kubectl auth can-i` на patch
+  `cilium-config`, create `CiliumNodeConfig` и `CiliumLocalRedirectPolicy`.
+  Фактических записей в `cilium-config`, `CiliumNodeConfig` и LRP сценарий не
+  делает.
 - `kubectl exec` идёт через API-сервер и занимает около секунды, поэтому
   таймаут пробы — `E2E_DNS_PROBE_TIMEOUT_S` (по умолчанию 5 с), а не 1 с:
   на секунде пробы падали по накладным расходам `exec`, а не по DNS.
@@ -313,7 +339,11 @@ NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_M
   возврата узла сценарий удаляет такие поды во всех namespace через
   `kubectl delete pod --force --grace-period=0` и снимает эти taint-и; счётчики
   до/после и проверка `ok` пишутся в поле `cleanup` артефакта ячейки, провал
-  проверки валит ячейку.
+  проверки валит ячейку. При пересоздании подов варианта после смены
+  `dnsConfig` старый под удаляется с ожиданием его исчезновения из API
+  (`kubectl delete pod --wait --grace-period=0`): иначе Terminating-под ещё
+  числится Ready, `wait_ready` возвращается сразу, а следующая ячейка видит
+  старый `resolv.conf`.
 
 В отчёт по каждому варианту идут `dns_window_s` (сколько проба не отвечала),
 `t_switch_s` (когда сменился адрес мастера) и `dns_quorum_min` (минимум

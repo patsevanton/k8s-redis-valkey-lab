@@ -91,8 +91,8 @@
   <!-- Footnote under flow -->
   <rect x="40.5" y="492" width="891" height="164" rx="8.1" fill="#f8fafc" stroke="#e2e8f0"/>
   <text x="56.5" y="524" font-size="15" font-weight="700" fill="#0f172a">Проверено на стенде</text>
-  <text x="56.5" y="554" font-size="13" fill="#475569">coredns_cache_requests_total у NodeLocal не изменились (1/1/10/10), у CoreDNS 4632 → 4919.</text>
-  <text x="56.5" y="580" font-size="13" fill="#475569">Ячейки «с NodeLocal» мерят тот же путь, что «без него»; флаг valid проверяет только наличие подов NodeLocal.</text>
-  <text x="56.5" y="610" font-size="12.5" fill="#64748b">Проба: getent hosts из redis-cloudpirates-0 на rc1d-redis-eniw.</text>
+  <text x="56.5" y="554" font-size="13" fill="#475569">В обычном ClusterFirst NodeLocal запросов не получил: его счётчики не изменились (1/1/10/10), у CoreDNS 4632 → 4919.</text>
+  <text x="56.5" y="580" font-size="13" fill="#475569">В замере #243 подам задан dnsConfig с nameserver 169.254.20.10 — NodeLocal участвует, но окно отказа не сокращает.</text>
+  <text x="56.5" y="610" font-size="12.5" fill="#64748b">Проба: getent hosts из redis-cloudpirates-0 на rc1d-redis-eniw; подробности — docs/dns-nodelocal.md.</text>
 
 </svg>
