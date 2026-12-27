@@ -89,7 +89,6 @@ def test_dns_matrix_block() -> None:
     cell = report.add_dns_cell(
         core_dns_replicas=2,
         core_dns_zones=["a", "d"],
-        node_local_dns=False,
         killed_zone="a",
         killed_node="node-a-1",
         repeat=2,
@@ -124,7 +123,7 @@ def test_dns_matrix_block() -> None:
     assert payload["dns_matrix"][0]["variants"]["redis-cloudpirates"]["t_coredns_ready_s"] == 63.0
     markdown = report.to_markdown()
     assert "DNS-матрица" in markdown
-    assert "NodeLocal DNSCache: выкл" in markdown
+    assert "NodeLocal DNSCache (измерена)" in markdown
     assert "повтор 2" in markdown and "node-a-1" in markdown
     assert (
         "| `redis-cloudpirates` | 95.0 | 1 | 1.0 | 1.2 | 30.0 | 5.0 | 5.7 | "

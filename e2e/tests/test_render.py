@@ -6,12 +6,17 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
 import yaml
 
 from checks.render import (
+    NODELOCAL_CHART,
+    NODELOCAL_NAMESPACE,
+    NODELOCAL_RELEASE,
+    NODELOCAL_VALUES,
     CheckError,
     helm_bin,
     kubeconform_bin,
@@ -27,6 +32,7 @@ pytestmark = pytest.mark.render
 
 HELM_VARIANTS = ("redis-cloudpirates", "redis-groundhog2k", "valkey-official")
 OPERATOR_VARIANTS = ("valkey-operator",)
+ADDON_VARIANTS = ("node-local-dns",)
 
 
 def _docs(manifests: str) -> list[dict[str, Any]]:
@@ -54,6 +60,15 @@ def renders() -> dict[str, str]:
             rendered[name] = render_chart(chart, spec.release, namespace, spec.values_file)
         except CheckError as exc:
             pytest.fail(f"{name}: {exc}")
+    try:
+        rendered["node-local-dns"] = render_chart(
+            NODELOCAL_CHART,
+            NODELOCAL_RELEASE,
+            NODELOCAL_NAMESPACE,
+            NODELOCAL_VALUES,
+        )
+    except CheckError as exc:
+        pytest.fail(f"node-local-dns: {exc}")
     return rendered
 
 
@@ -71,12 +86,70 @@ def test_yamllint_clean() -> None:
     assert findings == [], "\n".join(findings)
 
 
-@pytest.mark.parametrize("name", [*HELM_VARIANTS, *OPERATOR_VARIANTS])
+@pytest.mark.parametrize("name", [*HELM_VARIANTS, *OPERATOR_VARIANTS, *ADDON_VARIANTS])
 def test_chart_renders_and_validates(renders: dict[str, str], name: str) -> None:
     result = validate(renders[name])
     assert result.errors == []
     assert result.invalid == 0
     assert result.valid > 0
+
+
+def test_nodelocal_dns_renders_cilium_lrp_and_upstream(renders: dict[str, str]) -> None:
+    """Чарт NodeLocal в Cilium-режиме: LRP на kube-dns, Service upstream и Corefile."""
+
+    docs = _docs(renders["node-local-dns"])
+    kinds = {doc.get("kind") for doc in docs}
+    assert {
+        "ConfigMap",
+        "DaemonSet",
+        "Service",
+        "ServiceAccount",
+        "CiliumLocalRedirectPolicy",
+    } <= kinds
+    assert all(
+        (doc.get("metadata") or {}).get("namespace") in {None, NODELOCAL_NAMESPACE}
+        for doc in docs
+    )
+    cluster_scoped = [doc for doc in docs if doc.get("kind") in CLUSTER_SCOPED_KINDS]
+    assert cluster_scoped == []
+
+    configmap = next(doc for doc in docs if doc.get("kind") == "ConfigMap")
+    corefile = configmap["data"]["Corefile"]
+    assert "cluster.local:53 {" in corefile
+    assert "bind 0.0.0.0" in corefile
+    assert "forward . __PILLAR__CLUSTER__DNS__" in corefile
+    assert "forward . __PILLAR__UPSTREAM__SERVERS__" in corefile
+    # Шаблон чарта печатает `ttl` с окружающими пробелами, поэтому в
+    # Corefile между числами оказывается больше одного пробела.
+    assert re.search(r"success\s+9984\s+30\b", corefile)
+    assert re.search(r"denial\s+9984\s+5\b", corefile)
+
+    daemonset = next(doc for doc in docs if doc.get("kind") == "DaemonSet")
+    pod_spec = daemonset["spec"]["template"]["spec"]
+    assert "hostNetwork" not in pod_spec
+    container = pod_spec["containers"][0]
+    assert container["image"] == "registry.k8s.io/dns/k8s-dns-node-cache:1.23.0"
+    assert container["args"][container["args"].index("-localip") + 1] == "10.96.0.2"
+    assert container["args"][container["args"].index("-upstreamsvc") + 1] == "kube-dns-upstream"
+    assert {port["name"] for port in container["ports"]} == {"metrics", "dns", "dns-tcp"}
+
+    service = next(doc for doc in docs if doc.get("kind") == "Service")
+    assert service["metadata"]["name"] == "kube-dns-upstream"
+    assert service["spec"]["selector"] == {"k8s-app": "kube-dns"}
+
+    lrp = next(doc for doc in docs if doc.get("kind") == "CiliumLocalRedirectPolicy")
+    assert lrp["metadata"]["name"] == "node-local-dns"
+    frontend = lrp["spec"]["redirectFrontend"]
+    assert frontend["addressMatcher"]["ip"] == "10.96.0.2"
+    assert {port["protocol"] for port in frontend["addressMatcher"]["toPorts"]} == {
+        "UDP",
+        "TCP",
+    }
+    backend = lrp["spec"]["redirectBackend"]["localEndpointSelector"]["matchLabels"]
+    assert backend == {
+        "app.kubernetes.io/name": "node-local-dns",
+        "app.kubernetes.io/instance": "node-local-dns",
+    }
 
 
 @pytest.mark.parametrize("name", list(OPERATOR_VARIANTS))

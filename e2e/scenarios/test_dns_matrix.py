@@ -1,19 +1,23 @@
-"""DNS-окно Sentinel redis-cloudpirates: с NodeLocal DNSCache и без.
+"""DNS-окно Sentinel redis-cloudpirates с постоянным NodeLocal DNSCache.
 
 Проверяется только `redis-cloudpirates`: в issue #123 влияние NodeLocal
-DNSCache на другие варианты не требуется. Два отказа:
+DNSCache на другие варианты не требуется. NodeLocal DNSCache установлен в
+стенде постоянно Helm-чартом `node-local-dns` 2.1.0 с `config.cilium`: LRP
+перехватывает трафик подов к `kube-dns` и направляет его в под на узле,
+`resolv.conf` подов остаётся штатным. Два отказа:
 
 - `dns` — гасим только поды CoreDNS на заданное время, узлы и данные живы.
   Изолирует эффект DNS: окно задаётся вручную, стенд не пересоздаётся.
 - `zone` — останавливаем узел, на котором стоит реплика CoreDNS. Реалистично,
   но теряется под данных, а восстановление узла добавляет минуты.
 
-Ячейка действительна, только если число реплик CoreDNS и состояние
-NodeLocal DNSCache совпали с заданными: managed-аддон может откатить `scale`,
-и тогда замер идёт не по той конфигурации.
+Ячейка действительна, только если число реплик CoreDNS совпало с заданным,
+NodeLocal DNSCache установлен, а `dns_path.path_valid` подтвердил тракт через
+NodeLocal и CoreDNS: managed-аддон может откатить `scale`, и тогда замер идёт
+не по той конфигурации.
 
 Ячейки `zone` можно зафиксировать на одном узле или зоне через
-`E2E_DNS_STOP_NODE` / `E2E_DNS_ZONE`, а повторить пару на одном стенде через
+`E2E_DNS_STOP_NODE` / `E2E_DNS_ZONE`, а повторить на одном стенде через
 `E2E_DNS_REPEATS`. Для каждой ячейки сохраняются размещение CoreDNS, Sentinel
 и проб, время удаления адреса из Endpoints `kube-dns`, время готовности новой
 реплики CoreDNS, TTL и счётчики кэша NodeLocal DNSCache.
@@ -37,8 +41,8 @@ import pytest
 
 from lab.cluster import Kube
 from lab.dns import (
+    KUBE_DNS_CLUSTER_IP,
     KUBE_SYSTEM,
-    NODELOCAL_DNS_IP,
     CommandProbe,
     CoreDns,
     DirectDnsTarget,
@@ -46,13 +50,11 @@ from lab.dns import (
     EndpointsWatch,
     NodeLocalDns,
     NodeWatch,
-    PodDnsConfig,
     ProbeAttempt,
     ProbeCall,
     ProbeSample,
     ProbeStage,
     QuorumWatch,
-    WorkloadDnsConfig,
     first_change,
     last_answer_and_first_timeout,
     outage_window,
@@ -81,7 +83,6 @@ from .helpers import dump_artifact, env_float, env_int
 pytestmark = [pytest.mark.cluster, pytest.mark.destructive, pytest.mark.dns_matrix]
 
 OUTAGE_MODES = ("dns", "zone")
-NODE_LOCAL_CELLS = (False, True)
 
 
 def _matrix_variants() -> tuple[str, ...]:
@@ -129,29 +130,6 @@ def _measured_variants(kube: Kube) -> list[Variant]:
         for variant in (create(name, kube) for name in DNS_MATRIX_VARIANTS)
         if variant.pods()
     ]
-
-
-def _restart_data_pods(variant: Variant) -> None:
-    """Пересоздать поды данных: `resolv.conf` читается при старте контейнера.
-
-    Без этого шага включение или выключение NodeLocal DNSCache не влияет на
-    замер — поды продолжат ходить по старой конфигурации DNS.
-    """
-
-    names = {pod.name for pod in variant.data_pods()} | {
-        pod.name for pod in variant.sentinel_pods()
-    }
-    for name in sorted(names):
-        # Ждём, пока старый под исчезнет из API, а затем готовности варианта:
-        # `restart_pod` удаляет под без ожидания, и старый Terminating-под
-        # ещё числится Ready, из-за чего `wait_ready` возвращается сразу,
-        # а следующие шаги видят поды без новых `resolv.conf` или пустой
-        # список подов Sentinel.
-        variant.kube.delete_pod(name, wait=True, grace=0)
-        # Ждём вариант после каждого пода: одновременный рестарт всех Sentinel
-        # оставляет их с разными мастерами, и `master_agreement` не сходится
-        # за 300 с.
-        variant.wait_ready(timeout_s=RECOVERY_TIMEOUT_S)
 
 
 def _zone(kube: Kube, node: str) -> str:
@@ -643,8 +621,6 @@ def _probe_dns_path(
     target: SentinelTarget,
     coredns: CoreDns,
     node_local: NodeLocalDns,
-    *,
-    node_local_dns: bool,
 ) -> dict:
     """Активный DNS-запрос из пробного пода и прирост счётчиков кэша.
 
@@ -655,7 +631,7 @@ def _probe_dns_path(
     """
 
     coredns_before = coredns.metrics_by_pod()
-    nodelocal_before = node_local.metrics_by_pod() if node_local_dns else {}
+    nodelocal_before = node_local.metrics_by_pod()
     command = ["getent", "hosts", "kubernetes.default.svc.cluster.local"]
     result: dict = {
         "pod": target.pod,
@@ -676,14 +652,12 @@ def _probe_dns_path(
         result["ok"] = True
         result["output"] = output.strip()
     coredns_after = coredns.metrics_by_pod()
-    nodelocal_after = node_local.metrics_by_pod() if node_local_dns else {}
+    nodelocal_after = node_local.metrics_by_pod()
     result["coredns_cache_requests"] = _metric_delta(
         coredns_before, coredns_after, "coredns_cache_requests_total"
     )
-    result["node_local_requests"] = (
-        _metric_delta(nodelocal_before, nodelocal_after, "requests_total")
-        if node_local_dns
-        else None
+    result["node_local_requests"] = _metric_delta(
+        nodelocal_before, nodelocal_after, "requests_total"
     )
     return result
 
@@ -691,15 +665,13 @@ def _probe_dns_path(
 def _dns_path(
     resolv_conf: Mapping[str, Mapping[str, dict]],
     dns_probe: Mapping[str, Mapping],
-    *,
-    node_local_dns: bool,
 ) -> dict:
-    """Подтвердить перехват DNS: resolv.conf подов и счётчики кэша.
+    """Подтвердить тракт DNS через NodeLocal при постоянном LRP.
 
-    Ячейка с NodeLocal действительна, только если у всех пробных подов
-    `nameserver 169.254.20.10`, активный запрос прошёл через NodeLocal и
-    CoreDNS. Без NodeLocal nameserver-а NodeLocal в resolv.conf быть не должно,
-    а запрос обязан дойти до CoreDNS.
+    LRP перехватывает трафик подов к ClusterIP `kube-dns`, поэтому
+    `resolv.conf` подов штатный: `nameserver 10.96.0.2`. Ячейка
+    действительна, только если у всех пробных подов именно он, активный
+    запрос прошёл, а счётчики выросли и у NodeLocal DNSCache, и у CoreDNS.
     """
 
     pods: dict[str, dict[str, dict]] = {}
@@ -709,16 +681,12 @@ def _dns_path(
         for pod, entry in (entries or {}).items():
             nameservers = list(entry.get("nameservers") or [])
             ok = bool(entry.get("ok")) and bool(nameservers)
-            if node_local_dns:
-                matches = nameservers == [NODELOCAL_DNS_IP]
-            else:
-                matches = ok and NODELOCAL_DNS_IP not in nameservers
+            matches = ok and nameservers == [KUBE_DNS_CLUSTER_IP]
             if not ok or not matches:
                 all_resolv_ok = False
             variant_pods[pod] = {
                 "ok": ok,
                 "nameservers": nameservers,
-                "uses_node_local": NODELOCAL_DNS_IP in nameservers,
                 "matches": matches,
             }
         pods[variant_name] = variant_pods
@@ -731,11 +699,7 @@ def _dns_path(
         coredns_requests = probe.get("coredns_cache_requests")
         nodelocal_requests = probe.get("node_local_requests")
         coredns_ok = coredns_requests is not None and coredns_requests > 0
-        nodelocal_ok = (
-            nodelocal_requests is not None and nodelocal_requests > 0
-            if node_local_dns
-            else True
-        )
+        nodelocal_ok = nodelocal_requests is not None and nodelocal_requests > 0
         ok = bool(probe.get("ok")) and coredns_ok and nodelocal_ok
         if not ok:
             probes_ok = False
@@ -746,7 +710,7 @@ def _dns_path(
             "ok": ok,
         }
     return {
-        "path": "nodelocal" if node_local_dns else "coredns",
+        "path": "nodelocal",
         "probe_pods": pods,
         "probes": probe_results,
         "resolv_matches": all_resolv_ok,
@@ -1002,7 +966,6 @@ def _run_cell(
     report: Report,
     *,
     outage: str,
-    node_local_dns: bool,
     repeat: int | None = None,
 ) -> dict:
     coredns = CoreDns(kube)
@@ -1012,16 +975,30 @@ def _run_cell(
         names = ", ".join(DNS_MATRIX_VARIANTS)
         raise LabError(f"в namespace нет подов вариантов {names}: мерить нечего")
 
+    if not node_local.installed():
+        state = coredns.state()
+        report.add_dns_cell(
+            core_dns_replicas=state.replicas,
+            core_dns_zones=list(state.zones),
+            killed_zone="",
+            killed_node=None,
+            outage=outage,
+            repeat=repeat,
+            valid=False,
+        )
+        cell_result: dict = {
+            "outage": outage,
+            "valid": False,
+            "error": "поды NodeLocal DNSCache не найдены в kube-system",
+            "core_dns_replicas": state.replicas,
+            "core_dns_zones": list(state.zones),
+            "node_local_installed": False,
+        }
+        if repeat is not None:
+            cell_result["repeat"] = repeat
+        return cell_result
+
     original_replicas = coredns.replicas()
-    node_local_before = node_local.installed()
-    # Перезапуск подов нужен только когда меняется DNS-конфигурация: он
-    # перечитывает `resolv.conf` при старте. В ячейке «без NodeLocal» при
-    # исходном «без NodeLocal» менять нечего, и лишний рестарт всех подов
-    # только добавляет риск раскола Sentinel.
-    restart_needed = False
-    dns_controllers: dict[str, PodDnsConfig] = {}
-    dns_backups: dict[str, list[WorkloadDnsConfig]] = {}
-    dns_changed = False
     dns_probe: dict[str, dict] = {}
     dns_path: dict = {}
     cilium_inventory: dict = {}
@@ -1062,34 +1039,12 @@ def _run_cell(
     nodelocal_after: dict[str, dict[str, float]] = {}
     coredns_before: dict[str, dict[str, float]] = {}
     coredns_after: dict[str, dict[str, float]] = {}
-    cell_result: dict = {"outage": outage, "node_local_dns": node_local_dns}
+    cell_result: dict = {"outage": outage}
     cleanup: dict = {}
     if repeat is not None:
         cell_result["repeat"] = repeat
     try:
         cleanup["before"] = cleanup_stale_pods(kube)
-        cluster = node_local._cluster_domain()
-        for variant in variants:
-            controller = PodDnsConfig(
-                kube,
-                namespace=variant.namespace,
-                selector=variant.spec.pod_selector,
-                cluster=cluster,
-            )
-            dns_controllers[variant.name] = controller
-            dns_backups[variant.name] = controller.capture()
-        for variant in variants:
-            controller = dns_controllers[variant.name]
-            backups = dns_backups[variant.name]
-            # С NodeLocal поды принудительно смотрят на 169.254.20.10: в
-            # Cilium strict сервис kube-dns DNAT-ится мимо NodeLocal. Без
-            # NodeLocal возвращается исходный dnsPolicy/dnsConfig шаблона.
-            if node_local_dns:
-                if controller.force(backups):
-                    dns_changed = True
-            elif controller.restore(backups):
-                dns_changed = True
-        restart_needed = node_local_before != node_local_dns or dns_changed
         if autoscaler_replicas:
             coredns.set_autoscaler_replicas(0)
             coredns.wait_autoscaler_stopped()
@@ -1100,21 +1055,11 @@ def _run_cell(
             cleanup["node_at_start"] = cleanup_node_taints(kube, stopped_node)
             _ensure_coredns_on_node(kube, coredns, stopped_node)
             state = coredns.wait_replicas(CORE_DNS_REPLICAS)
-        node_local.set_enabled(node_local_dns)
-        valid = state.matches(CORE_DNS_REPLICAS) and node_local.installed() == node_local_dns
-
-        if restart_needed:
-            for variant in variants:
-                _restart_data_pods(variant)
-
-        # Managed K8s может удалить DaemonSet NodeLocal DNSCache через 10–20 с
-        # после apply. Перепроверяем после рестарта подов, чтобы не мерить
-        # обычный CoreDNS под видом ячейки с NodeLocal.
-        if node_local.installed() != node_local_dns:
-            raise LabError(
-                f"состояние NodeLocal DNSCache изменилось: ожидали {node_local_dns}, "
-                f"получили {node_local.installed()}"
-            )
+        # LRP направляет запросы в под NodeLocal на узле, поэтому к началу
+        # ячейки он должен быть готов на всех узлах.
+        if node_local.installed():
+            node_local.wait_ready(timeout_s=NODE_TIMEOUT_S)
+        valid = state.matches(CORE_DNS_REPLICAS) and node_local.installed()
 
         zones = kube.node_zones()
         probe_pods: dict[str, list[str]] = {}
@@ -1153,12 +1098,11 @@ def _run_cell(
                 targets[pods[0]],
                 coredns,
                 node_local,
-                node_local_dns=node_local_dns,
             )
-        dns_path = _dns_path(resolv_conf, dns_probe, node_local_dns=node_local_dns)
+        dns_path = _dns_path(resolv_conf, dns_probe)
         valid = valid and bool(dns_path.get("path_valid"))
 
-        cilium_needles = ["10.96.0.2", *[pod.ip for pod in coredns.pods() if pod.ip]]
+        cilium_needles = [KUBE_DNS_CLUSTER_IP, *[pod.ip for pod in coredns.pods() if pod.ip]]
         cilium_before = _cilium_snapshot(kube, cilium_needles)
         cilium_inventory = _cilium_inventory(kube)
         placement = _placement_snapshot(kube, coredns, variants, probe_pods)
@@ -1222,13 +1166,11 @@ def _run_cell(
                 "targets": [dict(entry) for entry in stopped_coredns],
             }
         coredns_before = coredns.metrics_by_pod()
-        if node_local_dns:
-            nodelocal_ttl = node_local.corefile_ttl()
-            nodelocal_before = node_local.metrics_by_pod()
+        nodelocal_ttl = node_local.corefile_ttl()
+        nodelocal_before = node_local.metrics_by_pod()
         cell = report.add_dns_cell(
             core_dns_replicas=state.replicas,
             core_dns_zones=list(state.zones),
-            node_local_dns=node_local_dns,
             killed_zone=_zone(kube, stopped_node),
             killed_node=stopped_node or None,
             outage=outage,
@@ -1292,7 +1234,7 @@ def _run_cell(
             start_node(stopped_node)
             _wait_node_up(kube, stopped_node)
             cleanup["after_return"] = cleanup_after_node_return(kube, stopped_node)
-            if node_local_dns:
+            if node_local.installed():
                 node_local.wait_ready(timeout_s=NODE_TIMEOUT_S)
 
         endpoints.stop()
@@ -1342,22 +1284,11 @@ def _run_cell(
             t_node_not_ready_s, t_node_unreachable_s = _node_transition_times(
                 node_transitions, triggered
             )
-        if node_local_dns:
-            nodelocal_after = node_local.metrics_by_pod()
-        nodelocal_misses = (
-            _metric_delta(nodelocal_before, nodelocal_after, "misses_total")
-            if node_local_dns
-            else None
-        )
-        nodelocal_hits = (
-            _metric_delta(nodelocal_before, nodelocal_after, "hits_total")
-            if node_local_dns
-            else None
-        )
-        nodelocal_requests = (
-            _metric_delta(nodelocal_before, nodelocal_after, "requests_total")
-            if node_local_dns
-            else None
+        nodelocal_after = node_local.metrics_by_pod()
+        nodelocal_misses = _metric_delta(nodelocal_before, nodelocal_after, "misses_total")
+        nodelocal_hits = _metric_delta(nodelocal_before, nodelocal_after, "hits_total")
+        nodelocal_requests = _metric_delta(
+            nodelocal_before, nodelocal_after, "requests_total"
         )
         coredns_after = coredns.metrics_by_pod()
         coredns_requests = _metric_delta(
@@ -1450,17 +1381,11 @@ def _run_cell(
         cell_result.update(
             {
                 "valid": valid,
-                "dns_changed": dns_changed,
-                "dns_config_before": {
-                    name: [backup.to_dict() for backup in backups]
-                    for name, backups in dns_backups.items()
-                },
                 "dns_probe": dns_probe,
                 "dns_path": dns_path,
                 "cilium_inventory": cilium_inventory,
                 "core_dns_replicas": state.replicas,
                 "core_dns_zones": list(state.zones),
-                "node_local_dns_before": node_local_before,
                 "killed_node": stopped_node,
                 "killed_zone": _zone(kube, stopped_node),
                 "repeat": repeat,
@@ -1496,7 +1421,7 @@ def _run_cell(
                 "node_local_misses": nodelocal_misses,
                 "node_local_hits": nodelocal_hits,
                 "node_local_requests": nodelocal_requests,
-                "node_local_metrics": nodelocal_after if node_local_dns else {},
+                "node_local_metrics": nodelocal_after,
                 "coredns_before": coredns_before,
                 "coredns_after": coredns_after,
                 "coredns_cache_requests": coredns_requests,
@@ -1536,35 +1461,10 @@ def _run_cell(
         )
         if autoscaler_replicas:
             coredns.set_autoscaler_replicas(autoscaler_replicas)
-        restored_dns = False
-        for variant in variants:
-            controller = dns_controllers.get(variant.name)
-            backups = dns_backups.get(variant.name)
-            if controller is not None and backups and controller.restore(backups):
-                restored_dns = True
-        # Сначала пересоздаём поды с восстановленным `dnsPolicy`, и только
-        # потом гасим NodeLocal DNSCache: старые поды ещё смотрят на
-        # `169.254.20.10`, и без NodeLocal их Sentinel зависает на
-        # разрешении имён, `wait_ready` не сходится по кворуму, а
-        # оставшиеся поды сохраняют старый `resolv.conf` в следующей ячейке.
-        try:
-            if restart_needed or restored_dns:
-                for variant in variants:
-                    _restart_data_pods(variant)
-        finally:
-            for variant in variants:
-                controller = dns_controllers.get(variant.name)
-                backups = dns_backups.get(variant.name)
-                if controller is not None and backups:
-                    controller.restore_update_strategy(backups)
-            node_local.set_enabled(node_local_before)
     cell_result["cleanup"] = cleanup
     return cell_result
 
 
-@pytest.mark.parametrize(
-    "node_local_dns", NODE_LOCAL_CELLS, ids=["plain", "nodelocal"]
-)
 @pytest.mark.parametrize("outage", OUTAGE_MODES, ids=["dns", "zone"])
 @pytest.mark.parametrize("repeat", range(REPEATS), ids=[f"r{i + 1}" for i in range(REPEATS)])
 def test_dns_matrix(
@@ -1572,7 +1472,6 @@ def test_dns_matrix(
     report: Report,
     artifacts_dir: Path,
     outage: str,
-    node_local_dns: bool,
     repeat: int,
 ) -> None:
     try:
@@ -1580,8 +1479,6 @@ def test_dns_matrix(
         assert_destructive_allowed("DNS-матрица")
     except StandError as exc:
         pytest.skip(str(exc))
-    if node_local_dns and not os.environ.get("E2E_NODELOCALDNS_MANIFEST", "").strip():
-        pytest.skip("нет E2E_NODELOCALDNS_MANIFEST: ячейку с NodeLocal DNSCache не собрать")
     if outage == "zone" and shutil.which("yc") is None:
         pytest.skip("нет yc: узел не остановить")
 
@@ -1589,11 +1486,9 @@ def test_dns_matrix(
         kube,
         report,
         outage=outage,
-        node_local_dns=node_local_dns,
         repeat=repeat + 1 if REPEATS > 1 else None,
     )
-    suffix = "nodelocal" if node_local_dns else "plain"
-    name = f"dns-{outage}-{suffix}"
+    name = f"dns-{outage}"
     if REPEATS > 1:
         name += f"-r{repeat + 1}"
     dump_artifact(artifacts_dir, name, result)

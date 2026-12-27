@@ -2,7 +2,23 @@
 
 Краткое резюме — в [README.md](../README.md#nodelocal-dns-и-окно-недоступности-sentinel-при-отказе-узла-с-репликой-coredns). Поведение CoreDNS без NodeLocal — в [docs/dns-coredns.md](dns-coredns.md).
 
-## Замер issue #243: инвентаризация Cilium и NodeLocal через `dnsConfig`
+## Текущая установка: Helm-чарт с CiliumLocalRedirectPolicy
+
+В стенде NodeLocal DNSCache 1.23.0 ставится в `kube-system` постоянно Helm-чартом [lablabs/node-local-dns 2.1.0](https://github.com/lablabs/k8s-nodelocaldns-helm) (исторические замеры ниже шли на 1.26.4) с values [helm/node-local-dns/values.yaml](../helm/node-local-dns/values.yaml). Команда установки — в [docs/stand.md](stand.md#nodelocal-dnscache). В Cilium-режиме чарт:
+
+- включает `config.cilium` и `config.localDnsIp: 10.96.0.2` — тот же адрес, что у ClusterIP сервиса `kube-dns`;
+- создаёт `CiliumLocalRedirectPolicy` `node-local-dns`: она перехватывает трафик подов к `10.96.0.2:53` (UDP и TCP) и направляет его в под NodeLocal на том же узле по меткам `app.kubernetes.io/name=node-local-dns` и `app.kubernetes.io/instance=node-local-dns`;
+- запускает DaemonSet без `hostNetwork`; под NodeLocal слушает `0.0.0.0:53` и отдаёт метрики на порту 9253;
+- создаёт сервис `kube-dns-upstream` с селектором `k8s-app: kube-dns` — в него NodeLocal пересылает имена `cluster.local:53` (`forward . __PILLAR__CLUSTER__DNS__`), чтобы не попасть снова в перехватываемый LRP `kube-dns`; остальные имена уходят на upstream-серверы узла (`__PILLAR__UPSTREAM__SERVERS__`);
+- задаёт зону `cluster.local:53` с кэшем 30 с и denial 5 с, `.:53` — с тем же кэшем; `errors`, `reload`, `log`, `bind 0.0.0.0`, `forward`, `prometheus` и `health` включены шаблоном чарта.
+
+`resolv.conf` подов при этом штатный: `nameserver 10.96.0.2`, как и в обычном `ClusterFirst`. `dnsConfig.options` (`ndots: 2`, `timeout: 1`, `attempts: 2`) в [helm/redis-cloudpirates/values.yaml](../helm/redis-cloudpirates/values.yaml) остаются.
+
+DNS-матрица (`e2e/scenarios/test_dns_matrix.py`) измеряет только этот постоянный тракт: ячейки `dns` и `zone` без сравнения с выключенным NodeLocal. Перед ячейкой проверяется, что поды NodeLocal готовы, а `dns_path` подтверждает тракт: у всех пробных подов `nameserver 10.96.0.2`, активный `getent hosts kubernetes.default.svc.cluster.local` прошёл, прирост счётчиков кэша положителен и у NodeLocal, и у CoreDNS (`path: "nodelocal"`). Артефакт ячейки называется `dns-{outage}[-rN].json`.
+
+Исторические замеры ниже выполнены до перехода на эту установку: в #123 и #187 NodeLocal ставился официальным манифестом и в обычном `ClusterFirst` не получал трафик подов, а в #243 подам временно задавался `dnsConfig` с `169.254.20.10`. Они оставлены как история и не описывают текущую схему.
+
+## Исторический замер issue #243: инвентаризация Cilium и NodeLocal через `dnsConfig`
 
 ### Инвентаризация Cilium (только чтение)
 
@@ -19,13 +35,13 @@
 
 В снимках `cilium-dbg service list` (`cilium_before`/`cilium_after` в артефакте) сервис `kube-dns` `10.96.0.2:53` указывает на три IP подов CoreDNS. В ячейках с NodeLocal рядом появляется второй сервис `10.96.27.255:53` — это `kube-dns-upstream` из манифеста NodeLocal с теми же тремя backend-ами: именно через него NodeLocal пересылает промахи кэша в CoreDNS. Снимок фильтруется по IP подов CoreDNS на начало ячейки, поэтому в `cilium_after` после пересоздания реплик видны только строки с прежними IP и строкой сервиса; после `zone` мёртвого IP остановленной реплики в карте нет.
 
-### Как NodeLocal попал в тракт подов
+### Как NodeLocal попадал в тракт в замере #243
 
-В обычном `ClusterFirst` поды ходят на `10.96.0.2:53`, и Cilium в `strict` DNAT-ит сервис BPF-картой сразу в поды CoreDNS, минуя адрес `169.254.20.10` и iptables node-cache. Поэтому в замерах `20261223` и `20261224` (issue #123 и #187) ячейки «с NodeLocal» и «без него» шли одним путём через CoreDNS. В ячейках `plain` нового прогона это повторено: `resolv.conf` пробных подов — `10.96.0.2`, NodeLocal выключен, `coredns_cache_requests_total` растёт.
+В обычном `ClusterFirst` поды ходят на `10.96.0.2:53`, и Cilium в `strict` DNAT-ит сервис BPF-картой сразу в поды CoreDNS, минуя адрес `169.254.20.10` и iptables node-cache. Поэтому в замерах `20261223` и `20261224` (issue #123 и #187) ячейки «с NodeLocal» и «без него» шли одним путём через CoreDNS. В ячейках `plain` прогона #243 это повторено: `resolv.conf` пробных подов — `10.96.0.2`, NodeLocal выключен, `coredns_cache_requests_total` растёт.
 
-Чтобы проверить именно NodeLocal, в ячейках «включён» на время замера патчится шаблон StatefulSet `redis-cloudpirates`: `dnsPolicy: None`, `dnsConfig.nameservers: ["169.254.20.10"]`, исходные `searches` дополняются кластерными (`redis-valkey-lab.svc.cluster.local`, `svc.cluster.local`, `cluster.local`), `options` (`ndots:2`, `timeout:1`, `attempts:2`) сохраняются. `updateStrategy` временно переводится в `OnDelete`, поды пересоздаются по одному. LRP (`CiliumLocalRedirectPolicy`) не использовался: CRD есть, объектов нет, по условию issue #243 в `cilium-config`/`CiliumNodeConfig` записи не делались. В `finally` шаблон и стратегия возвращаются, поды пересоздаются с исходным `dnsConfig`, и только после этого NodeLocal гасится: иначе старые поды с `169.254.20.10` остаются без DNS и следующая ячейка получает чужой `resolv.conf`.
+Чтобы проверить именно NodeLocal, в ячейках «включён» на время замера патчился шаблон StatefulSet `redis-cloudpirates`: `dnsPolicy: None`, `dnsConfig.nameservers: ["169.254.20.10"]`, исходные `searches` дополнялись кластерными (`redis-valkey-lab.svc.cluster.local`, `svc.cluster.local`, `cluster.local`), `options` (`ndots:2`, `timeout:1`, `attempts:2`) сохранялись. `updateStrategy` временно переводился в `OnDelete`, поды пересоздавались по одному. LRP (`CiliumLocalRedirectPolicy`) тогда не использовался: CRD есть, объектов нет, по условию issue #243 в `cilium-config`/`CiliumNodeConfig` записи не делались. В `finally` шаблон и стратегия возвращались, поды пересоздавались с исходным `dnsConfig`, и только после этого NodeLocal гасился: иначе старые поды с `169.254.20.10` оставались без DNS и следующая ячейка получала чужой `resolv.conf`.
 
-Ячейка получает `valid: true`, когда три реплики CoreDNS готовы, состояние NodeLocal совпадает с заданным и `dns_path.path_valid`: у всех пробных подов `resolv.conf` с ожидаемым nameserver (`169.254.20.10` с NodeLocal, любой не NodeLocal без него), активный `getent hosts kubernetes.default.svc.cluster.local` прошёл, а счётчики выросли — с NodeLocal и `node_local_requests`, и `coredns_cache_requests` (промах кэша ушёл в CoreDNS), без NodeLocal только `coredns_cache_requests`. Поля `dns_probe` и `dns_path` пишутся в артефакт ячейки.
+Ячейка получала `valid: true`, когда три реплики CoreDNS готовы, состояние NodeLocal совпадает с заданным и `dns_path.path_valid`: у всех пробных подов `resolv.conf` с ожидаемым nameserver (`169.254.20.10` с NodeLocal, любой не NodeLocal без него), активный `getent hosts kubernetes.default.svc.cluster.local` прошёл, а счётчики выросли — с NodeLocal и `node_local_requests`, и `coredns_cache_requests` (промах кэша ушёл в CoreDNS), без NodeLocal только `coredns_cache_requests`. Поля `dns_probe` и `dns_path` пишутся в артефакт ячейки.
 
 ### Результаты четырёх ячеек (`20261227-issue243`)
 
@@ -52,9 +68,9 @@
 - При принудительном `dnsConfig` (`dnsPolicy: None`, `nameservers: [169.254.20.10]`) NodeLocal получает DNS-трафик подов и подтверждён `resolv.conf`, счётчиками NodeLocal и CoreDNS, активным `getent` и картой сервисов Cilium.
 - Сокращения окна недоступности Sentinel не доказано: при полном отказе CoreDNS окно практически одинаковое (210,8 против 213,9 с), а единственный повтор `zone` (0,0 против 10,2 с) лежит в известном разбросе и не меняет ни время жизни мёртвого endpoint, ни готовность CoreDNS. Причина долгих окон — IP мёртвой реплики CoreDNS в Endpoints `kube-dns`, который Cilium в strict продолжает выбирать backend-ом; NodeLocal помогает нагрузкой и кэшем в пределах TTL, но не убирает этот IP.
 
-## Прежние замеры (обычный `ClusterFirst`)
+## Исторические замеры (обычный `ClusterFirst`)
 
-Замер (`20261223-adf-dns-zone` и `20261223-adf-dns-dns`): три реплики CoreDNS, `kube-dns-autoscaler` на время ячейки остановлен, ячейки `dns` и `zone` прогнаны с NodeLocal DNSCache 1.26.4 и без него только для `redis-cloudpirates`. NodeLocal ставился официальным манифестом (`E2E_NODELOCALDNS_MANIFEST`) в `kube-system`, из манифеста убраны метки `addonmanager.kubernetes.io/mode: Reconcile` и `kubernetes.io/cluster-service: "true"`: Managed K8s удаляет с ними DaemonSet через 10–20 с после старта. Окно — от первого отказа пробы Sentinel до восстановления, кворум — минимум `SENTINEL ckquorum`, endpoint удалён и CoreDNS ready — секунды от начала отказа.
+Замер (`20261223-adf-dns-zone` и `20261223-adf-dns-dns`): три реплики CoreDNS, `kube-dns-autoscaler` на время ячейки остановлен, ячейки `dns` и `zone` прогнаны с NodeLocal DNSCache 1.26.4 и без него только для `redis-cloudpirates`. NodeLocal ставился официальным манифестом в `kube-system`, из манифеста убраны метки `addonmanager.kubernetes.io/mode: Reconcile` и `kubernetes.io/cluster-service: "true"`: Managed K8s удаляет с ними DaemonSet через 10–20 с после старта. Окно — от первого отказа пробы Sentinel до восстановления, кворум — минимум `SENTINEL ckquorum`, endpoint удалён и CoreDNS ready — секунды от начала отказа.
 
 | Отказ | Повтор | NodeLocal | DNS-окно, с | Кворум min | Endpoint удалён, с | CoreDNS ready, с |
 | --- | ---: | --- | ---: | ---: | ---: | ---: |

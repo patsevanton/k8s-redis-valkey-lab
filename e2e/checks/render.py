@@ -16,6 +16,17 @@ from pathlib import Path
 
 from variants.base import REPO_ROOT, Chart
 
+# Аддон DNS в kube-system: не вариант приложения из SPECS, а платформенный
+# чарт, который ставится в стенде постоянно.
+NODELOCAL_CHART = Chart(
+    ref="node-local-dns",
+    version="2.1.0",
+    repo="https://lablabs.github.io/k8s-nodelocaldns-helm/",
+)
+NODELOCAL_RELEASE = "node-local-dns"
+NODELOCAL_NAMESPACE = "kube-system"
+NODELOCAL_VALUES = REPO_ROOT / "helm/node-local-dns/values.yaml"
+
 SCHEMA_LOCATIONS = (
     "default",
     (
@@ -200,6 +211,21 @@ def main() -> int:
             continue
         result = validate(manifests)
         print(f"{spec.name}: valid={result.valid} invalid={result.invalid}")
+        failures += result.invalid
+
+    try:
+        manifests = render_chart(
+            NODELOCAL_CHART,
+            NODELOCAL_RELEASE,
+            NODELOCAL_NAMESPACE,
+            NODELOCAL_VALUES,
+        )
+    except CheckError as exc:
+        print(f"node-local-dns: {exc}", file=sys.stderr)
+        failures += 1
+    else:
+        result = validate(manifests)
+        print(f"node-local-dns: valid={result.valid} invalid={result.invalid}")
         failures += result.invalid
 
     for spec in SPECS.values():
