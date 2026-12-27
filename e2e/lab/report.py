@@ -79,7 +79,6 @@ class Report:
         *,
         core_dns_replicas: int,
         core_dns_zones: Sequence[str],
-        node_local_dns: bool,
         killed_zone: str,
         killed_node: str | None = None,
         outage: str = "zone",
@@ -92,7 +91,6 @@ class Report:
         cell: dict[str, Any] = {
             "core_dns_replicas": core_dns_replicas,
             "core_dns_zones": list(core_dns_zones),
-            "node_local_dns": node_local_dns,
             "killed_zone": killed_zone,
             "outage": outage,
             "valid": valid,
@@ -299,8 +297,7 @@ class Report:
                 f"### CoreDNS ×{cell['core_dns_replicas']}, "
                 f"{outage}, "
                 f"зоны {', '.join(cell['core_dns_zones'])}, "
-                f"NodeLocal DNSCache: {'вкл' if cell['node_local_dns'] else 'выкл'} "
-                f"({state})"
+                f"NodeLocal DNSCache ({state})"
             )
             details: list[str] = []
             if cell.get("repeat") is not None:

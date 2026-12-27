@@ -5,7 +5,7 @@
 
 | Режим | Что делает | Нужен стенд |
 |---|---|---|
-| `pr` (по умолчанию) | `helm template` всех четырёх чартов, `kubeconform -strict`, CRD-схемы, `yamllint`, юнит-тесты парсеров, `rpo.py`, `report.py`, writer-клиента | нет |
+| `pr` (по умолчанию) | `helm template` всех четырёх вариантов и платформенного чарта `node-local-dns`, `kubeconform -strict`, CRD-схемы, `yamllint`, юнит-тесты парсеров, `rpo.py`, `report.py`, writer-клиента | нет |
 | `cluster` | установка вариантов, отказ мастера под нагрузкой, RPO | да |
 | `cluster` + `destructive` | настоящий `kubectl drain` узла, сетевой `partition`/`degradation` через Chaos Mesh, DNS-матрица; drain вытесняет поды всех вариантов; только по `E2E_ALLOW_DESTRUCTIVE=1` | да |
 | `performance` | пропускная способность и задержка по девяти профилям нагрузки | да |
@@ -32,9 +32,12 @@ python3 -m checks.render
 
 Что проверяется:
 
-- четыре чарта рендерятся с values-файлами из `helm/`, результат проходит
-  `kubeconform -strict` по схемам Kubernetes 1.35 (CRD пропускаются: схем для
-  них нет в `kubernetes-json-schema`, их наличие проверяется отдельно);
+- четыре чарта вариантов и чарт `node-local-dns` 2.1.0 рендерятся с
+  values-файлами из `helm/`, результат проходит `kubeconform -strict` по схемам
+  Kubernetes 1.35 (CRD пропускаются: схем для них нет в
+  `kubernetes-json-schema`, их наличие проверяется отдельно); для
+  `node-local-dns` дополнительно проверяются CiliumLocalRedirectPolicy на
+  `10.96.0.2`, сервис `kube-dns-upstream` и Corefile с зоной `cluster.local`;
 - CR `operators/valkey/valkey-cluster.yaml` валидируется по CRD-схемам из
   `CRDs-catalog`;
 - `yamllint` по `helm/` и `operators/`;
@@ -127,7 +130,6 @@ Performance в параллельный прогон не входит: заме
 | `E2E_DNS_REPEATS` | `1` | сколько раз повторить каждую ячейку DNS-матрицы на одном стенде |
 | `E2E_DNS_ENDPOINTS_INTERVAL_S` | `0.5` | интервал опроса Endpoints `kube-dns` при записи времени удаления адреса |
 | `E2E_DNS_COREDNS_READY_TIMEOUT_S` | `600` | таймаут ожидания новой реплики CoreDNS после остановки узла |
-| `E2E_NODELOCALDNS_MANIFEST` | не задана | путь к локальной копии `nodelocaldns.yaml` для ячеек с NodeLocal |
 | `E2E_NETWORK_OUTAGE_S` | `60` | длительность сетевого разрыва или деградации, с (диапазон из issue #152 — 60–120) |
 | `E2E_NETWORK_DELAY_MS` | `150` | задержка `tc netem` в режиме `degradation`, мс |
 | `E2E_NETWORK_JITTER_MS` | `50` | джиттер `tc netem`, мс |
@@ -261,8 +263,7 @@ Drain перечисляет поды всех namespace (`kubectl get pods -A`)
 Отдельный маркер: `E2E_DNS_MATRIX=1 E2E_ALLOW_DESTRUCTIVE=1 pytest -m dns_matrix`.
 Меряется `redis-cloudpirates`: сколько длится окно, когда его Sentinel не может
 разрешить имя мастера. Две ячейки — отказ только CoreDNS (`dns`) и отказ узла с
-репликой CoreDNS (`zone`), каждая с NodeLocal DNSCache и без него (ячейка с
-NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_MANIFEST`). Для
+репликой CoreDNS (`zone`), обе с постоянно установленным NodeLocal DNSCache. Для
 отдельного прогона (issue #240, FQDN-режим `redis-groundhog2k`) вариант
 переопределяется `E2E_DNS_MATRIX_VARIANTS`; остальные варианты в матрице по
 умолчанию не измеряются.
@@ -273,13 +274,17 @@ NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_M
   узлов и возвращает их через несколько секунд после `scale 0`. На время
   ячейки он выключается, иначе отказ DNS не воспроизводится: без остановки
   автоскейлера CoreDNS вместо нуля реплик остаётся на двух.
-- Манифест `nodelocaldns.yaml` применяется в `kube-system`, а не в namespace
-  варианта, и из него удаляются метки `addonmanager.kubernetes.io/mode:
-  Reconcile` и `kubernetes.io/cluster-service: "true"`: Managed K8s удаляет
-  DaemonSet с этими метками, которого нет в его наборе аддонов, через 10–20 с
-  после старта. Плейсхолдер `__PILLAR__DNS__DOMAIN__` заменяется на домен
-  из Corefile CoreDNS; `__PILLAR__CLUSTER__DNS__` и
-  `__PILLAR__UPSTREAM__SERVERS__` подставляет сам node-cache при старте.
+- Матрица не ставит и не выключает NodeLocal DNSCache: он установлен в
+  `kube-system` постоянно Helm-чартом
+  [node-local-dns 2.1.0](../helm/node-local-dns/values.yaml), команда установки —
+  в [docs/stand.md](../docs/stand.md#nodelocal-dnscache). В `config.cilium`
+  чарт создаёт `CiliumLocalRedirectPolicy` `node-local-dns`: трафик подов к
+  ClusterIP `kube-dns` (`10.96.0.2:53`) перехватывается и направляется в под
+  NodeLocal на том же узле, поэтому `resolv.conf` подов остаётся штатным
+  (`nameserver 10.96.0.2`). Имена `cluster.local` NodeLocal пересылает в
+  созданный чартом сервис `kube-dns-upstream` с подами CoreDNS, остальные — на
+  upstream-серверы узла. Перед ячейкой ждётся готовность всех подов NodeLocal;
+  если их нет, ячейка получает `valid: false`.
 - Узел Managed K8s нельзя погасить через Instance Group: API отвечает «entity
   management is only allowed to managed-kubernetes.nodeGroup». `yc compute
   instance stop` работает, но группа возвращает инстанс в RUNNING через
@@ -297,28 +302,18 @@ NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_M
 - Под мастера из пробы исключается: своё полное имя он разрешает из
   `/etc/hosts`, и `getent` не идёт в CoreDNS, поэтому с ним окно выходило
   нулевым даже при погашенном CoreDNS.
-- На стенде с Cilium в режиме `kube-proxy-replacement: strict` сервисный
-  `kube-dns` DNAT-ится BPF-картой Cilium прямо в поды CoreDNS, поэтому в
-  обычном `ClusterFirst` NodeLocal DNSCache (`169.254.20.10`) DNS-запросы
-  подов не получает: `resolv.conf` подов — `10.96.0.2`. Чтобы ячейка с
-  NodeLocal проверяла именно его, на время ячейки шаблон StatefulSet варианта
-  патчится: `dnsPolicy: None`, `dnsConfig.nameservers: ["169.254.20.10"]`,
-  исходные `options` и кластерные `searches` сохраняются, `updateStrategy`
-  временно `OnDelete`. В `finally` шаблон и стратегия возвращаются, поды
-  пересоздаются с исходным `dnsConfig`, и только после этого NodeLocal
-  выключается. `CiliumLocalRedirectPolicy` не ставится.
-- Ячейка действительна (`valid`), только если реплики CoreDNS и состояние
-  NodeLocal совпадают с заданными и `dns_path.path_valid`: у всех пробных
-  подов `resolv.conf` с ожидаемым nameserver (`169.254.20.10` с NodeLocal,
-  без него — не NodeLocal), активный `getent hosts
-  kubernetes.default.svc.cluster.local` прошёл, прирост счётчиков NodeLocal
-  (в ячейке с ним) и CoreDNS положителен. В артефакт пишутся `dns_probe`
-  (запрос и прирост счётчиков), `dns_path` (`probe_pods`, `probes`,
-  `resolv_matches`, `probes_match`, `path_valid`), `dns_changed`,
-  `dns_config_before`, снимки `cilium_before`/`cilium_after`
-  (`cilium-dbg service list`, backend-адреса `kube-dns`) и счётчики
-  `node_local_requests`/`node_local_hits`/`node_local_misses` (misses —
-  сумма cache и proxy misses).
+- Ячейка действительна (`valid`), только если число реплик CoreDNS совпадает
+  с заданным, поды NodeLocal готовы и `dns_path.path_valid`: у всех пробных
+  подов `resolv.conf` — `nameserver 10.96.0.2`, активный
+  `getent hosts kubernetes.default.svc.cluster.local` прошёл, прирост счётчиков
+  NodeLocal и CoreDNS положителен. В артефакт `dns-{outage}[-rN].json` пишутся `dns_probe`
+  (запрос и прирост счётчиков), `dns_path` (`path: "nodelocal"`, `probe_pods`,
+  `probes`, `resolv_matches`, `probes_match`, `path_valid`), снимки
+  `cilium_before`/`cilium_after` (`cilium-dbg service list`, backend-адреса
+  `kube-dns` и `kube-dns-upstream`), `cilium_inventory`, `node_local_ttl_s` /
+  `node_local_denial_ttl_s` и счётчики
+  `node_local_requests`/`node_local_hits`/`node_local_misses` (misses — сумма
+  cache и proxy misses).
 - Инвентаризация Cilium (`cilium_inventory`) только читает кластер: образы
   `cilium-agent`, `cilium-operator` и `hubble-relay`, поля `cilium-config`
   (`kube-proxy-replacement`, `routing-mode`, `tunnel-protocol`,
@@ -327,8 +322,8 @@ NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_M
   существующие LRP, вывод `cilium-dbg config get kube-proxy-replacement` и
   `cilium-dbg status --verbose`, а также `kubectl auth can-i` на patch
   `cilium-config`, create `CiliumNodeConfig` и `CiliumLocalRedirectPolicy`.
-  Фактических записей в `cilium-config`, `CiliumNodeConfig` и LRP сценарий не
-  делает.
+  Сценарий эти поля не меняет: LRP создаёт Helm-чарт, а записи в
+  `cilium-config` и `CiliumNodeConfig` матрица не делает.
 - `kubectl exec` идёт через API-сервер и занимает около секунды, поэтому
   таймаут пробы — `E2E_DNS_PROBE_TIMEOUT_S` (по умолчанию 5 с), а не 1 с:
   на секунде пробы падали по накладным расходам `exec`, а не по DNS.
@@ -339,11 +334,7 @@ NodeLocal пропускается, если не задан `E2E_NODELOCALDNS_M
   возврата узла сценарий удаляет такие поды во всех namespace через
   `kubectl delete pod --force --grace-period=0` и снимает эти taint-и; счётчики
   до/после и проверка `ok` пишутся в поле `cleanup` артефакта ячейки, провал
-  проверки валит ячейку. При пересоздании подов варианта после смены
-  `dnsConfig` старый под удаляется с ожиданием его исчезновения из API
-  (`kubectl delete pod --wait --grace-period=0`): иначе Terminating-под ещё
-  числится Ready, `wait_ready` возвращается сразу, а следующая ячейка видит
-  старый `resolv.conf`.
+  проверки валит ячейку.
 
 В отчёт по каждому варианту идут `dns_window_s` (сколько проба не отвечала),
 `t_switch_s` (когда сменился адрес мастера) и `dns_quorum_min` (минимум
