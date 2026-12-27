@@ -515,6 +515,7 @@ def _cilium_inventory(kube: Kube) -> dict:
                 "routing-mode",
                 "tunnel-protocol",
                 "enable-bpf-masquerade",
+                "enable-local-redirect-policy",
             )
             if key in data
         }
@@ -1103,6 +1104,10 @@ def _run_cell(
         valid = valid and bool(dns_path.get("path_valid"))
 
         cilium_needles = [KUBE_DNS_CLUSTER_IP, *[pod.ip for pod in coredns.pods() if pod.ip]]
+        upstream_ip = node_local.upstream_cluster_ip()
+        if upstream_ip:
+            cilium_needles.append(upstream_ip)
+        cilium_needles = list(dict.fromkeys(cilium_needles))
         cilium_before = _cilium_snapshot(kube, cilium_needles)
         cilium_inventory = _cilium_inventory(kube)
         placement = _placement_snapshot(kube, coredns, variants, probe_pods)

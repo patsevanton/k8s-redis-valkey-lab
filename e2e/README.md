@@ -283,8 +283,11 @@ Drain перечисляет поды всех namespace (`kubectl get pods -A`)
   NodeLocal на том же узле, поэтому `resolv.conf` подов остаётся штатным
   (`nameserver 10.96.0.2`). Имена `cluster.local` NodeLocal пересылает в
   созданный чартом сервис `kube-dns-upstream` с подами CoreDNS, остальные — на
-  upstream-серверы узла. Перед ячейкой ждётся готовность всех подов NodeLocal;
-  если их нет, ячейка получает `valid: false`.
+  upstream-серверы узла. Перед ячейкой ждётся готовность подов NodeLocal на
+  всех узлах кластера: число подов берётся из `status.desiredNumberScheduled`
+  DaemonSet `node-local-dns` (запасной вариант — число узлов), а набор узлов
+  подов сверяется с набором узлов кластера, чтобы поймать пропуск и дубль; если
+  подов нет, ячейка получает `valid: false`.
 - Узел Managed K8s нельзя погасить через Instance Group: API отвечает «entity
   management is only allowed to managed-kubernetes.nodeGroup». `yc compute
   instance stop` работает, но группа возвращает инстанс в RUNNING через
@@ -310,14 +313,17 @@ Drain перечисляет поды всех namespace (`kubectl get pods -A`)
   (запрос и прирост счётчиков), `dns_path` (`path: "nodelocal"`, `probe_pods`,
   `probes`, `resolv_matches`, `probes_match`, `path_valid`), снимки
   `cilium_before`/`cilium_after` (`cilium-dbg service list`, backend-адреса
-  `kube-dns` и `kube-dns-upstream`), `cilium_inventory`, `node_local_ttl_s` /
+  `kube-dns` и `kube-dns-upstream`; в фильтр явно входят `10.96.0.2`, IP подов
+  CoreDNS и ClusterIP сервиса `kube-dns-upstream`, если он есть),
+  `cilium_inventory`, `node_local_ttl_s` /
   `node_local_denial_ttl_s` и счётчики
   `node_local_requests`/`node_local_hits`/`node_local_misses` (misses — сумма
   cache и proxy misses).
 - Инвентаризация Cilium (`cilium_inventory`) только читает кластер: образы
   `cilium-agent`, `cilium-operator` и `hubble-relay`, поля `cilium-config`
   (`kube-proxy-replacement`, `routing-mode`, `tunnel-protocol`,
-  `enable-bpf-masquerade`) и его метки, наличие DaemonSet `kube-proxy`, CRD
+  `enable-bpf-masquerade`, `enable-local-redirect-policy`) и его метки,
+  наличие DaemonSet `kube-proxy`, CRD
   `ciliumnodeconfigs.cilium.io` и `ciliumlocalredirectpolicies.cilium.io`,
   существующие LRP, вывод `cilium-dbg config get kube-proxy-replacement` и
   `cilium-dbg status --verbose`, а также `kubectl auth can-i` на patch

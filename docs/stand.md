@@ -35,3 +35,13 @@ kubectl -n kube-system get ds,svc,ciliumlocalredirectpolicies -l app.kubernetes.
 kubectl -n kube-system get ciliumlocalredirectpolicies.cilium.io node-local-dns
 kubectl -n kube-system get pods -l app.kubernetes.io/name=node-local-dns,app.kubernetes.io/instance=node-local-dns
 ```
+
+Сам факт наличия CRD и объекта LRP ещё не значит, что перехват работает: в Cilium v1.15 Local Redirect Policy выключена по умолчанию, пока в `cilium-config` не включён `enable-local-redirect-policy`. Проверить значение флага и активные правила можно только чтением:
+
+```bash
+kubectl -n kube-system get configmap cilium-config \
+  -o jsonpath='{.data.enable-local-redirect-policy}{"\n"}'
+kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg lrp list
+```
+
+В выводе `lrp list` должна быть активная запись `kube-system/node-local-dns` для `kube-system/kube-dns` с `10.96.0.2:53/UDP` и `10.96.0.2:53/TCP`; порт `9153` остаётся обычным ClusterIP. У `cilium-config` метка `addonmanager.kubernetes.io/mode: Reconcile`: конфигом управляет Managed K8s, поэтому ручную правку кластер может откатить. Обе команды выше ничего не меняют.
