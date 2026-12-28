@@ -9,8 +9,10 @@
 - включает `config.cilium` и `config.localDnsIp: 10.96.0.2` — тот же адрес, что у ClusterIP сервиса `kube-dns`;
 - создаёт `CiliumLocalRedirectPolicy` `node-local-dns`: она перехватывает трафик подов к `10.96.0.2:53` (UDP и TCP) и направляет его в под NodeLocal на том же узле по меткам `app.kubernetes.io/name=node-local-dns` и `app.kubernetes.io/instance=node-local-dns`;
 - запускает DaemonSet без `hostNetwork`; под NodeLocal слушает `0.0.0.0:53` и отдаёт метрики на порту 9253;
-- создаёт сервис `kube-dns-upstream` с селектором `k8s-app: kube-dns` — в него NodeLocal пересылает имена `cluster.local:53` (`forward . __PILLAR__CLUSTER__DNS__`), чтобы не попасть снова в перехватываемый LRP `kube-dns`; остальные имена уходят на upstream-серверы узла (`__PILLAR__UPSTREAM__SERVERS__`);
-- задаёт зону `cluster.local:53` с кэшем 30 с и denial 5 с, `.:53` — с тем же кэшем; `errors`, `reload`, `log`, `bind 0.0.0.0`, `forward`, `prometheus` и `health` включены шаблоном чарта.
+- создаёт сервис `kube-dns-upstream` с селектором `k8s-app: kube-dns` — в него NodeLocal пересылает имена `cluster.local:53` и обратные зоны `in-addr.arpa:53`, `ip6.arpa:53` (`forward . __PILLAR__CLUSTER__DNS__`), чтобы не попасть снова в перехватываемый LRP `kube-dns`; остальные имена уходят на upstream-серверы узла (`__PILLAR__UPSTREAM__SERVERS__`);
+- задаёт зоны `cluster.local:53`, `in-addr.arpa:53` и `ip6.arpa:53` с кэшем 30 с и denial 5 с, `.:53` — с тем же кэшем; `errors`, `reload`, `log`, `bind 0.0.0.0`, `forward`, `prometheus` и `health` включены шаблоном чарта.
+
+Обратные зоны нужны в CoreDNS: он отвечает на PTR подов (`pods insecure`) и сервисов и передаёт внешние адреса дальше по `fallthrough`. Без них NodeLocal отправлял PTR на upstream узла, и `getent hosts <ip>` из пода не находил имя пода. На этом падала установка `redis-groundhog2k`: её init-скрипт проверяет так адрес мастера (`No valid DNS entry found!`) и не поднимал реплики.
 
 `resolv.conf` подов при этом штатный: `nameserver 10.96.0.2`, как и в обычном `ClusterFirst`. `dnsConfig.options` (`ndots: 2`, `timeout: 1`, `attempts: 2`) в [helm/redis-cloudpirates/values.yaml](../helm/redis-cloudpirates/values.yaml) остаются.
 

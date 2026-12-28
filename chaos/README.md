@@ -5,6 +5,7 @@
 ## Установка
 
 ```bash
+kubectl create namespace redis-valkey-lab --dry-run=client -o yaml | kubectl apply -f -
 helm repo add chaos-mesh https://charts.chaos-mesh.org
 helm repo update chaos-mesh
 helm upgrade --install chaos-mesh chaos-mesh/chaos-mesh \
@@ -15,7 +16,7 @@ helm upgrade --install chaos-mesh chaos-mesh/chaos-mesh \
   --wait --timeout=10m
 ```
 
-`chaos/values.yaml` включает namespace-scoped режим: `clusterScoped: false` и `controllerManager.targetNamespace: redis-valkey-lab`. Controller-manager видит только namespace стенда, `dashboard`, `dnsServer` и `prometheus` выключены, `chaosDaemon` настроен на containerd, а `pod-failure` использует `registry.k8s.io/pause:3.10` вместо недоступного из стенда `gcr.io`. ClusterRole чарт всё равно создаёт: заменить его на Role он не умеет. В 2.8.10 чарт сам выдаёт ClusterRole права на cluster-scoped `RemoteCluster`; в 2.8.9 их не хватало, и controller-manager падал в CrashLoop.
+`chaos/values.yaml` включает namespace-scoped режим: `clusterScoped: false` и `controllerManager.targetNamespace: redis-valkey-lab`. Namespace `redis-valkey-lab` должен существовать до установки: чарт создаёт в нём RoleBinding для target namespace, и если namespace ещё нет, чарт выдаёт предупреждение `namespaces "redis-valkey-lab" not found`, а controller-manager остаётся без прав и падает в CrashLoop на синхронизации кэша. Если namespace появился позже, достаточно повторить `helm upgrade --install`. Controller-manager видит только namespace стенда, `dashboard`, `dnsServer` и `prometheus` выключены, `chaosDaemon` настроен на containerd, а `pod-failure` использует `registry.k8s.io/pause:3.10` вместо недоступного из стенда `gcr.io`. ClusterRole чарт всё равно создаёт: заменить его на Role он не умеет. В 2.8.10 чарт сам выдаёт ClusterRole права на cluster-scoped `RemoteCluster`; в 2.8.9 их не хватало, и controller-manager падал в CrashLoop.
 
 Проверка, что controller и daemon поднялись:
 
@@ -24,6 +25,7 @@ kubectl -n chaos-mesh rollout status deployment/chaos-controller-manager
 kubectl -n chaos-mesh get pods -o wide
 kubectl -n chaos-mesh get daemonset chaos-daemon
 kubectl -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon -o wide
+kubectl -n redis-valkey-lab get rolebinding chaos-mesh-chaos-controller-manager-target-namespace
 kubectl get crd networkchaos.chaos-mesh.org
 ```
 
