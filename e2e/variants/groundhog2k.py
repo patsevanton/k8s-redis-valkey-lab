@@ -1,4 +1,4 @@
-"""Redis 8.12.2, community-чарт groundhog2k: Sentinel — сайдкар, анонс по IP."""
+"""Redis 8.12.2, community-чарт groundhog2k: Sentinel — сайдкар, анонс по FQDN."""
 
 from __future__ import annotations
 

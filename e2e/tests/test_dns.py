@@ -248,7 +248,7 @@ def test_ask_resolves_hostname_answer_through_dns() -> None:
 
 
 def test_ask_does_not_resolve_ip_answer() -> None:
-    """groundhog2k анонсирует по IP: DNS ему не нужен, лишний exec не делается."""
+    """Если Sentinel ответил IP-адресом, DNS для него не нужен, лишний exec не делается."""
 
     variant = FakeAskVariant("10.112.2.195\n6379")
     ask = _ask(variant, {"pod-0": SentinelTarget("pod-0", "redis-sentinel")})

@@ -8,7 +8,7 @@
   <rect width="972" height="880" fill="#f8fafc"/>
 
   <text x="24" y="40" font-size="18" font-weight="700" fill="#0f172a">Отказ зоны с репликой CoreDNS: почему 2 живых Sentinel не отвечают</text>
-  <text x="24" y="64" font-size="13" fill="#475569">FQDN-варианты redis-cloudpirates и valkey-official: Sentinel синхронно разрешает имя мастера и других Sentinel через CoreDNS.</text>
+  <text x="24" y="64" font-size="12.5" fill="#475569">FQDN-варианты redis-cloudpirates, valkey-official и redis-groundhog2k: Sentinel синхронно разрешает имена мастера и других Sentinel через CoreDNS.</text>
 
   <!-- 1. Zones and CoreDNS -->
   <rect x="24" y="82" width="924" height="232" rx="11" fill="#ffffff" stroke="#dbe3ee"/>
@@ -116,5 +116,5 @@
   <rect x="44" y="790" width="884" height="30" rx="5" fill="#fef2f2" stroke="#fecaca"/>
   <text x="486" y="810" font-size="12.5" fill="#7f1d1d" text-anchor="middle">2 живых Sentinel — большинство 2 из 3: кворум есть, но их основной поток заблокирован в getaddrinfo. Причина — мёртвый endpoint CoreDNS.</text>
 
-  <text x="24" y="858" font-size="12" fill="#64748b">redis-groundhog2k использует IP-адреса: DNS его не задевает, но у него отдельная проблема — устаревший список Sentinel.</text>
+  <text x="24" y="858" font-size="12" fill="#64748b">redis-groundhog2k тоже FQDN (haMode.useDnsNames: true): та же DNS-зависимость; старые IP не копятся после SENTINEL RESET.</text>
 </svg>
