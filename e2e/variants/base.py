@@ -408,9 +408,10 @@ class Variant:
     def resolve(self, address: str, port: int) -> Node:
         """Адрес из Sentinel/CLUSTER NODES → под.
 
-        Sentinel у CloudPirates и официального чарта Valkey анонсирует FQDN, у
-        groundhog2k — IP. Поэтому сначала ищем по IP, затем по первому
-        лейблу имени (это имя пода) и только потом сдаёмся.
+        Все Sentinel-варианты в текущем профиле анонсируют FQDN (у groundhog2k
+        для этого включён `haMode.useDnsNames: true`); IP остаётся поддержкой
+        прежних замеров и кластерных адресов. Поэтому сначала ищем по IP, затем
+        по первому лейблу имени (это имя пода) и только потом сдаёмся.
         """
 
         by_ip, by_name = self._pods_by_address()
