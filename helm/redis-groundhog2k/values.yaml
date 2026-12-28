@@ -14,6 +14,11 @@ haMode:
   quorum: 2
   downAfterMilliseconds: 5000
   failoverTimeout: 60000
+  # Анонс по FQDN вместо IP снимает накопление устаревших записей Sentinel
+  # после смены адресов подов
+  # (https://github.com/groundhog2k/helm-charts/issues/1640); подробности и
+  # цена в виде DNS-зависимости — в docs/groundhog2k-fqdn.md.
+  useDnsNames: true
 
 storage:
   # 40 ГиБ — два блока network-ssd: на 10 ГиБ AOF не успевал за записью,
