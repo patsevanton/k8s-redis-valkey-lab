@@ -134,7 +134,16 @@ class Variant(Protocol):
 
 ### 5.3 Отказ узла (`test_node_failure`)
 
-`yc compute instance stop` узла с мастером (или с лидером шарда). Инварианты: мастер сменился, кворум/слоты восстановились, writer продолжил запись. Метрики — как в 5.1 плюс время до `Ready` узла. Только на эфемерном стенде.
+Две последовательные остановки ВМ (`yc compute instance stop`) в одной целевой зоне, чтобы гарантированно задеть мастера всех четырёх вариантов без сведения их на одну ВМ:
+
+- **Подготовка:** перевести мастеров всех четырёх вариантов на поды целевой зоны (у `valkey-operator` сохранить раскладку мастеров 1/1/1 по зонам).
+- **Изоляция CoreDNS:** на останавливаемой ВМ не должно быть реплики CoreDNS (влияние мёртвого endpoint CoreDNS проверяется только отдельной серией, см. 5.7 и issue #253).
+- **Предусловия перед каждой остановкой:** отсутствие реплики CoreDNS на целевой ВМ; у Sentinel-вариантов, проверяемых на этом шаге, целевой под — текущий мастер (`role:master`), `ckquorum` — `OK 3 usable`, в списках Sentinel нет старых IP; у `valkey-operator` на шаге, где проверяется его мастер, — раскладка мастеров 1/1/1 и `cluster_state:ok` (на другом шаге достаточно `cluster_state:ok` и `cluster_slots_fail:0`).
+- **Метрики от единого `T0`** (начало вызова `yc compute instance stop`): `t_not_ready_s`, `t_stop_call_end_s`, `+try-failover` / `+switch-master` (или время принятия failover у `valkey-operator`), `t_pod_running_s`, `t_pod_ready_s`, задержка `Multi-Attach`, время возврата кворума (`OK 3 usable`) или `cluster_state:ok`, `writes_lost` через `WAIT`.
+- **Инварианты:** мастер сменился, кворум/слоты восстановились, writer продолжил запись без потерь сверх RPO.
+- **Возврат и очистка перед второй остановкой:** дождаться `Ready` узла и подов, удалить `ContainerStatusUnknown`, снять taint-и `node.cloudprovider.kubernetes.io/shutdown`, `node.kubernetes.io/unreachable`, `node.kubernetes.io/not-ready`, повторно проверить мастера и кворум/слоты.
+
+Только на эфемерном стенде. Подробная методика — в `docs/node-failure.md`.
 
 ### 5.4 Отказ зоны (`test_zone_failure`)
 
