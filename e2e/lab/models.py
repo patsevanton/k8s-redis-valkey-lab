@@ -25,6 +25,8 @@ class Pod:
     # Namespace нужен копиям одного варианта: имена подов у них совпадают,
     # а drain и отчёт должны различать `...-a/redis-0` и `...-b/redis-0`.
     namespace: str = ""
+    # UID отличает пересозданный StatefulSet-под с тем же именем.
+    uid: str = ""
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,7 @@ class Health:
     master: tuple[str, int] | None = None
     master_agreement: bool | None = None
     ckquorum_ok: bool | None = None
+    ckquorum_usable: int | None = None
     cluster_state: str | None = None
     slots_assigned: int | None = None
     slots_fail: int | None = None

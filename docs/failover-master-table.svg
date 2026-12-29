@@ -13,22 +13,22 @@
   <text x="825" y="105" font-size="13.5" font-weight="700" fill="#475569">WAIT N</text>
 
   <text x="53.46" y="156" font-size="14.5" fill="#991b1b">redis-cloudpirates</text>
-  <text x="285" y="156" font-size="14.5" fill="#0f172a">3,4 с</text>
-  <text x="470" y="156" font-size="14.5" fill="#0f172a">12,8 с</text>
+  <text x="285" y="156" font-size="14.5" font-weight="700" fill="#166534">3,2 с · минимум</text>
+  <text x="470" y="156" font-size="14.5" fill="#0f172a">19,8 с</text>
   <text x="825" y="156" font-size="14.5" fill="#0f172a">2</text>
 
   <text x="53.46" y="198" font-size="14.5" fill="#991b1b">redis-groundhog2k</text>
-  <text x="285" y="198" font-size="14.5" fill="#0f172a">4,0 с</text>
-  <text x="470" y="198" font-size="14.5" fill="#0f172a">11,6 с</text>
+  <text x="285" y="198" font-size="14.5" fill="#0f172a">4,3 с</text>
+  <text x="470" y="198" font-size="14.5" fill="#0f172a">12,2 с</text>
   <text x="825" y="198" font-size="14.5" fill="#0f172a">2</text>
 
   <text x="53.46" y="240" font-size="14.5" fill="#3730a3">valkey-official</text>
-  <text x="285" y="240" font-size="14.5" font-weight="700" fill="#166534">3,0 с · минимум</text>
-  <text x="470" y="240" font-size="14.5" fill="#0f172a">16,0 с</text>
+  <text x="285" y="240" font-size="14.5" fill="#0f172a">6,7 с</text>
+  <text x="470" y="240" font-size="14.5" fill="#0f172a">14,2 с</text>
   <text x="825" y="240" font-size="14.5" fill="#0f172a">2</text>
 
   <text x="53.46" y="282" font-size="14.5" fill="#3730a3">valkey-operator</text>
-  <text x="285" y="282" font-size="14.5" fill="#0f172a">8,1 с</text>
-  <text x="470" y="282" font-size="14.5" font-weight="700" fill="#166534">8,8 с · минимум</text>
+  <text x="285" y="282" font-size="14.5" fill="#0f172a">9,2 с</text>
+  <text x="470" y="282" font-size="14.5" font-weight="700" fill="#166534">8,6 с · минимум</text>
   <text x="825" y="282" font-size="14.5" fill="#0f172a">1</text>
 </svg>

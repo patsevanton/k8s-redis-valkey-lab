@@ -21,6 +21,7 @@ from lab.models import Health, LabError, Node, Placement, Pod, PodReturnState, z
 from lab.parsing import (
     overlapping_slots,
     parse_ckquorum,
+    parse_ckquorum_usable,
     parse_cluster_info,
     parse_cluster_node_lines,
     parse_info,
@@ -262,19 +263,21 @@ class Variant:
 
         self.kube.delete_pod(pod, wait=False, grace=0 if force else None)
 
-    def nodes(self) -> list[Node]:
+    def nodes(self, *, timeout: float | None = None) -> list[Node]:
         raise NotImplementedError
 
-    def master(self) -> Node:
+    def master(self, *, timeout: float | None = None) -> Node:
         raise NotImplementedError
 
-    def replicas(self) -> list[Node]:
+    def replicas(self, *, timeout: float | None = None) -> list[Node]:
         raise NotImplementedError
 
     def wait_replicas(self) -> int:
         return self.spec.write_wait_replicas
 
-    def write_node(self) -> Node:
+    def write_node(
+        self, key_prefix: str | None = None, *, timeout: float | None = None
+    ) -> Node:
         """Узел, в который пишет сценарий: у Sentinel это мастер.
 
         У кластера мастеров несколько, и ключи writer-клиента живут в одном слоте
@@ -282,12 +285,12 @@ class Variant:
         принадлежит, иначе каждый SET получает MOVED.
         """
 
-        return self.master()
+        return self.master(timeout=timeout)
 
-    def masters(self) -> list[Node]:
+    def masters(self, *, timeout: float | None = None) -> list[Node]:
         """Все мастера: у Sentinel один, у кластера по одному на шард."""
 
-        return [self.master()]
+        return [self.master(timeout=timeout)]
 
     def placement(self) -> list[Placement]:
         """Под данных → зона и роль. Роль берётся из текущей топологии."""
@@ -459,24 +462,50 @@ class SentinelVariant(Variant):
             timeout=timeout,
         )
 
-    def _first_answer(self, *args: str) -> tuple[SentinelTarget, str]:
+    def _ordered_targets(self, preferred: str | None) -> list[SentinelTarget]:
+        targets = self.sentinel_targets()
+        if preferred:
+            targets.sort(key=lambda target: target.pod != preferred)
+        return targets
+
+    def _first_answer(
+        self,
+        *args: str,
+        timeout: float | None = None,
+        preferred: str | None = None,
+    ) -> tuple[SentinelTarget, str]:
         errors: list[str] = []
-        for target in self.sentinel_targets():
+        for target in self._ordered_targets(preferred):
             try:
-                return target, self.ask_sentinel(target, *args)
+                return target, self.ask_sentinel(target, *args, timeout=timeout)
             except LabError as exc:
                 errors.append(f"{target.pod}: {exc}")
         raise VariantError(f"{self.name}: ни один Sentinel не ответил: {'; '.join(errors)}")
 
-    def master(self) -> Node:
+    def write_node(
+        self, key_prefix: str | None = None, *, timeout: float | None = None
+    ) -> Node:
+        return self.master(timeout=timeout)
+
+    def master(
+        self, *, timeout: float | None = None, preferred: str | None = None
+    ) -> Node:
         _, answer = self._first_answer(
-            "SENTINEL", "get-master-addr-by-name", str(self.spec.master_group)
+            "SENTINEL",
+            "get-master-addr-by-name",
+            str(self.spec.master_group),
+            timeout=timeout,
+            preferred=preferred,
         )
         address, port = parse_sentinel_master(answer)
         return replace(self.resolve(address, port), role="master")
 
-    def replicas(self) -> list[Node]:
-        _, answer = self._first_answer("SENTINEL", "replicas", str(self.spec.master_group))
+    def replicas(
+        self, *, timeout: float | None = None, preferred: str | None = None
+    ) -> list[Node]:
+        _, answer = self._first_answer(
+            "SENTINEL", "replicas", str(self.spec.master_group), timeout=timeout, preferred=preferred
+        )
         replicas: list[Node] = []
         for node in parse_sentinel_replicas(answer):
             try:
@@ -485,19 +514,31 @@ class SentinelVariant(Variant):
                 continue
         return replicas
 
-    def nodes(self) -> list[Node]:
-        master = self.master()
-        return [master, *self.replicas()]
+    def nodes(
+        self, *, timeout: float | None = None, preferred: str | None = None
+    ) -> list[Node]:
+        master = self.master(timeout=timeout, preferred=preferred)
+        return [master, *self.replicas(timeout=timeout, preferred=preferred)]
 
-    def health(self) -> Health:
+    def masters(
+        self, *, timeout: float | None = None, preferred: str | None = None
+    ) -> list[Node]:
+        return [self.master(timeout=timeout, preferred=preferred)]
+
+    def health(self, *, timeout: float | None = None, preferred: str | None = None) -> Health:
         expected = self.spec.quorum
         answered: list[tuple[str, int]] = []
         ckquorum: bool | None = None
-        for target in self.sentinel_targets():
+        usable: int | None = None
+        for target in self._ordered_targets(preferred):
             try:
                 address, port = parse_sentinel_master(
                     self.ask_sentinel(
-                        target, "SENTINEL", "get-master-addr-by-name", str(self.spec.master_group)
+                        target,
+                        "SENTINEL",
+                        "get-master-addr-by-name",
+                        str(self.spec.master_group),
+                        timeout=timeout,
                     )
                 )
             except (LabError, ValueError):
@@ -505,9 +546,15 @@ class SentinelVariant(Variant):
             answered.append((address, port))
             if ckquorum is None:
                 try:
-                    ckquorum = parse_ckquorum(
-                        self.ask_sentinel(target, "SENTINEL", "ckquorum", str(self.spec.master_group))
+                    text = self.ask_sentinel(
+                        target,
+                        "SENTINEL",
+                        "ckquorum",
+                        str(self.spec.master_group),
+                        timeout=timeout,
                     )
+                    ckquorum = parse_ckquorum(text)
+                    usable = parse_ckquorum_usable(text)
                 except LabError:
                     ckquorum = False
         agreement = len(set(answered)) == 1 if answered else False
@@ -519,7 +566,38 @@ class SentinelVariant(Variant):
             master=answered[0] if answered else None,
             master_agreement=agreement,
             ckquorum_ok=ckquorum,
+            ckquorum_usable=usable,
         )
+
+    def _data_cli(self, pod: str, *args: str, timeout: float | None = None) -> str:
+        """Команда серверу данных: redis-cli или valkey-cli в зависимости от образа."""
+
+        last_error: Exception | None = None
+        for cli in ("redis-cli", "valkey-cli"):
+            try:
+                return self.kube.exec(
+                    pod,
+                    [cli, "--no-auth-warning", "-p", str(self.spec.data_port), *args],
+                    container=self.spec.data_container,
+                    timeout=timeout,
+                )
+            except LabError as exc:
+                last_error = exc
+        raise VariantError(f"{self.name}: команда {args} не выполнена в {pod}: {last_error}")
+
+    def set_replica_priority(
+        self, pod: str, priority: int, *, timeout: float | None = None
+    ) -> None:
+        self._data_cli(pod, "CONFIG", "SET", "replica-priority", str(priority), timeout=timeout)
+
+    def force_failover(self, *, timeout: float | None = None) -> str:
+        _, answer = self._first_answer(
+            "SENTINEL", "FAILOVER", str(self.spec.master_group), timeout=timeout
+        )
+        text = answer.strip()
+        if text != "OK":
+            raise VariantError(f"{self.name}: SENTINEL FAILOVER вернул {text!r}")
+        return text
 
     def pod_return_state(self, pod: str) -> PodReturnState:
         current = next((item for item in self.data_pods() if item.name == pod), None)
@@ -574,6 +652,18 @@ class SentinelVariant(Variant):
 
 
 @dataclass(frozen=True)
+class ClusterRecord:
+    """Строка CLUSTER NODES с разрешённым подом и master_id."""
+
+    pod: str
+    node_id: str
+    role: str
+    master_id: str
+    slots: list[tuple[int, int]]
+    flags: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ClusterView:
     nodes: list[tuple[Node, list[tuple[int, int]]]]
 
@@ -604,8 +694,49 @@ class ClusterView:
 
 
 class ClusterVariant(Variant):
-    def cluster_view(self) -> ClusterView:
+    def cluster_records(
+        self, *, timeout: float | None = None, preferred: str | None = None
+    ) -> list[ClusterRecord]:
+        _, output = self._cluster_text("CLUSTER", "NODES", timeout=timeout, preferred=preferred)
+        records: list[ClusterRecord] = []
+        for line in output.splitlines():
+            parts = line.split()
+            if len(parts) < 8:
+                continue
+            flags = tuple(parts[2].split(","))
+            if "noaddr" in flags:
+                continue
+            try:
+                parsed = parse_cluster_node_lines(line)
+            except Exception:  # noqa: BLE001 — частичный вывод во время отказа
+                parsed = []
+            if not parsed:
+                continue
+            node, slots = parsed[0]
+            try:
+                pod = self.resolve(node.ip, node.port).pod
+            except VariantError:
+                continue
+            records.append(
+                ClusterRecord(
+                    pod=pod,
+                    node_id=node.node_id,
+                    role=node.role,
+                    master_id="" if parts[3] in {"-", ""} else parts[3],
+                    slots=list(slots),
+                    flags=flags,
+                )
+            )
+        if not records:
+            raise VariantError(f"{self.name}: CLUSTER NODES не содержит известных подов")
+        return records
+
+    def cluster_view(
+        self, *, timeout: float | None = None, preferred: str | None = None
+    ) -> ClusterView:
         pods = self.data_pods()
+        if preferred:
+            pods = sorted(pods, key=lambda item: item.name != preferred)
         if not pods:
             raise VariantError(f"{self.name}: нет подов с данными")
         last_error: Exception | None = None
@@ -615,6 +746,7 @@ class ClusterVariant(Variant):
                     pod.name,
                     ["redis-cli", "--no-auth-warning", "-p", str(self.spec.data_port), "CLUSTER", "NODES"],
                     container=self.spec.data_container,
+                    timeout=timeout,
                 )
             except LabError as exc:
                 last_error = exc
@@ -632,28 +764,46 @@ class ClusterVariant(Variant):
             return ClusterView(resolved)
         raise VariantError(f"{self.name}: CLUSTER NODES не получен: {last_error}")
 
-    def master(self) -> Node:
-        return self.cluster_view().master()
+    def master(
+        self, *, timeout: float | None = None, preferred: str | None = None
+    ) -> Node:
+        return self.cluster_view(timeout=timeout, preferred=preferred).master()
 
-    def write_node(self) -> Node:
-        return self.cluster_view().master_for_slot(
-            key_slot(key_prefix_for(self.spec.copy).encode())
-        )
+    def write_node(
+        self, key_prefix: str | None = None, *, timeout: float | None = None
+    ) -> Node:
+        prefix = key_prefix or key_prefix_for(self.spec.copy)
+        return self.cluster_view(timeout=timeout).master_for_slot(key_slot(prefix.encode()))
 
-    def masters(self) -> list[Node]:
-        return [node for node, _ in self.cluster_view().primaries()]
+    def masters(
+        self, *, timeout: float | None = None, preferred: str | None = None
+    ) -> list[Node]:
+        return [
+            node
+            for node, _ in self.cluster_view(timeout=timeout, preferred=preferred).primaries()
+        ]
 
-    def replicas(self) -> list[Node]:
-        return [node for node, _ in self.cluster_view().nodes if node.role == "replica"]
+    def replicas(
+        self, *, timeout: float | None = None, preferred: str | None = None
+    ) -> list[Node]:
+        return [
+            node
+            for node, _ in self.cluster_view(timeout=timeout, preferred=preferred).nodes
+            if node.role == "replica"
+        ]
 
-    def nodes(self) -> list[Node]:
-        return [node for node, _ in self.cluster_view().nodes]
+    def nodes(
+        self, *, timeout: float | None = None, preferred: str | None = None
+    ) -> list[Node]:
+        return [node for node, _ in self.cluster_view(timeout=timeout, preferred=preferred).nodes]
 
     def read_nodes(self) -> list[Node]:
         return self.masters()
 
-    def health(self) -> Health:
+    def health(self, *, timeout: float | None = None, preferred: str | None = None) -> Health:
         pods = self.data_pods()
+        if preferred:
+            pods = sorted(pods, key=lambda item: item.name != preferred)
         info: dict[str, str] = {}
         for pod in pods:
             try:
@@ -662,6 +812,7 @@ class ClusterVariant(Variant):
                         pod.name,
                         ["redis-cli", "--no-auth-warning", "-p", str(self.spec.data_port), "CLUSTER", "INFO"],
                         container=self.spec.data_container,
+                        timeout=timeout,
                     )
                 )
                 break
@@ -669,7 +820,7 @@ class ClusterVariant(Variant):
                 continue
         if not info:
             return Health(kind="cluster", ready=False)
-        view = self.cluster_view()
+        view = self.cluster_view(timeout=timeout, preferred=preferred)
         conflicts = view.conflicts()
         assigned = _int(info.get("cluster_slots_assigned"))
         failed = _int(info.get("cluster_slots_fail"))
@@ -689,7 +840,7 @@ class ClusterVariant(Variant):
             master_agreement=not conflicts,
         )
 
-    def _cluster_exec(self, pod: str, *args: str) -> str:
+    def _cluster_exec(self, pod: str, *args: str, timeout: float | None = None) -> str:
         return self.kube.exec(
             pod,
             [
@@ -700,16 +851,22 @@ class ClusterVariant(Variant):
                 *args,
             ],
             container=self.spec.data_container,
+            timeout=timeout,
         )
 
-    def _cluster_text(self, *args: str, preferred: str | None = None) -> tuple[str, str]:
+    def _cluster_text(
+        self,
+        *args: str,
+        preferred: str | None = None,
+        timeout: float | None = None,
+    ) -> tuple[str, str]:
         pods = self.data_pods()
         if preferred:
             pods = sorted(pods, key=lambda item: item.name != preferred)
         last_error: Exception | None = None
         for pod in pods:
             try:
-                output = self._cluster_exec(pod.name, *args).strip()
+                output = self._cluster_exec(pod.name, *args, timeout=timeout).strip()
             except LabError as exc:
                 last_error = exc
                 continue
@@ -719,6 +876,11 @@ class ClusterVariant(Variant):
         raise VariantError(
             f"{self.name}: {' '.join(args)} не получен: {last_error}"
         )
+
+    def cluster_failover(self, pod: str, *, timeout: float | None = None) -> str:
+        """Плановая смена мастера шарда на реплике `pod`."""
+
+        return self._cluster_exec(pod, "CLUSTER", "FAILOVER", timeout=timeout).strip()
 
     def pod_return_state(self, pod: str) -> PodReturnState:
         pods = self.data_pods()
@@ -867,15 +1029,24 @@ class RedisFactory:
     фабрику снова; та заново спрашивает у Sentinel/кластера, кто теперь мастер.
     """
 
-    def __init__(self, variant: Variant, *, socket_timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        variant: Variant,
+        *,
+        socket_timeout: float = 5.0,
+        key_prefix: str | None = None,
+        lookup_timeout: float | None = None,
+    ) -> None:
         self.variant = variant
         self.socket_timeout = socket_timeout
+        self.key_prefix = key_prefix
+        self.lookup_timeout = lookup_timeout
         self._forwards: list[Any] = []
 
     def __call__(self) -> Any:
         import redis as redis_py
 
-        node = self.variant.write_node()
+        node = self.variant.write_node(self.key_prefix, timeout=self.lookup_timeout)
         forward = self.variant.kube.open_port_forward(node.pod, node.port)
         self._forwards.append(forward)
         return redis_py.Redis(

@@ -42,27 +42,51 @@ Writer и пробы живут в отдельных подах-пробах с
 
 6. После прогона проверить, что CR экспериментов удалены (`kubectl -n redis-valkey-lab get podchaos,networkchaos,stresschaos,schedule`), и заполнить замеры в разделе ниже. Процедура уборки Chaos Mesh — в [chaos/README.md](../chaos/README.md).
 
-**Результаты.** Таблицы и прогоны `20261222-adf-network2`, `20261222-adf-network2-vo`, `20261222-adf-network2-gh` и порог деградации #232 (`20261226-issue232-*`) сняты в прежнем IP-профиле `redis-groundhog2k` (анонс по IP); для этого варианта они исторические. `20261222-adf-network2` — три Sentinel-варианта, `20261222-adf-network2-vo` — `valkey-operator` после исправления разбора `redis-cli -c` (фильтр строк `-> Redirected to slot ...`, регрессионный тест в `e2e/tests/test_partition.py`), `20261222-adf-network2-gh` — `redis-groundhog2k` после `SENTINEL RESET redisha` на всех трёх подах: устаревшие записи Sentinel от прошлой смены IP ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)) в первом прогоне не дали живым зонам выбрать мастера, и вышло ложное «отсутствие failover». После сброса результат ниже.
+## Текущий FQDN-профиль
 
-**Текущий FQDN-профиль (`20261228-final-network-partition`).** Прогон на git_sha `c0af813`, у `redis-groundhog2k` включён `haMode.useDnsNames: true`. Все восемь прогонов (четыре варианта × `partition` и `degradation`) прошли инварианты, `writes_lost: 0`. В `partition` Sentinel-варианты переключили мастера за 1,1 с: у `redis-groundhog2k` — `masters_max: 2`, кворум min 1, подтверждено 1403 записи, ошибки writer `WAIT=52; timeout=8`, репликация восстановлена за 13,6 с, здоровье за 10,4 с; у `valkey-operator` `cluster_state:fail`, `slots_fail_max: 5461`, затем `slots_fail: 0` и `cluster_state:ok`. В `degradation` мастер не менялся у всех вариантов: у `redis-groundhog2k` `masters_max: 1`, кворум min 3, подтверждено 957 записей, ошибки writer `WAIT=4; timeout=29`, репликация и здоровье восстановлены за 1,1 и 10,5 с; у `valkey-operator` `cluster_fail_seen: false`, `slots_fail_max: 0`. Артефакты — `e2e/artifacts/20261228-final-network-partition/`.
+**Прогон `20261228-final-network-partition` (git_sha `c0af813`).** У `redis-groundhog2k` включён `haMode.useDnsNames: true`; остальные Sentinel-варианты также анонсируют адреса по FQDN. Все восемь прогонов (четыре варианта × `partition` и `degradation`) прошли инварианты, `writes_lost: 0`. Артефакты — `e2e/artifacts/20261228-final-network-partition/`.
+
+`network_partition` (DROP между одной зоной и остальными, 60 с; отрезана зона текущего мастера у Sentinel или зона с большинством мастеров шардов у оператора — `ru-central1-d` у `redis-cloudpirates`, `ru-central1-a` у `redis-groundhog2k`, `valkey-official` и `valkey-operator`):
+
+| Вариант | Подтверждено записей | Скорость, з/с | Ошибки writer | Split-brain в окне | Смена мастера, с | Репликация, с | Health, с | Запись после снятия, с |
+| --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| `redis-cloudpirates` | 1413 | 8,55 | `WAIT=48; timeout=8` | да: мастер в отрезанной зоне и новый в живой, `masters_max: 2`, кворум min 1 | 1,1 | 14,5 | 11,3 | 0,2 |
+| `redis-groundhog2k` | 1403 | 8,64 | `WAIT=52; timeout=8` | да: то же, `masters_max: 2`, кворум min 1 | 1,1 | 13,6 | 10,4 | 0,2 |
+| `valkey-official` | 1420 | 8,63 | `WAIT=53; timeout=8` | да: то же, `masters_max: 2`, кворум min 1 | 1,1 | 14,4 | 11,1 | 0,3 |
+| `valkey-operator` | 942 | 5,58 | `CLUSTERDOWN=646; WAIT=18` | нет; `cluster_state:fail`, `slots_fail_max: 5461`, затем `cluster_state:ok` и 16384 слота | — | 16,7 | 13,4 | 6,2 |
+
+В `network_partition` Sentinel-варианты теряют мастера в отрезанной зоне: `masters_max: 2` — старый мастер остаётся в изоляции (клиенты туда не попадают), в живых зонах Sentinel выбирают нового; кворум в окне опускается до 1 из 3, но после снятия снова 3 из 3. У `valkey-operator` при изоляции зоны с большинством мастеров шардов кластер переходит в `cluster_state:fail` и часть слотов не обслуживается (`slots_fail_max: 5461`), первая подтверждённая запись в окне — через 67,3 с; после снятия `slots_fail: 0`, `cluster_state:ok`. Ошибки `WAIT`/`timeout` у Sentinel-вариантов — это `WAIT 1` в момент выбора мастера и таймауты `redis-cli` в отрезанной зоне; `CLUSTERDOWN` у оператора — ожидаемый отказ слотов.
+
+`network_degradation` (150 мс задержки, 50 мс джиттера, 10 % потерь, 60 с): мастер не менялся ни у Sentinel, ни у оператора, split-brain не наблюдался, у оператора `cluster_fail_seen: false` и `slots_fail_max: 0`. Ошибки writer — в основном таймауты `redis-cli` на замедленном канале.
+
+| Вариант | Подтверждено | Скорость, з/с | Ошибки writer | Во время окна: первая запись, с | Lost | Репликация, с | Health, с | Запись после снятия, с |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| `redis-cloudpirates` | 991 | 6,14 | `MISMATCH=1; WAIT=3; timeout=37` | 0,1 | 0 | 1,1 | 11,2 | 0,1 |
+| `redis-groundhog2k` | 957 | 6,21 | `WAIT=4; timeout=29` | 0,2 | 0 | 1,1 | 10,5 | 0,2 |
+| `valkey-official` | 957 | 6,09 | `WAIT=5; timeout=34` | 1,1 | 0 | 1,1 | 11,2 | 0,1 |
+| `valkey-operator` | 1039 | 6,33 | `WAIT=11` | 0,6 | 0 | 1,1 | 13,3 | 0,2 |
+
+## Исторический IP-профиль
+
+**Исторические результаты.** Таблицы и прогоны `20261222-adf-network2`, `20261222-adf-network2-vo`, `20261222-adf-network2-gh` и порог деградации #232 (`20261226-issue232-*`) сняты в прежнем IP-профиле `redis-groundhog2k` (анонс по IP); для этого варианта они исторические. `20261222-adf-network2` — три Sentinel-варианта, `20261222-adf-network2-vo` — `valkey-operator` после исправления разбора `redis-cli -c` (фильтр строк `-> Redirected to slot ...`, регрессионный тест в `e2e/tests/test_partition.py`), `20261222-adf-network2-gh` — `redis-groundhog2k` после `SENTINEL RESET redisha` на всех трёх подах: устаревшие записи Sentinel от прошлой смены IP ([#77](https://github.com/patsevanton/k8s-redis-valkey-lab/issues/77)) в первом прогоне не дали живым зонам выбрать мастера, и вышло ложное «отсутствие failover». После сброса результат ниже.
 
 В историческом прогоне в обоих режимах отрезана зона текущего мастера у Sentinel-вариантов (у `redis-cloudpirates`, `redis-groundhog2k` и `valkey-operator` это `ru-central1-a`, у `valkey-official` — `ru-central1-d`) или зона с большинством мастеров шардов у кластера. Окно — 60 с; `t` после снятия считается от удаления `NetworkChaos`. Все восемь прогонов (четыре варианта × два режима) прошли инварианты: подтверждённых записей не потеряно ни одной (`writes_lost: 0`), после снятия восстанавливаются репликация, здоровье, кворум у Sentinel и слоты у оператора.
 
 | Вариант | Подтверждено записей | Скорость, з/с | Ошибки writer | Split-brain в окне | Смена мастера, с | Репликация, с | Health, с | Запись после снятия, с |
 | --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |
 | `redis-cloudpirates` | 1416 | 8,6 | `WAIT=52; timeout=6` | да: мастер в отрезанной зоне и новый в живой, `masters_max: 2`, кворум min 1 | 1,1 | 14,2 | 11,1 | 0,3 |
-| `redis-groundhog2k` | 1384 | 8,5 | `WAIT=52; timeout=8` | да: то же, `masters_max: 2`, кворум min 1 | 12,3 | 13,8 | 10,6 | 1,2 |
+| `redis-groundhog2k` (IP-профиль) | 1384 | 8,5 | `WAIT=52; timeout=8` | да: то же, `masters_max: 2`, кворум min 1 | 12,3 | 13,8 | 10,6 | 1,2 |
 | `valkey-official` | 1384 | 8,4 | `WAIT=54; timeout=8` | да: то же, `masters_max: 2`, кворум min 1 | 1,1 | 14,2 | 11,0 | 0,2 |
 | `valkey-operator` | 878 | 5,3 | `CLUSTERDOWN=643; WAIT=15` | нет; `cluster_state:fail`, слотов без мастера до 5462, затем `cluster_state:ok` и 16384 слота | — | 1,1 | 13,2 | 5,0 |
 
-В `network_partition` Sentinel-варианты теряют мастера в отрезанной зоне: `masters_max: 2` — старый мастер остаётся в изоляции (клиенты туда не попадают), в живых зонах Sentinel выбирают нового; кворум в окне опускается до 1 из 3, но после снятия снова 3 из 3. У `valkey-operator` при изоляции зоны с большинством мастеров шардов кластер переходит в `cluster_state:fail` и часть слотов не обслуживается (`slots_fail_max: 5462`), запись в окне подтверждается только после восстановления; после снятия `slots_fail: 0`, `cluster_state:ok`. Ошибки `WAIT`/`timeout` у Sentinel-вариантов — это `WAIT 1` в момент выбора мастера и таймауты `redis-cli` в отрезанной зоне; `CLUSTERDOWN` у оператора — ожидаемый отказ слотов.
+В историческом `network_partition` Sentinel-варианты теряют мастера в отрезанной зоне: `masters_max: 2` — старый мастер остаётся в изоляции (клиенты туда не попадают), в живых зонах Sentinel выбирают нового; кворум в окне опускается до 1 из 3, но после снятия снова 3 из 3. У `valkey-operator` при изоляции зоны с большинством мастеров шардов кластер переходит в `cluster_state:fail` и часть слотов не обслуживается (`slots_fail_max: 5462`), запись в окне подтверждается только после восстановления; после снятия `slots_fail: 0`, `cluster_state:ok`. Ошибки `WAIT`/`timeout` у Sentinel-вариантов — это `WAIT 1` в момент выбора мастера и таймауты `redis-cli` в отрезанной зоне; `CLUSTERDOWN` у оператора — ожидаемый отказ слотов.
 
-`network_degradation` (150 мс задержки, 50 мс джиттера, 10 % потерь, 60 с): мастер не менялся, `masters_max: 1`, split-brain не наблюдался, у оператора `cluster_fail_seen: false` и `slots_fail_max: 0`. Ошибки writer — в основном таймауты `redis-cli` на замедленном канале.
+Исторический `network_degradation` (150 мс задержки, 50 мс джиттера, 10 % потерь, 60 с): мастер не менялся, `masters_max: 1`, split-brain не наблюдался, у оператора `cluster_fail_seen: false` и `slots_fail_max: 0`. Ошибки writer — в основном таймауты `redis-cli` на замедленном канале.
 
 | Вариант | Подтверждено | Скорость, з/с | Ошибки writer | Во время окна: первая запись, с | Lost | Репликация, с | Health, с | Запись после снятия, с |
 | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
 | `redis-cloudpirates` | 954 | 6,1 | `WAIT=4; timeout=34` | 0,2 | 0 | 1,1 | 11,0 | 0,2 |
-| `redis-groundhog2k` | 1142 | 6,2 | `WAIT=1; timeout=42` | 0,3 | 0 | 1,1 | 10,7 | 0,2 |
+| `redis-groundhog2k` (IP-профиль) | 1142 | 6,2 | `WAIT=1; timeout=42` | 0,3 | 0 | 1,1 | 10,7 | 0,2 |
 | `valkey-official` | 920 | 5,8 | `WAIT=5; timeout=46` | 0,5 | 0 | 1,1 | 11,1 | 0,2 |
 | `valkey-operator` | 1041 | 6,2 | `WAIT=17` | 0,4 | 0 | 1,1 | 13,5 | 0,1 |
 
@@ -75,7 +99,7 @@ Writer и пробы живут в отдельных подах-пробах с
 | Вариант | Потери, % | Смена мастера, с | `masters_max` | Кворум min | Подтверждено | Ошибки writer | Lost | Репликация, с | Health, с |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
 | `redis-cloudpirates` | 50 | 12,4 | 2 | 2 | 1526 | `WAIT=15; timeout=52` | 0 | 1,5 | 11,8 |
-| `redis-groundhog2k` | 50 | 12,5 | 2 | 1 | 1668 | `WAIT=9; timeout=48` | 0 | 14,2 | 11,0 |
+| `redis-groundhog2k` (IP-профиль) | 50 | 12,5 | 2 | 1 | 1668 | `WAIT=9; timeout=48` | 0 | 14,2 | 11,0 |
 | `valkey-official` | 50 | — (не переключился) | 1 | 1 | 840 | `WAIT=79; timeout=90` | 0 | 1,1 | 11,6 |
 | `valkey-official` | 80 | 12,3 | 2 | 1 | 1637 | `WAIT=49; timeout=27` | 0 | 14,1 | 10,9 |
 

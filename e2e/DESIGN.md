@@ -66,7 +66,7 @@ e2e/
     test_install.py
     test_failover.py        # включает проверку RPO (5.2) и возврата пода (5.6)
     test_performance.py
-    test_node_failure.py    # план
+    test_node_failure.py    # две остановки ВМ в одной зоне, NodeLocal DNSCache, RPO
     test_zone_failure.py    # план
     test_dns_matrix.py      # отказ CoreDNS и узла с постоянным NodeLocal DNSCache
     test_network_partition.py  # сетевой partition и деградация через Chaos Mesh
@@ -144,6 +144,8 @@ class Variant(Protocol):
 - **Возврат и очистка перед второй остановкой:** дождаться `Ready` узла и подов, удалить `ContainerStatusUnknown`, снять taint-и `node.cloudprovider.kubernetes.io/shutdown`, `node.kubernetes.io/unreachable`, `node.kubernetes.io/not-ready`, повторно проверить мастера и кворум/слоты.
 
 Только на эфемерном стенде. Подробная методика — в `docs/node-failure.md`.
+
+Сценарий запускается маркером `cluster` с `E2E_ALLOW_DESTRUCTIVE=1` и проверяет уже установленные варианты (установка — `test_install`). Артефакты — `node-failure-step-1.json` и `node-failure-step-2.json` в каталоге прогона: для каждого шага пишутся цель, предусловия, метрики от единого `T0`, детали по вариантам, возврат узла и очистка; инварианты по шагу с отказом мастера каждого варианта пишутся в `report.json`. После обоих шагов восстанавливается `kube-dns-autoscaler`.
 
 ### 5.4 Отказ зоны (`test_zone_failure`)
 

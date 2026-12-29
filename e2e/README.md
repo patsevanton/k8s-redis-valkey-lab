@@ -116,7 +116,13 @@ Performance в параллельный прогон не входит: заме
 | `E2E_PERF_LATENCY_REQUESTS` | `20000` | запросов в отдельном замере задержки (один клиент, без пайплайна) |
 | `E2E_DRAIN_TIMEOUT_S` | `120` | таймаут одного `kubectl drain` |
 | `E2E_DRAIN_HEALTH_SETTLE_S` | `60` | сколько держать проверку здоровья, пока узел в `cordon` |
-| `E2E_ALLOW_DESTRUCTIVE` | не задана | `1` разрешает `drain`, сетевой `partition`/`degradation` и DNS-матрицу; без неё сценарии пропускаются |
+| `E2E_ALLOW_DESTRUCTIVE` | не задана | `1` разрешает `drain`, сетевой `partition`/`degradation`, `test_node_failure` и DNS-матрицу; без неё сценарии пропускаются |
+| `E2E_NODE_FAILURE_ZONE` | не задана | зона для двух последовательных остановок ВМ в `test_node_failure`; по умолчанию выбирается зона с двумя узлами, а реплики CoreDNS перед остановкой уводятся с целевого узла |
+| `E2E_NODE_RETURN_TIMEOUT_S` | `600` | ожидание возврата остановленной ВМ и узла в `Ready` в `test_node_failure` |
+| `E2E_NODE_POD_TIMEOUT_S` | `600` | ожидание переезда и готовности подов после остановки узла |
+| `E2E_NODE_COREDNS_TIMEOUT_S` | `600` | ожидание возврата CoreDNS после шага `test_node_failure` |
+| `E2E_NODE_LOCAL_TIMEOUT_S` | `300` | ожидание готовности NodeLocal DNSCache после возврата узла |
+| `E2E_NODE_POLL_S` | `1` | интервал опроса подов, мастера, кворума и здоровья в фоновом наблюдателе `test_node_failure` |
 | `E2E_DNS_MATRIX` | не задана | `1` разрешает `test_dns_matrix` (долгий прогон, отдельно от ночного) |
 | `E2E_DNS_MATRIX_VARIANTS` | `redis-cloudpirates` | варианты DNS-матрицы через запятую; например, `redis-groundhog2k` — в прогоне #240 |
 | `E2E_DNS_COREDNS_REPLICAS` | `3` | сколько реплик CoreDNS ставить на время ячейки |
@@ -428,12 +434,13 @@ CPU узла, процент памяти, самый нагруженный п�
 `E2E_DNS_MATRIX=1` и `E2E_ALLOW_DESTRUCTIVE=1`), `test_network_partition`
 (`lab/chaos.py`, `lab/partition.py`, за `E2E_ALLOW_DESTRUCTIVE=1` и установленным
 Chaos Mesh), `test_coexistence` (две копии каждого варианта в разных namespace),
-разрешение разрушительных сценариев в `lab/stand.py`, pr-режим.
+`test_node_failure` (две последовательные остановки ВМ в одной зоне по методике
+#257, за `E2E_ALLOW_DESTRUCTIVE=1`), разрешение разрушительных сценариев в
+`lab/stand.py`, pr-режим.
 
 Пока нет (по вехам из `e2e/DESIGN.md`):
 
-- создание и удаление стенда в `lab/stand.py`, `test_node_failure` /
-  `test_zone_failure`;
+- создание и удаление стенда в `lab/stand.py`, `test_zone_failure`;
 - ночной прогон и сравнение с прошлым запуском.
 
 Проверка возврата пода в кластер вошла в `test_failover`: отдельного сценария

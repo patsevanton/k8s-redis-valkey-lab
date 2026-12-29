@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Callable
 
 from .cluster import Kube, run_command
 from .models import LabError
@@ -99,7 +100,7 @@ def instance_id_and_status(name: str) -> tuple[str, str]:
     return payload["id"], payload.get("status", "")
 
 
-def stop_node(name: str) -> dict:
+def stop_node(name: str, *, on_start: Callable[[], None] | None = None) -> dict:
     """Погасить узел через `yc compute instance stop` и вернуть метки вызова.
 
     Имя узла Kubernetes в managed-кластере совпадает с именем инстанса;
@@ -132,6 +133,11 @@ def stop_node(name: str) -> dict:
             "duration_s": 0.0,
         }
     started = time.monotonic()
+    if on_start is not None:
+        # T0 сценария — начало именно вызова `yc compute instance stop`.
+        # Колбэк позволяет запустить фоновые наблюдатели до возврата
+        # команды, которая блокирует поток на десятки секунд.
+        on_start()
     run_command(
         ["yc", "compute", "instance", "stop", "--id", instance_id],
         timeout=NODE_COMMAND_TIMEOUT_S,

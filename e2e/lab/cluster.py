@@ -94,6 +94,7 @@ def pod_json_to_pod(item: dict) -> Pod:
         ready=ready,
         labels=dict(metadata.get("labels") or {}),
         namespace=metadata.get("namespace", ""),
+        uid=str(metadata.get("uid") or ""),
     )
 
 
@@ -418,6 +419,33 @@ class Kube:
 
     def uncordon(self, node: str) -> None:
         self._run(kubectl_base(None, self.context) + ["uncordon", node])
+
+    def cordon(self, node: str) -> None:
+        self._run(kubectl_base(None, self.context) + ["cordon", node])
+
+    def logs(
+        self,
+        pod: str,
+        *,
+        container: str | None = None,
+        namespace: str | None = None,
+        timestamps: bool = True,
+        since_time: str | None = None,
+        tail_lines: int | None = None,
+        timeout: float | None = None,
+    ) -> str:
+        """Логи контейнера пода: нужны метки Sentinel +try-failover/+switch-master."""
+
+        args = self.base(namespace) + ["logs", pod]
+        if container:
+            args += ["-c", container]
+        if timestamps:
+            args += ["--timestamps=true"]
+        if since_time:
+            args += [f"--since-time={since_time}"]
+        if tail_lines:
+            args += [f"--tail={tail_lines}"]
+        return self._run(args, timeout=timeout)
 
     def node_taints(self, node: str) -> list[str]:
         """Ключи taint-ов узла: по ним видно, вернулся ли узел в рабочее состояние."""
